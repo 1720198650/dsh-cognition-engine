@@ -119,7 +119,7 @@
 | MEM-07 | 自动采用打 `batchId` + `revoke(batchId)` | Always-On：435 篇里只有 **27 篇**有回滚 | B | 1 天 | 待做 |
 | **MEM-09** | **`TemporalFact` 加 `anchor`**（type/ref/quote），写记忆时从 learning 候选透传 | Anthropic：摘要 41/57 vs 逐字 57/57；实测 139 条记忆 anchor 为 0 | **A** | 半天 | 待做 |
 | **MEM-10** | `/memory/:id/source` 接口：按 anchor 取回原文 | Linger：必须能搜到原始材料 | **A** | 1 天 | 待做 |
-| **MEM-12** | **记忆加 `context`**（前一轮/后一轮/主题/场合/任务，各截 200 字） | Memory Trap：**93% 笔记更宽 2.05 级**，根因是丢语境；与 ROAM-02 同规矩 | **A** | 1.5 天 | 待做（**依赖 CTX-01**） |
+| MEM-12 | 记忆加 `context` | Memory Trap **全文核实**：93%/2.05 级属实，但实验里记忆是**自动全加载不检索**，且**原始 transcript 也会过度泛化**；「存 scope」是其 Future work 的 **could**，非已验证 | **B** | 1.5 天 | 待做（方向有依据，效果未验证） |
 | **MEM-13** | **无 context 不注入**（有 anchor 无 context 可注入但标「语境缺失」） | 照抄 ROAM-02 的「无 context 不注入」 | **A** | 半天 | 待做 |
 | **MEM-14** | 存量 139 条记忆迁移：标 `contextSource:'inferred'`，与 `'captured'` 区分，注入优先 captured | 老记忆补不出真实语境，只能推断 | B | 1 天 | 待做 || MEM-11 | 检索四权重（0.6/0.2/0.1/0.1）做网格搜索，别用拍的 | 项目内一致性：k1/b 搜过、权重没搜 | B | 半天 | 待做 || MEM-08 | 跨主题试用标记（非原主题注入降级为索引） | Memory Trap：宽度问题只在新情境暴露 | B | 1 天 | 待做 |
 
@@ -262,6 +262,7 @@
 
 - **LRN-02**（自动采用接 probe）：会大幅降低自动采用率
 - **ENG-01**（删 sediment 1,318 行）：不可逆，删前归档
+
 
 
 
