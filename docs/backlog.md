@@ -52,7 +52,7 @@
 | MOD-06 | wiki section 级更新 + app 写 Change Log | 整节重写 → 按 ID 逐条改 | Linger | B | 1 天 | 待做 |
 | MOD-07 | source_library 逐字引用优先 + parked | 摘要为主、剪掉就丢 | Anthropic 41/57→57/57、Foresight −8.42 | B | 半天 | 待做 |
 | **MOD-08** | **反思产物必须绑外部证据** | 三段式反思可无依据 → 每条挂锚否则 unverified | SCL 2510.05107、Huang 2310.01798 | B | 半天 | 待做 |
-| MOD-09 | brief 加任务原话 + 完成判据 | 无原话无判据 | You don't need long context | B | 半天 | **阻塞**（注入阶段拿不到用户消息） |
+| MOD-09 | brief 加任务原话 + 完成判据 | 无原话无判据 | You don't need long context | B | 半天 | 待做（**阻塞已解除**：用 CTX-01/02） |
 | **MOD-10** | **元准则层**（关于"准则该怎么写"的准则） | 1494 行全是"该怎么做" → 加 section:'meta' | Meta^n 2608.24735 | B | 1 天 | 待做 |
 ## 一之三、漫游功能（ROAM）
 
@@ -68,6 +68,20 @@
 | **ROAM-04** | **防复读**：句首前缀去重 + 高频词冷却 + 口癖检测 | 无 | whale_persona_plugin 的「句首开场白与口癖双重防复读」 | B | 1 天 | 待做 |
 | ROAM-05 | QQ 本地导出语料 | 未做 | 需用户给文件先看格式 | C | 待定 | **阻塞**（等文件） |
 | ROAM-06 | 贴吧/知乎语料 | — | 实测 403，不做绕过 | ✗ | — | **已否** |
+## 一之四、上下文能力（CTX）—— 刚打通的技术通道
+
+> 详见 `docs/context-capability.md`。**不做压缩**（省 0.046%），**做感知**。
+> 关键：`agent/pre-step` waterfall 能读写当前轮 messages，推翻 11-08「拿不到用户消息」的结论
+>（那只对 systemPrompt.section 成立）。
+
+| id | 事项 | 支撑 | 级 | 成本 | 状态 |
+|---|---|---|---|---|---|
+| **CTX-01** | 接 `agent/pre-step`：读当前消息，判断场合/意图 | Cordis Event 契约（已核实） | **A** | 半天 | 待做 |
+| **CTX-02** | **隐藏注记注入**：按当前消息定制，不改 system prompt（保住 cache） | Linger：hidden note, never system prompt | **A** | 1 天 | 待做 |
+| **CTX-03** | 场合判定真生效（解 ENG-03） | ICL 错位 | B | 半天 | 待做 |
+| **CTX-04** | 任务简报带原话+判据（**解 MOD-09 阻塞**） | You don't need long context | B | 1 天 | 待做 |
+| **CTX-05** | 否定检测前置（**解 NDR-01**） | SkillHone 证据绑定修订 | B | 半天 | 待做 |
+| — | 上下文压缩 | BabelTele：压到 27.9% 只省 0.046% | ✗ | — | **已否** |
 ## 二、记忆（MEM）
 
 | id | 事项 | 依据（有数字写数字） | 级 | 成本 | 状态 |
@@ -213,6 +227,7 @@
 
 - **LRN-02**（自动采用接 probe）：会大幅降低自动采用率
 - **ENG-01**（删 sediment 1,318 行）：不可逆，删前归档
+
 
 
 
