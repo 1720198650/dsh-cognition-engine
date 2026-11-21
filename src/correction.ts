@@ -66,7 +66,12 @@ export function detectCorrection(text: string): CorrectionSignal {
  * 不给模型"要不要改"的决定权（那是门槛的事），也不让它自己找新证据
  * （那是联网环节的事），只让它把用户这句话翻译成一条可执行的诊断。
  */
-export function buildCorrectionPrompt(input: { correction: string; subject?: string }): string {
+export function buildCorrectionPrompt(input: {
+  correction: string;
+  subject?: string;
+  /** 我上一段输出（LRN-08）。给了就让模型对照它找出差异，而不是凭空反省。 */
+  originalOutput?: string;
+}): string {
   return [
     '用户刚纠正了你。请只输出一个 JSON 对象，不要解释、不要 markdown 代码块：',
     '{"wrong":"我原来哪里错了（一句话，具体到行为）","diagnosis":"错因（为什么会产生这个错误）","rule":"以后该怎么做（一句可执行的规矩，不要空话）"}',
@@ -74,8 +79,14 @@ export function buildCorrectionPrompt(input: { correction: string; subject?: str
     '要求：',
     '- wrong 要写我实际做的事，不要写"我的理解有偏差"这类废话。',
     '- rule 必须能直接用来判断下次该不该这样做；写不出就返回空字符串。',
+    input.originalOutput === undefined
+      ? ''
+      : '- 下面给了「我上一段的输出」。wrong 要具体指出那段里哪句话/哪个做法不对，不要泛泛而谈。',
     input.subject === undefined ? '' : '限定主题：' + input.subject,
     '',
+    ...(input.originalOutput === undefined
+      ? []
+      : ['我上一段的输出（供对照）：', input.originalOutput, '']),
     '用户原话：',
     input.correction
   ]

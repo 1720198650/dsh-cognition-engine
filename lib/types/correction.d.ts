@@ -35,6 +35,8 @@ export declare function detectCorrection(text: string): CorrectionSignal;
 export declare function buildCorrectionPrompt(input: {
     correction: string;
     subject?: string;
+    /** 我上一段输出（LRN-08）。给了就让模型对照它找出差异，而不是凭空反省。 */
+    originalOutput?: string;
 }): string;
 export interface CorrectionResult {
     wrong: string;

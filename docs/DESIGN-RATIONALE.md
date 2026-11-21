@@ -152,6 +152,46 @@ CMI（[arXiv:2610.36308](https://arxiv.org/abs/2610.36308)）摘要原文：
 
 ---
 
+## LRN-08 · 纠正记录带上「被纠正的那段输出」
+
+**改了什么**
+
+1. 新增 `lastAssistantTexts`（按会话记「我最后说的一段话」），**不受 `styleEnabled` 影响**。
+2. 纠正链取出它作为 `originalOutput`，传给 `buildCorrectionPrompt`。
+3. `corrections.jsonl` 每条记录多一个 `originalOutput` 字段。
+
+**依据（E1）**
+
+LiveAsset（[arXiv:2611.11560](https://arxiv.org/abs/2611.11560)）摘要原文：
+
+> users may identify problems in the current outcome **without specifying the desired result**, so learning user intentions requires **interpreting each correction against the agent's preceding and revised outcomes**.
+
+而且它明确报告了自己的效果：
+
+> Experiments show that LiveAsset better fulfills requirements learned from corrective interactions and improves performance ... **compared with memory, skill, and rule-based harness baselines**.
+
+**而我们的准则本 + 记忆，正好就是它比较的那三类。**
+
+**为什么不走另一条路**
+
+插件里原本有 `assistantBuffers`，但它有两个限制，正好挡住这件事：
+
+```ts
+if (config.styleEnabled) { ... assistantBuffers.set(...) }   // 只在风格统计开着时才缓冲
+...
+assistantBuffers.delete(sessionId);                          // turn/end 就清空
+```
+
+**也就是说：纠正发生时，「我刚才说了什么」很可能已经不存在了。** 所以另起一份不受开关控制、也不随轮次清空的缓冲。
+
+**验证状态（诚实标注）**
+
+- ✅ 逻辑完成，`tsc` 0 错误，275 测试全过
+- ⏳ **「原输出真的被带进 prompt」这一点尚未实测**——它只在一次真实纠正发生时才会触发。
+  验证方法：下次带纠正意味的话说完后，看 `cognition-corrections.jsonl` 最新一条里有没有 `originalOutput` 字段。
+
+---
+
 # 待补（做完一批就补）
 
 | id | 事项 | 状态 |

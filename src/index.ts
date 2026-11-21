@@ -1844,6 +1844,14 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
    * 风格指针对应的是「这一轮整体怎么说话」，所以按轮累加，`turn/end` 时一次性算完。
    */
   const assistantBuffers = new Map<string, { turn: number; text: string }>();
+  /**
+   * 每个会话「我最后说的一段话」（LRN-08）。
+   *
+   * 与 assistantBuffers 的区别：那个只在 styleEnabled 时才缓冲、且 turn/end 就清空；
+   * 这个永远记，因为纠正发生时要用它回答「用户到底在纠正我哪句话」。
+   */
+  const lastAssistantTexts = new Map<string, { turn: number; text: string; at: number }>();
+  const LAST_ASSISTANT_MAX = 32;
   /** 每个会话当前的轮号，供场合判定记录用（user/message 事件本身不带轮号）。 */
   const registerTurns = new Map<string, number>();
   /** 最近一次用户轮次开始时间，用于主动闸门的「静默多久」信号。 */
@@ -1963,6 +1971,20 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
           const turn = Number((data as { turn?: unknown } | null | undefined)?.turn);
           const text = extractUserText(message); // 同样的取文本逻辑：只拼 text 块
           // 假设台账：不受 styleEnabled 影响，永远记（这是防漂移的一环）。
+          // LRN-08：独立记一份「我最后说了什么」，不受 styleEnabled 影响。
+          // 依据 LiveAsset（arXiv:2611.11560）：读懂一次纠正必须把它对照
+          // 「agent 先前的输出」和「修订后的输出」一起看——我们原来只存了用户那句话。
+          if (text.trim().length > 0) {
+            if (lastAssistantTexts.size >= LAST_ASSISTANT_MAX && !lastAssistantTexts.has(sessionId)) {
+              const oldestAssistant = lastAssistantTexts.keys().next().value;
+              if (typeof oldestAssistant === 'string') lastAssistantTexts.delete(oldestAssistant);
+            }
+            lastAssistantTexts.set(sessionId, {
+              turn: Number.isFinite(turn) ? turn : 0,
+              text: text.slice(0, 4000),
+              at: Date.now(),
+            });
+          }
           if (text.length > 0) assumptionLedger.observe(sessionId, text);
           if (config.styleEnabled) {
             if (text.length > 0) {
@@ -3785,11 +3807,26 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
     const toggles = autoToggles();
     const subject = topics.match(text, 1)[0]?.topic.name;
     const id = `cor-${now.toString(36)}`;
+    // LRN-08：把「我上一段输出」取出来，作为纠正的对照物。
+    // LiveAsset（arXiv:2611.11560）的核心做法就是这个：纠正必须对照
+    // agent 先前的输出才读得懂，否则只能学到一句抽象规则。
+    const originalOutput =
+      lastSessionId === null ? undefined : lastAssistantTexts.get(lastSessionId)?.text?.trim();
+    const originalForPrompt =
+      originalOutput !== undefined && originalOutput.length > 0 ? originalOutput.slice(0, 1500) : undefined;
 
     let reflection = { wrong: '', diagnosis: '', rule: '' };
     if (toggles.autoLearn || toggles.autoRevise) {
       try {
-        const raw = await callRealModel(buildCorrectionPrompt({ correction: signal.quote, ...(subject === undefined ? {} : { subject }) }), 800, 'correction');
+        const raw = await callRealModel(
+          buildCorrectionPrompt({
+            correction: signal.quote,
+            ...(subject === undefined ? {} : { subject }),
+            ...(originalForPrompt === undefined ? {} : { originalOutput: originalForPrompt }),
+          }),
+          800,
+          'correction',
+        );
         reflection = parseCorrectionResult(raw);
       } catch (error) {
         ctx.logger?.warn?.(`cognition-engine: 纠正反思失败 ${messageOf(error)}`);
@@ -3806,7 +3843,22 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
     }
     try {
       mkdirSync(dirname(correctionsFile), { recursive: true });
-      appendFileSync(correctionsFile, `${JSON.stringify({ id, at: now, text: signal.quote, wrong: reflection.wrong, diagnosis: reflection.diagnosis, rule: reflection.rule, learned })}\n`, 'utf8');
+      // LRN-08：连同「被纠正的那段输出」一起记下来。
+      // 没有它，事后只看到「用户说不许那样」却不知道「那样」指什么。
+      appendFileSync(
+        correctionsFile,
+        `${JSON.stringify({
+          id,
+          at: now,
+          text: signal.quote,
+          wrong: reflection.wrong,
+          diagnosis: reflection.diagnosis,
+          rule: reflection.rule,
+          learned,
+          ...(originalForPrompt === undefined ? {} : { originalOutput: originalForPrompt }),
+        })}\n`,
+        'utf8',
+      );
     } catch {
       /* 日志失败不影响主流程 */
     }
