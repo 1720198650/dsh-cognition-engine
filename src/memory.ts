@@ -29,6 +29,26 @@ export type RecallMode = 'strict' | 'historical' | 'belief' | 'associative';
 /** 记忆作用域：全局共享 / 工作区共享 / 会话私有。 */
 export type MemoryScope = 'global' | 'workspace' | 'session';
 
+/**
+ * 记忆的出处锚（MEM-09）。
+ *
+ * 为什么要有：只有结论、没有出处的记忆，事后无法回答「凭什么这么说」。
+ * 学界的标准做法就是「事实 + 出处」（Extract fact + provenance）；
+ * Anthropic 的 agent memory 研究也给出对照：摘要入表事实保留 41/57，
+ * 逐字引用 57/57 —— 保真度靠引文，不靠摘要。
+ *
+ * 结构上与 learning.ts 的 Anchor 一致（那边负责在候选阶段抓锚，这边负责落库）。
+ * 这里单独定义而不是 import，是为了避免 memory ← learning 的循环依赖。
+ */
+export interface MemoryAnchor {
+  /** source = 资料块；turn = 某一轮对话；tool = 一次工具调用。 */
+  readonly type: 'source' | 'turn' | 'tool';
+  /** 锚点的标识：资料块 id / 轮次 id / 工具调用 id。 */
+  readonly ref: string;
+  /** 逐字引文（支撑这条记忆的原文片段）。 */
+  readonly quote: string;
+}
+
 /** 一条不可变记忆事实。内容字段创建后不再改写（闭合区间时整体替换为新对象）。 */
 export interface TemporalFact {
   readonly id: string;
@@ -42,6 +62,11 @@ export interface TemporalFact {
   readonly recordedAt: number;
   readonly supersededAt: number | null;
   readonly supersededBy: string | null;
+  /**
+   * 出处锚（MEM-09）。有了它，「这条记忆凭什么这么说」才答得上来。
+   * 不参与 hash —— 它描述来源，不描述内容。
+   */
+  readonly anchor?: MemoryAnchor;
   /**
    * 被取代的理由（人话，一句话）。
    *
@@ -114,6 +139,11 @@ export interface IngestInput {
   supersedes?: string;
   /** 取代理由（一句话）。只有带 supersedes 时有意义。 */
   supersedeReason?: string;
+  /**
+   * 出处锚（MEM-09）。从 learning 候选透传过来，落库后可用 /memory/:id/source 反查原文。
+   * 不参与 hash。
+   */
+  anchor?: MemoryAnchor;
 }
 
 export interface RecallOptions {
@@ -633,6 +663,16 @@ export class TemporalMemoryStore {
       archived: false,
       lastAccessedAt: this.clock(),
       ...(input.origin === undefined ? {} : { origin: input.origin }),
+      // MEM-09：出处锚随记忆一起落库。没有它，「这条凭什么这么说」答不上来。
+      ...(input.anchor === undefined
+        ? {}
+        : {
+            anchor: Object.freeze({
+              type: input.anchor.type,
+              ref: input.anchor.ref,
+              quote: input.anchor.quote,
+            }),
+          }),
     });
 
     this.facts.set(fact.id, fact);
