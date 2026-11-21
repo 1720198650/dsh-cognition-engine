@@ -324,9 +324,9 @@ window.__ModuleLoader__.load({
         padding: '14px 18px',
         borderRadius: 14,
         border: '1px solid rgba(255,255,255,0.12)',
-        background: 'rgba(28,28,32,0.92)',
-        backdropFilter: 'blur(14px)',
-        WebkitBackdropFilter: 'blur(14px)',
+        // 背景本来就有 92% 不透明度，backdrop-filter 的视觉收益几乎为零，
+        // 但每帧都要重算整块模糊（面板可见时 GPU 占用明显）。去掉它，把不透明度提到 0.96 补偿。
+        background: 'rgba(28,28,32,0.96)',
         boxShadow: '0 12px 40px rgba(0,0,0,0.45)',
         zIndex: 50,
         display: 'flex',
@@ -783,7 +783,11 @@ window.__ModuleLoader__.load({
         };
 
         React.useEffect(() => {
+          // 面板关着不轮询：状态每次都是新对象，无条件 setState 会让整棵子树每 2 秒重渲染一次。
+          if (!open) return undefined;
           let alive = true;
+          // 上一次成功拿到的序列化结果。数据没变就不 setState，避免无意义重渲染。
+          let lastJson = '';
           const load = async () => {
             try {
               const response = await call('/cognition-engine/state', { cache: 'no-store' });
@@ -792,10 +796,14 @@ window.__ModuleLoader__.load({
                 return;
               }
               const next = await response.json();
-              if (alive) {
-                setState(next);
-                setFailure(null);
-              }
+              if (!alive) return;
+              // setFailure(null) 在值已为 null 时 React 会 bail out，开销可忽略；
+              // 放前面是为了让「恢复在线」能立刻清掉错误态，不受数据是否变化影响。
+              setFailure(null);
+              const json = JSON.stringify(next);
+              if (json === lastJson) return;
+              lastJson = json;
+              setState(next);
             } catch {
               if (alive) setFailure('offline');
             }
@@ -806,7 +814,7 @@ window.__ModuleLoader__.load({
             alive = false;
             clearInterval(timer);
           };
-        }, [token]);
+        }, [token, open]);
 
         React.useEffect(() => {
           if (!open) return undefined;
