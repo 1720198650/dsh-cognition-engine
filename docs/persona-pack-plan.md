@@ -50,24 +50,39 @@
 └─ 四维偏置（这个包随经历漂移的方向） ← 暂不启用
 ```
 
-### 数据结构
+### 数据结构（三数组都支持）
 
 ```ts
 interface PersonaPack {
-  id: string;            // 'work' | 'chat' | 'project-a'
+  id: string;            // 'proj-photo' | 'proj-plugin' | 'work' | 'chat'
+  kind: 'project' | 'mood';   // 项目包 / 场合包
   name: string;
-  personaFile: string;   // 该包的人格文本
-  createdAt: number;
+  personaFile: string;
 }
 
-// 各库加一个字段
-playbook[].packIds: string[];   // 一条准则可属于多个包
-stance[].packIds: string[];
-voice[].packIds: string[];
+// 三个库各加一个数组；空数组 = 全局，所有包都注入
+playbook[].packIds: string[];   // 主要挂项目包
+stance[].packIds: string[];     // 多数留空（目标跨项目不变）
+voice[].packIds: string[];      // 主要挂场合包
 ```
 
-**用数组而不是单值**：一条准则（"发版前跑真实入口"）应该同时属于所有干活的包，
-不该为每个包复制一份。这是**避免"跨人格经验不共享"**的关键设计。
+**为什么用数组而不是单值**：
+1. 一条准则可同时属于多个项目包（"改完要真跑一遍"适用于所有干活场景）；
+2. 空数组 = 全局兜底，现有内容零迁移；
+3. 允许**多维度同时激活**：`{ project: 'proj-photo', mood: 'work' }`。
+
+**按什么分包**（用户 2026-11-21 确认）：
+
+| 维度 | 包 | 挂什么 |
+|---|---|---|
+| 项目 | `proj-photo` / `proj-plugin` / `general` | **准则**（这个项目怎么做事） |
+| 场合 | `work` / `chat` | **语感**（怎么说话） |
+| 全局 | 不打包（空数组） | **立场**（目标跨项目不变） |
+
+**项目维度覆盖不了场合**：项目 A 里也会闲聊，闲聊时也要提项目 A。
+所以要两个维度并存，不能只按项目分。
+
+**包数量上限 3~5 个**（Holon：配置面越大 agent 越笨）。新项目归到最接近的类型，不要一项目一包。
 
 ### 注入规则
 
