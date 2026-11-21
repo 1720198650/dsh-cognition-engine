@@ -80,6 +80,8 @@ export type MemoryNode = TemporalFact;
 export interface IngestResult extends TemporalFact {
     /** 本次写入是否把某条旧事实的 validTo 闭合、并标记了 supersededBy。 */
     readonly onConflictTriggered: boolean;
+    /** 自动取代：没有显式传 supersedes，但因同主题高相似被引擎自动取代掉的旧 id。 */
+    readonly autoSuperseded?: string;
 }
 /** ingest 入参。 */
 export interface IngestInput {
@@ -114,6 +116,14 @@ export interface RecallOptions {
     minScore?: number;
     subject?: string;
     tags?: readonly string[];
+    /**
+     * 同 subject 只保留 validFrom 最新的一条（默认 true）。
+     *
+     * 依据 CMI（arXiv:2610.36308）：检索证据里新旧并存会互相干扰，
+     * 证据从 64 扩到 512 tokens 时准确率反而从 45% 掉到 32%。
+     * 传 false 可关掉（历史回溯类调用应关掉，它要的正是各版本）。
+     */
+    dedupeSubject?: boolean;
     /**
      * 作用域过滤。
      *   'all'（默认）→ 不过滤，保持旧行为
@@ -193,6 +203,19 @@ export interface MemoryOptions {
     /** 衰减半衰期，默认 7 天。 */
     halfLifeMs?: number;
     idPrefix?: string;
+    /**
+     * 同主题自动取代阈值。写入时若同 subject 下存在相似度 ≥ 该值的活事实，
+     * 且调用方没有显式传 supersedes，就自动取代它（而不是让两条并存）。
+     *
+     * 依据（CMI, arXiv:2610.36308）：6K 历史 BM25 上，检索证据从 64 扩到 512 tokens
+     * 时准确率反而从 45% 掉到 32%，且 gold audit 确认最新那条每次都检索到了——
+     * 错在「新旧并存互相干扰」。所以同主题新旧事实不能都留在活集合里。
+     *
+     * 阈值取 0.75 而不是 similarLive 的 0.55：0.55 只用来「提示候选」，
+     * 强制取代必须更保守，否则「发版频率」和「发版命令」这种同主题不同事实会被误杀。
+     * 传 0 或负数关闭自动取代。
+     */
+    autoSupersedeThreshold?: number;
     /** 审计回调：每次变更触发一次，失败不影响主流程。 */
     onEvent?: (event: {
         op: string;
@@ -299,6 +322,8 @@ export declare class TemporalMemoryStore {
     private readonly halfLifeMs;
     private readonly idPrefix;
     private readonly onEvent;
+    /** 同主题自动取代阈值；<=0 关闭。 */
+    private readonly autoSupersedeThreshold;
     private seq;
     constructor(options?: MemoryOptions);
     /** 安全触发审计回调。 */

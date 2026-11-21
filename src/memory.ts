@@ -88,6 +88,8 @@ export type MemoryNode = TemporalFact;
 export interface IngestResult extends TemporalFact {
   /** 本次写入是否把某条旧事实的 validTo 闭合、并标记了 supersededBy。 */
   readonly onConflictTriggered: boolean;
+  /** 自动取代：没有显式传 supersedes，但因同主题高相似被引擎自动取代掉的旧 id。 */
+  readonly autoSuperseded?: string;
 }
 
 /** ingest 入参。 */
@@ -124,6 +126,14 @@ export interface RecallOptions {
   minScore?: number;
   subject?: string;
   tags?: readonly string[];
+  /**
+   * 同 subject 只保留 validFrom 最新的一条（默认 true）。
+   *
+   * 依据 CMI（arXiv:2610.36308）：检索证据里新旧并存会互相干扰，
+   * 证据从 64 扩到 512 tokens 时准确率反而从 45% 掉到 32%。
+   * 传 false 可关掉（历史回溯类调用应关掉，它要的正是各版本）。
+   */
+  dedupeSubject?: boolean;
   /**
    * 作用域过滤。
    *   'all'（默认）→ 不过滤，保持旧行为
@@ -208,11 +218,27 @@ export interface MemoryOptions {
   /** 衰减半衰期，默认 7 天。 */
   halfLifeMs?: number;
   idPrefix?: string;
+  /**
+   * 同主题自动取代阈值。写入时若同 subject 下存在相似度 ≥ 该值的活事实，
+   * 且调用方没有显式传 supersedes，就自动取代它（而不是让两条并存）。
+   *
+   * 依据（CMI, arXiv:2610.36308）：6K 历史 BM25 上，检索证据从 64 扩到 512 tokens
+   * 时准确率反而从 45% 掉到 32%，且 gold audit 确认最新那条每次都检索到了——
+   * 错在「新旧并存互相干扰」。所以同主题新旧事实不能都留在活集合里。
+   *
+   * 阈值取 0.75 而不是 similarLive 的 0.55：0.55 只用来「提示候选」，
+   * 强制取代必须更保守，否则「发版频率」和「发版命令」这种同主题不同事实会被误杀。
+   * 传 0 或负数关闭自动取代。
+   */
+  autoSupersedeThreshold?: number;
   /** 审计回调：每次变更触发一次，失败不影响主流程。 */
   onEvent?: (event: { op: string; id?: string; subject?: string; hash?: string; source?: string; origin?: string; detail?: string }) => void;
 }
 
 const DEFAULT_HALF_LIFE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** 同主题自动取代的默认阈值。默认 0 = 关闭（见 MemoryOptions.autoSupersedeThreshold）。 */
+const DEFAULT_AUTO_SUPERSEDE_THRESHOLD = 0;
 
 /** 强度放大的上限倍数（activation 每 1 点让半衰期翻倍，最多到此）。 */
 const MAX_STRENGTH_BOOST = 5;
@@ -493,6 +519,8 @@ export class TemporalMemoryStore {
   private readonly halfLifeMs: number;
   private readonly idPrefix: string;
   private readonly onEvent: MemoryOptions['onEvent'];
+  /** 同主题自动取代阈值；<=0 关闭。 */
+  private readonly autoSupersedeThreshold: number;
   private seq = 0;
 
   constructor(options: MemoryOptions = {}) {
@@ -500,6 +528,7 @@ export class TemporalMemoryStore {
     this.halfLifeMs = options.halfLifeMs ?? DEFAULT_HALF_LIFE_MS;
     this.idPrefix = options.idPrefix ?? 'mem';
     this.onEvent = options.onEvent;
+    this.autoSupersedeThreshold = options.autoSupersedeThreshold ?? DEFAULT_AUTO_SUPERSEDE_THRESHOLD;
   }
 
   /** 安全触发审计回调。 */
@@ -534,10 +563,28 @@ export class TemporalMemoryStore {
     const subject = (input.subject ?? deriveSubject(content)).trim();
     let validFrom = input.validFrom ?? this.clock();
 
+    // MEM-01：同主题自动取代。
+    // 显式 supersedes 优先；没传就查同 subject 的高相似活事实，命中就自动取代。
+    // 依据 CMI（arXiv:2610.36308）：新旧并存会互相干扰，证据越多准确率反而越低。
+    let effectiveSupersedes = input.supersedes;
+    let autoSuperseded: string | undefined;
+    if (effectiveSupersedes === undefined && this.autoSupersedeThreshold > 0) {
+      try {
+        const hits = this.similarLive(content, subject, this.autoSupersedeThreshold, 1);
+        const hit = hits[0];
+        if (hit !== undefined) {
+          effectiveSupersedes = hit.id;
+          autoSuperseded = hit.id;
+        }
+      } catch {
+        // 自动取代失败就退回并存，不影响写入
+      }
+    }
+
     // 同一毫秒内写入的「取代」会把旧区间压成空集 [T, T)，历史真值就丢了。
     // 这里保证新事实严格晚于被取代的旧事实开始生效。
-    if (input.supersedes !== undefined) {
-      const previous = this.facts.get(input.supersedes);
+    if (effectiveSupersedes !== undefined) {
+      const previous = this.facts.get(effectiveSupersedes);
       if (previous !== undefined && validFrom <= previous.validFrom) {
         validFrom = previous.validFrom + 1;
       }
@@ -596,16 +643,19 @@ export class TemporalMemoryStore {
     this.bySubject.set(fact.subject, bucket);
 
     let onConflictTriggered = false;
-    if (input.supersedes !== undefined) {
-      const previous = this.facts.get(input.supersedes);
+    if (effectiveSupersedes !== undefined) {
+      const previous = this.facts.get(effectiveSupersedes);
       if (previous !== undefined) {
-        this.supersede(input.supersedes, fact.id, validFrom, input.supersedeReason);
+        const reason =
+          input.supersedeReason ??
+          (autoSuperseded === undefined ? undefined : `同主题自动取代（相似度≥${this.autoSupersedeThreshold}）`);
+        this.supersede(effectiveSupersedes, fact.id, validFrom, reason);
         onConflictTriggered = previous.supersededAt === null;
       }
     }
 
     const stored = this.facts.get(fact.id) ?? fact;
-    return { ...stored, onConflictTriggered };
+    return { ...stored, onConflictTriggered, ...(autoSuperseded === undefined ? {} : { autoSuperseded }) };
   }
 
   get(id: string): TemporalFact | undefined {
@@ -828,7 +878,31 @@ export class TemporalMemoryStore {
     }
 
     hits.sort((a, b) => b.score - a.score || b.fact.validFrom - a.fact.validFrom);
-    const top = hits.slice(0, limit);
+    // MEM-01：召回时同 subject 只保留最新的一条。
+    //
+    // 依据（CMI, arXiv:2610.36308）：6K 历史 BM25 上，检索证据从 64 扩到 512 tokens
+    // 时准确率反而从 45% 掉到 32%，且 gold audit 确认**最新那条每次都检索到了**——
+    // 错不在"没找到新的"，在"新旧并存互相干扰"。
+    //
+    // 所以修复点不在存储（并存要留着，conflicts() 靠它提示、历史要可审计），
+    // 而在召回：同一个 subject 里只把 validFrom 最新那条交给模型。
+    // 关掉的办法：RecallOptions.dedupeSubject = false。
+    const deduped =
+      options.dedupeSubject === false || mode === 'historical' || mode === 'belief'
+        ? // 历史/信念口径要的正是「各版本分别是什么」，去重会把历史抹平
+          hits
+        : ((): RecallHit[] => {
+            const newest = new Map<string, RecallHit>();
+            for (const hit of hits) {
+              const prev = newest.get(hit.fact.subject);
+              if (prev === undefined || hit.fact.validFrom > prev.fact.validFrom) {
+                newest.set(hit.fact.subject, hit);
+              }
+            }
+            // 保持原有的得分顺序，只是把同 subject 的旧版本剔掉
+            return hits.filter((hit) => newest.get(hit.fact.subject) === hit);
+          })();
+    const top = deduped.slice(0, limit);
 
     for (const hit of top) {
       // 只有真正相关（相似度过线）的命中才自我强化。

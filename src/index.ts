@@ -662,26 +662,6 @@ function installInjectionOnlySections(
 export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | undefined {
   const config = normalizeConfig(rawConfig);
 
-  // 【临时诊断】确认 apply 真的被执行、走的是哪条分支。
-  // 用绝对路径而不是 dataDir()，避免被 DSH_COGNITION_DATA_DIR 改到看不见的地方。
-  try {
-    const probe = 'D:\\dshgz\\_tools\\ctx-probe.jsonl';
-    mkdirSync(dirname(probe), { recursive: true });
-    appendFileSync(
-      probe,
-      `${JSON.stringify({
-        at: new Date().toISOString(),
-        stage: 'apply-enter',
-        injectionOnly: config.injectionOnly === true,
-        hasOn: typeof (ctx as { on?: unknown }).on === 'function',
-        pid: process.pid,
-      })}\n`,
-      'utf8',
-    );
-  } catch {
-    /* 诊断失败不影响主流程 */
-  }
-
   const audit = new AuditLog();
   const playbook = new PlaybookStore({
     ...(config.playbookFile === undefined ? {} : { filePath: config.playbookFile }),
