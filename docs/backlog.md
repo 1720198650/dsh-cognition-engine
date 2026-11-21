@@ -64,8 +64,8 @@
 
 | id | 事项 | 现状 → 升级 | 支撑（论文） | 级 | 成本 | 状态 |
 |---|---|---|---|---|---|---|
-| MOD-01 | 检索按下游效用排序 | BM25 纯语义相似 → 按过去有没有帮上忙 | **⚠️ 引用已修正**：MeClear 全文比的是 LOO 基线、做的是「清哪些」不是「怎么排」；「语义兼容 vs 下游效用」只在其引言里 | **E2** | 半天 | **待读全文**（原 A 级撤回） |
-| **MOD-02** | **注入归因**：哪条准则影响了哪个回答 | 只记"注入了什么" → 记"影响了对错" | AttriMem 2607.21106、MemAudit 2605.23723 | **A** | 1~2 天 | 待做 |
+| **MOD-01** | 检索按下游效用排序 | **引用已纠正为正主 SELM 2610.24630**：utility-aware retrieval + 按有效性保留/删除。MeClear 只支撑清理（MOD-03） | **E1** | 半天 | 待做 |
+| **MOD-02** | **注入归因**：哪条准则影响了哪个回答 | **AttriMem 全文**：「RL 方法 cannot identify which intermediate memory contents support the final answer」= credit-assignment bottleneck；MemAudit 全文：事后审计「depends on quality of observable failure signals」 | **E1** | 1~2 天 | 待做 |
 | **MOD-03** | **风险感知清理**：负向效用的记忆降权 | 只增不减 → 找出"注入≥3次且每次都被纠正"的 | MeClear：合作博弈论归因找负效用 | B | 1 天 | 待做 |
 | MOD-04 | probes 加 NOP 双条件 + 固定回归集 | 单条件、样本荒（只有 1 条纠正） | Skill2Env、transfer#10 | B | 半天 | 待做（并入 LRN-03） |
 | **MOD-05** | **CPE Lite 子集 + 分轨报告** | 全量跑、混总分 | TCSExam 2611.07962：20 题与 100 题 **ρ=0.93** | B | 1 天 | 待做 |
@@ -262,6 +262,7 @@
 
 - **LRN-02**（自动采用接 probe）：会大幅降低自动采用率
 - **ENG-01**（删 sediment 1,318 行）：不可逆，删前归档
+
 
 
 
