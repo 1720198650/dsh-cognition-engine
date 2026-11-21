@@ -82,6 +82,16 @@
 | RUL-09 | 深研 `AnswerRecord` 补 `confidence` | **无外部支撑**（我们自己的 l4 清单）→ 见 backlog-evidence-audit.md | ✗ | — | **降级不做**（判据未定） |
 | RUL-10 | 深研补 `conflicts` / `claimSupport` | l4 #7-8 | ✗ | — | **暂缓**（判据未定，4 次 0 通过） |
 
+## 三之二、反思引擎定位（REF）
+
+> 详见 `docs/reflection-engine-position.md`。结论：**辅助层，不在主链路，不砍但降级。**
+
+| id | 事项 | 依据 | 级 | 成本 | 状态 |
+|---|---|---|---|---|---|
+| REF-01 | 反思产物必须绑外部锚，挂不上标 `unverified` 不进注入 | SCL 2510.05107、Huang 2310.01798（无反馈自省越改越差 62.0→36.5） | B | 半天 | 待做（并入 MOD-08） |
+| REF-02 | `action:'playbook'` 产物自动标 `tentative` | 与「纠正来的准则」同规矩：无外部依据先进弱状态 | B | 半天 | 待做 |
+| REF-03 | README 写明定位：**只做权衡，不生产知识** | 防以后又把它当学习入口 | C | 半小时 | 待做 |
+| REF-04 | 保持默认关闭 | — | — | — | **已合规** |
 ## 四、检索与注入（RET）
 
 | id | 事项 | 依据 | 级 | 成本 | 状态 |
@@ -96,16 +106,16 @@
 | RET-08 | 跨轮重复注入率度量 | KVCOMM reuse rate 口径 | C | 2 小时 | 待做 |
 | RET-09 | 被剪块标 `parked` 可复活 | Foresight：去掉远到近反馈 **−8.42**、去掉记忆子图 **−1.09 Hit@1** | C | 2 小时 | 待做 |
 
-## 五、结构与界面（UX）
+## 五、结构与界面（UX）——**全部延后，等其他模块升级完成后统一审视**
 
 | id | 事项 | 依据 | 级 | 成本 | 状态 |
 |---|---|---|---|---|---|
-| UX-01 | 诊断合一（dreaming + consolidate + orphans + repair → 一键） | plan-consolidation P0-3 | C | 1 天 | 待做 |
-| UX-02 | 度量合一（用量/注入/召回/CPE 四卡 → 一卡） | P0-4 | C | 1 天 | 待做 |
-| UX-03 | 开关库存表 `docs/toggle-inventory.md` | P0-5 | C | 2 小时 | 待做 |
-| UX-04 | 学习链三合一（source_library + learning + inbox） | consolidation A 组 | C | 1 天 | 待做 |
-| UX-05 | 立场并进准则本 | consolidation C 组 | C | 1 天 | 待做 |
-| UX-06 | 联网三份代码合并（autolearn/deepresearch/web_fetch） | consolidation B 组 | C | 1 天 | 待做 |
+| UX-01 | 诊断合一（dreaming + consolidate + orphans + repair → 一键） | plan-consolidation P0-3 | C | 1 天 | **延后（UI 统一做）** |
+| UX-02 | 度量合一（用量/注入/召回/CPE 四卡 → 一卡） | P0-4 | C | 1 天 | **延后（UI 统一做）** |
+| UX-03 | 开关库存表 `docs/toggle-inventory.md` | P0-5 | C | 2 小时 | 待做（不涉及界面，可先做） |
+| UX-04 | 学习链三合一（source_library + learning + inbox） | consolidation A 组 | C | 1 天 | **延后（UI 统一做）** |
+| UX-05 | 立场并进准则本 | consolidation C 组 | C | 1 天 | 待做（数据结构，非界面） |
+| UX-06 | 联网三份代码合并（autolearn/deepresearch/web_fetch） | consolidation B 组 | C | 1 天 | 待做（代码，非界面） |
 
 ## 六、工程（ENG）
 
@@ -152,5 +162,7 @@
 
 - **LRN-02**（自动采用接 probe）：会大幅降低自动采用率
 - **ENG-01**（删 sediment 1,318 行）：不可逆，删前归档
+
+
 
 
