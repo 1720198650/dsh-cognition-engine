@@ -385,3 +385,10 @@
 | **LRN-16** | **检索后判够不够**：结果与错因不匹配就明确标记「没学到」，不抓了就写库 | **TierMem 2602.17913**：runtime sufficiency router，只在 summary evidence insufficient 时才 escalate | **E1** | 0.5 天 | 待做 |
 | **LRN-12a** | **技能层（步骤）**：多步骤流程固化成 skill | **Voyager 2305.16291**：3.3x 物品 / 15.3x 快 / 可迁移新世界 | **E1** | 2 天 | 待做 |
 | **LRN-12b** | **准则治理层**：决定用哪条规则、怎么解冲突、**何时弃权** | **Insights Governance**：Skills 层的定义是 `govern which rules to apply, how to resolve conflicts, and when to abstain` —— 这跟"存步骤"是两件事，而且我们完全没有 | **E1** | 1 天 | 待做 |
+
+## 二十一、人格作为横切维度（PER-17 + 存储修正）
+
+| id | 事项 | 依据 | 等级 | 成本 | 状态 |
+|---|---|---|---|---|---|
+| **PER-17** | **场合维度统一**：准则的 `boundaryEnvs` + 人格包的 `packIds` 合成一个 `scene` 字段，准则/立场/语感/语用模式/技能共用 | **ReverieMem 2606.25632**：semantic 层是 visibility-tagged、personality 层是 situation-dependent；场合就是那个"tag"。现在两套机制各管一头，CTX-12 场景模式没有着力点 | **E1** | 1 天 | 待做 |
+| **LRN-09 修正** | **pattern 改存到人格层**（kind:'persona' + scene），不再是有 subject 的普通记忆 | 同上：personality layer 存的就是 situation-dependent speech and behaviour patterns。当普通记忆会被衰减和去重挤掉，而行为模式该长期有效 | **E1** | 含 LRN-09 | 待做 |
