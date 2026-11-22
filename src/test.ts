@@ -52,7 +52,7 @@ import { DEFAULT_POLICY, FetchThrottle, WhitelistStore, checkUrl, parseRobots } 
 import { LearningQueue, candidatesFromPoints, checkAnchor } from './learning.ts';
 import { buildSearchQueries, pickSources } from './autolearn.ts';
 import { RevisionLog, markAuto, revisionBadge, shouldAutoRevise, unmarkAuto } from './autorevise.ts';
-import { detectCorrection, parseCorrectionResult } from './correction.ts';
+import { buildCorrectionPrompt, detectCorrection, parseCorrectionResult } from './correction.ts';
 import { StanceStore } from './stance.ts';
 import { VoiceStore, isVoiceWorthy } from './voice.ts';
 import { buildDeepClaimPrompt, crossCheck, crossCheckAnswers, buildAnswerPrompt, judgeAnswerPair, parseAnswer, parseDeepClaims, tokenF1 } from './deepresearch.ts';
@@ -4794,6 +4794,32 @@ async function main(): Promise<void> {
     assert.equal(parsed.rule, '发版前必须跑真实入口');
     const broken = parseCorrectionResult('模型拒答了');
     assert.equal(broken.rule, '', '解析不出就返回空，不编内容');
+  });
+
+  await test('REF-06 判决：三值能解析，缺省必须 accept（绝不凭空拒绝用户）', () => {
+    const acc = parseCorrectionResult('{"verdict":"accept","wrong":"w","rule":"r"}');
+    assert.equal(acc.verdict, 'accept');
+
+    const par = parseCorrectionResult('{"verdict":"partial","wrong":"w","rule":"r"}');
+    assert.equal(par.verdict, 'partial');
+
+    const rej = parseCorrectionResult('{"verdict":"reject","rejectReason":"用户记错了，上一轮说的是 4339"}');
+    assert.equal(rej.verdict, 'reject');
+    assert.ok(rej.rejectReason.includes('4339'), rej.rejectReason);
+
+    // 关键防线：模型没给 verdict、或干脆没吐 JSON 时，行为必须回到「用户说了算」。
+    // 否则解析失败就等于我们擅自把用户判成错的。
+    assert.equal(parseCorrectionResult('{"wrong":"w"}').verdict, 'accept', '缺 verdict 默认 accept');
+    assert.equal(parseCorrectionResult('模型拒答了').verdict, 'accept', '坏输出默认 accept');
+    assert.equal(parseCorrectionResult('{"verdict":"胡说"}').verdict, 'accept', '非法 verdict 默认 accept');
+  });
+
+  await test('REF-06 提示词：必须给出 reject 出口，且要求具体理由', () => {
+    const prompt = buildCorrectionPrompt({ correction: '你错了' });
+    assert.ok(prompt.includes('reject'), '要给「反驳不成立」留出口');
+    assert.ok(prompt.includes('verdict'), '输出要带判决字段');
+    assert.ok(prompt.includes('理由') || prompt.includes('rejectReason'), 'reject 必须给理由');
+    assert.ok(prompt.includes('不是用来顶嘴'), '要写清 reject 的用途，防止变成杠精');
   });
 
   section('[73] 深研：交叉核对是分界线，单源结论不算数');

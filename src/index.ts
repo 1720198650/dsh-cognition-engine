@@ -41,6 +41,7 @@ import { VoiceStore } from './voice.ts';
 import { fetchComments, resolveAid } from './voice_source.ts';
 import { mergeAnswers, toClaimTable, researchStatus, buildAnswerPrompt, buildTriagePrompt, parseAnswer, parseTriage, SAME_THRESHOLD, type AnswerRecord, type ResearchRecord } from './deepresearch.ts';
 import { buildCorrectionPrompt, detectCorrection, parseCorrectionResult } from './correction.ts';
+import type { CorrectionResult } from './correction.ts';
 import { buildSearchQueries, pickSources, type AutoLearnRecord } from './autolearn.ts';
 import { buildSourceNotePrompt, distillSkipReason, parseSourceNote, fallbackNote } from './source_note.ts';
 import {
@@ -3815,7 +3816,13 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
     const originalForPrompt =
       originalOutput !== undefined && originalOutput.length > 0 ? originalOutput.slice(0, 1500) : undefined;
 
-    let reflection = { wrong: '', diagnosis: '', rule: '' };
+    let reflection: CorrectionResult = {
+      verdict: 'accept',
+      wrong: '',
+      diagnosis: '',
+      rule: '',
+      rejectReason: '',
+    };
     if (toggles.autoLearn || toggles.autoRevise) {
       try {
         const raw = await callRealModel(
@@ -3851,9 +3858,11 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
           id,
           at: now,
           text: signal.quote,
+          verdict: reflection.verdict,
           wrong: reflection.wrong,
           diagnosis: reflection.diagnosis,
           rule: reflection.rule,
+          ...(reflection.verdict === 'reject' ? { rejectReason: reflection.rejectReason } : {}),
           learned,
           ...(originalForPrompt === undefined ? {} : { originalOutput: originalForPrompt }),
         })}\n`,
@@ -3863,7 +3872,11 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
       /* 日志失败不影响主流程 */
     }
     let candidateId: string | null = null;
-    if (reflection.rule.length >= 8) {
+    // REF-06：verdict=reject 时不写准则。
+    // 依据 arXiv:2608.28623：谄媚 = 同意用户胜过证据，裸断言就能让模型 57.91% 屈服；
+    // 所以必须留一个「用户这次说得不对」的出口，否则学到的全是错的规则。
+    // 但 reject 不是顶嘴——prompt 要求它给出可核对的具体理由，没有理由就不许 reject。
+    if (reflection.verdict !== 'reject' && reflection.rule.length >= 8) {
       const added = learning.add({
         kind: 'rule',
         content: reflection.rule,
@@ -3884,7 +3897,17 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
         /* 自动采用失败不影响纠正本身 */
       }
     }
-    return { corrected: true, id, wrong: reflection.wrong, diagnosis: reflection.diagnosis, rule: reflection.rule, learned, candidateId };
+    return {
+      corrected: true,
+      id,
+      verdict: reflection.verdict,
+      wrong: reflection.wrong,
+      diagnosis: reflection.diagnosis,
+      rule: reflection.rule,
+      ...(reflection.verdict === 'reject'
+        ? { rejected: true, rejectReason: reflection.rejectReason, learned: [], candidateId: null }
+        : { learned, candidateId }),
+    };
   };
   correctionChainRef = runCorrectionChain;
   route('/cognition-engine/correction/check', (url) => detectCorrection(url.searchParams.get('text') ?? ''));

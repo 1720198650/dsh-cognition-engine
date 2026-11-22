@@ -38,10 +38,16 @@ export declare function buildCorrectionPrompt(input: {
     /** 我上一段输出（LRN-08）。给了就让模型对照它找出差异，而不是凭空反省。 */
     originalOutput?: string;
 }): string;
+/** 纠正的三种判决。默认 accept —— 解析不出来时绝不能当成「拒绝用户」。 */
+export type CorrectionVerdict = 'accept' | 'partial' | 'reject';
 export interface CorrectionResult {
+    /** 这条纠正是否成立（REF-06）。 */
+    verdict: CorrectionVerdict;
     wrong: string;
     diagnosis: string;
     rule: string;
+    /** verdict=reject 时的具体理由。 */
+    rejectReason: string;
 }
 /** 解析反思输出；解析不出来就返回空 rule，调用方降级为只记候选。 */
 export declare function parseCorrectionResult(raw: string): CorrectionResult;

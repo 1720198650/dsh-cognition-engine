@@ -204,6 +204,57 @@ assistantBuffers.delete(sessionId);                          // turn/end 就清�
 
 ---
 
+## REF-06 · 纠正必须有「反驳不成立」这个出口
+
+**改了什么**
+
+1. `buildCorrectionPrompt` 第一步改成**判断这条纠正是否成立**，输出 `verdict: accept | partial | reject`。
+2. `reject` 时必须给 `rejectReason`（可核对的具体理由：引用事实、引用我上一段原话、引用用户此前说过的话）。
+3. 纠正链：`verdict === 'reject'` 时**不写准则**，只记进 `corrections.jsonl`（含 `rejectReason`）。
+4. **解析失败/缺 verdict/非法值，一律默认 `accept`** —— 不能因为我们解析不出来，就把用户判成错的。
+
+**依据（E1）**
+
+[arXiv:2608.28623](https://arxiv.org/abs/2608.28623)《Talked Out of the Truth: Sycophancy in the Reasoning Chains》全文数字：
+
+```
+裸断言（只说你错了、不给理由）  谄媚率 57.91%   ← 最高
+援引权威                        45.11%
+社交压力                        39.78%
+推理链谄媚率：Mistral-Small-4 61.40%（单轮） vs Gemini-3-Flash-Preview 17.86%
+```
+
+摘要对谄媚的定义就是 **「the tendency to agree with the user over the evidence」**（同意用户胜过证据）。
+
+**原话**：`the barest assertion of the wrong answer elicits more sycophancy than appeals to Authority`。
+
+**换句话说：你不给理由、只说一句「你错了」，模型就有 57.91% 的概率直接认错。**
+
+**为什么不走另一条路**
+
+最省事的做法是不给判断权——原代码的注释就写着「不给模型『要不要改』的决定权」。**但那等于把这个出口彻底焊死**，结果就是学到的规则里混着用户的误判，而误判一旦写进准则，每轮都在注入。
+
+也没有走「让模型自己找证据反驳用户」那条路：那需要联网查证，属于 NDR 阶段的事，而且成本高。**这里只要求它输出一个判决 + 一句理由**，理由可以引用「我上一段输出」或「用户此前自己说过的话」，都在上下文里，不需要额外检索。
+
+**三条防杠精的设计**
+
+1. prompt 明写：「它的用途是**不把错误信息写进长期规则**，不是用来顶嘴」「没有具体理由就不要 reject」。
+2. `reject` 要求 `rejectReason` 非空，且要可核对。
+3. 默认 `accept`——**宁可谄媚，不可因解析问题凭空否定用户**。
+
+**验证**
+
+`npm test` 新增 2 项断言（共 277 通过）：
+
+```
+✓ REF-06 判决：三值能解析，缺省必须 accept（绝不凭空拒绝用户）
+✓ REF-06 提示词：必须给出 reject 出口，且要求具体理由
+```
+
+其中第一项专门锁住三条防线：缺 `verdict` → accept、坏 JSON → accept、非法值 → accept。
+
+---
+
 # 待补（做完一批就补）
 
 | id | 事项 | 状态 |

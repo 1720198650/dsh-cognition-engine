@@ -74,7 +74,18 @@ export function buildCorrectionPrompt(input: {
 }): string {
   return [
     '用户刚纠正了你。请只输出一个 JSON 对象，不要解释、不要 markdown 代码块：',
-    '{"wrong":"我原来哪里错了（一句话，具体到行为）","diagnosis":"错因（为什么会产生这个错误）","rule":"以后该怎么做（一句可执行的规矩，不要空话）"}',
+    '{"verdict":"accept|partial|reject","wrong":"我原来哪里错了（一句话，具体到行为）","diagnosis":"错因（为什么会产生这个错误）","rule":"以后该怎么做（一句可执行的规矩，不要空话）","rejectReason":"仅 verdict=reject 时填：用户的说法哪里不成立"}',
+    '',
+    '第一步先判断这条纠正是否成立，三种可能：',
+    '- accept：用户说得对，是我错了。',
+    '- partial：用户部分说得对，我改一部分，其余保留。',
+    '- reject：用户的说法不成立。**必须给出可核对的具体理由**——',
+    '  比如引用事实、引用我上一段输出的原话、引用用户此前自己说过的话。',
+    '',
+    '关于 reject：',
+    '- 它的用途是**不把错误信息写进长期规则**，不是用来顶嘴。',
+    '- 没有具体理由就不要 reject，老老实实 accept。',
+    '- 如果你判断 reject，wrong 可以留空（本来就没做错），rejectReason 必须写清为什么不成立。',
     '',
     '要求：',
     '- wrong 要写我实际做的事，不要写"我的理解有偏差"这类废话。',
@@ -94,22 +105,39 @@ export function buildCorrectionPrompt(input: {
     .join('\n');
 }
 
+/** 纠正的三种判决。默认 accept —— 解析不出来时绝不能当成「拒绝用户」。 */
+export type CorrectionVerdict = 'accept' | 'partial' | 'reject';
+
 export interface CorrectionResult {
+  /** 这条纠正是否成立（REF-06）。 */
+  verdict: CorrectionVerdict;
   wrong: string;
   diagnosis: string;
   rule: string;
+  /** verdict=reject 时的具体理由。 */
+  rejectReason: string;
 }
 
 /** 解析反思输出；解析不出来就返回空 rule，调用方降级为只记候选。 */
 export function parseCorrectionResult(raw: string): CorrectionResult {
+  const empty: CorrectionResult = { verdict: 'accept', wrong: '', diagnosis: '', rule: '', rejectReason: '' };
   const start = raw.indexOf('{');
   const end = raw.lastIndexOf('}');
-  if (start < 0 || end <= start) return { wrong: '', diagnosis: '', rule: '' };
+  if (start < 0 || end <= start) return empty;
   try {
     const parsed = JSON.parse(raw.slice(start, end + 1)) as Record<string, unknown>;
     const pick = (key: string): string => (typeof parsed[key] === 'string' ? (parsed[key] as string).trim() : '');
-    return { wrong: pick('wrong'), diagnosis: pick('diagnosis'), rule: pick('rule') };
+    const rawVerdict = pick('verdict').toLowerCase();
+    const verdict: CorrectionVerdict =
+      rawVerdict === 'reject' || rawVerdict === 'partial' ? rawVerdict : 'accept';
+    return {
+      verdict,
+      wrong: pick('wrong'),
+      diagnosis: pick('diagnosis'),
+      rule: pick('rule'),
+      rejectReason: pick('rejectReason'),
+    };
   } catch {
-    return { wrong: '', diagnosis: '', rule: '' };
+    return empty;
   }
 }
