@@ -376,3 +376,12 @@
 | **LRN-13** | **用错因驱动检索 + 检索后判够不够**：①`buildQueriesFromReflection` 从 diagnosis/wrong/原话三处提关键词拼 2 条查询；②检索完用确定性规则判断「这批结果与错因匹配吗」，不匹配就明确标记"没学到"而不是抓了就写库 | **Self-RAG 2310.11511（E1）**：`indiscriminately retrieving … regardless of whether retrieval is necessary, diminishes LM versatility`；按需检索+对检索结果反思，**7B/13B 超过 ChatGPT**——说明检索策略比模型大小更重要。另有反馈驱动查询重写方向（E2）+ AutoGuide「失败信息有价值」（E1）。**但「用 diagnosis 提词」本身是工程判断（E3）** | **E2** | **1 天**（+判够不够 0.5） | 待做 |
 | **LRN-14** | **反思前查队列去重**：产出 rule 前 BM25 查 learning 队列，相似 >0.75 就「印证 +1」不新增 | 队列已 121 条候选大量重复；且「被印证次数」本身是可信度信号 | **E3** | 0.5 天 | 待做 |
 
+
+## 二十、联动闭环（LRN-15/16 + LRN-12 拆分）
+
+| id | 事项 | 依据 | 等级 | 成本 | 状态 |
+|---|---|---|---|---|---|
+| **LRN-15** | **归因 → 反思闭环**：准则被纠正时，反思的输入包含「我第 N 轮注入了 rule-X，用户因此纠正」，从而**修订那条准则**而不是新建一条 | **Insights Governance 2606.17591**：三层架构 rules/evidence/skills 由 feedback-driven curation loop 连接；evidence logs track **each rule's reliability** | **E1** | 1 天 | 待做（依赖 MOD-02） |
+| **LRN-16** | **检索后判够不够**：结果与错因不匹配就明确标记「没学到」，不抓了就写库 | **TierMem 2602.17913**：runtime sufficiency router，只在 summary evidence insufficient 时才 escalate | **E1** | 0.5 天 | 待做 |
+| **LRN-12a** | **技能层（步骤）**：多步骤流程固化成 skill | **Voyager 2305.16291**：3.3x 物品 / 15.3x 快 / 可迁移新世界 | **E1** | 2 天 | 待做 |
+| **LRN-12b** | **准则治理层**：决定用哪条规则、怎么解冲突、**何时弃权** | **Insights Governance**：Skills 层的定义是 `govern which rules to apply, how to resolve conflicts, and when to abstain` —— 这跟"存步骤"是两件事，而且我们完全没有 | **E1** | 1 天 | 待做 |
