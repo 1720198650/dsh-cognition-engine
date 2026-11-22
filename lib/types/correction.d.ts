@@ -37,6 +37,17 @@ export declare function buildCorrectionPrompt(input: {
     subject?: string;
     /** 我上一段输出（LRN-08）。给了就让模型对照它找出差异，而不是凭空反省。 */
     originalOutput?: string;
+    /**
+     * 这次纠正可能是我「刚注入的某条准则」导致的（MOD-02 归因 + LRN-15 闭环）。
+     *
+     * 为什么要传：有了它，反思不是从零学一条新规则，而是能直接修订那条错规则。
+     * 依据 Insights Governance（arXiv:2606.17591）：evidence 层要回哺 rules 层，
+     * 否则「哪条规则不可靠」这个信息就浪费了。
+     */
+    causedByRules?: Array<{
+        id: string;
+        content: string;
+    }>;
 }): string;
 /** 纠正的三种判决。默认 accept —— 解析不出来时绝不能当成「拒绝用户」。 */
 export type CorrectionVerdict = 'accept' | 'partial' | 'reject';

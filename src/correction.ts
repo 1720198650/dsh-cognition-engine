@@ -71,11 +71,32 @@ export function buildCorrectionPrompt(input: {
   subject?: string;
   /** 我上一段输出（LRN-08）。给了就让模型对照它找出差异，而不是凭空反省。 */
   originalOutput?: string;
+  /**
+   * 这次纠正可能是我「刚注入的某条准则」导致的（MOD-02 归因 + LRN-15 闭环）。
+   *
+   * 为什么要传：有了它，反思不是从零学一条新规则，而是能直接修订那条错规则。
+   * 依据 Insights Governance（arXiv:2606.17591）：evidence 层要回哺 rules 层，
+   * 否则「哪条规则不可靠」这个信息就浪费了。
+   */
+  causedByRules?: Array<{ id: string; content: string }>;
 }): string {
+  // 归因段：只在真的归到具体准则时才加，避免每轮都塞一段没用的
+  const causedByBlock =
+    input.causedByRules === undefined || input.causedByRules.length === 0
+      ? []
+      : [
+          '【重要】你上一轮回答前，注入过下面这些准则。用户这次纠正的**很可能就是其中一条**：',
+          ...input.causedByRules.map((rule) => `- [${rule.id}] ${rule.content.slice(0, 160)}`),
+          '如果是其中某条让用户不满，请在 wrong 里点名哪条（写 id），rule 就写修订后的版本；',
+          '如果不是这些准则的问题，正常分析即可，不要硬归因。',
+          '',
+        ];
+
   return [
     '用户刚纠正了你。请只输出一个 JSON 对象，不要解释、不要 markdown 代码块：',
     '{"verdict":"accept|partial|reject","wrong":"我原来哪里错了（一句话，具体到行为）","diagnosis":"错因（为什么会产生这个错误）","rule":"以后该怎么做（一句可执行的规矩，不要空话）","rejectReason":"仅 verdict=reject 时填：用户的说法哪里不成立","pattern":{"trigger":"什么情况下会犯这个错（要能用来判断下次是否属于同类情形）","wrongMove":"当时的具体错误做法","rightMove":"正确做法"}}',
     '',
+    ...causedByBlock,
     '关于 pattern（LRN-09）：',
     '- rule 是一句通用规矩，pattern 是「这次具体是哪种情形 → 错了什么 → 该怎么做」。',
     '- trigger 要写成**可判断的特征**（比如「同一批照片里出现两种封堵材料」「用户只说哪里不对但没说要什么」），',

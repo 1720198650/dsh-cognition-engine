@@ -3905,6 +3905,30 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
     if (now - lastCorrectionAt < 10 * 60 * 1000) return { corrected: true, skipped: '冷却中（10 分钟内只跑一次）' };
     lastCorrectionAt = now;
     const toggles = autoToggles();
+
+    // ── MOD-02：先把「上一轮注入的准则」标成「导致这次纠正」 ─────────────
+    //
+    // 为什么必须在这里调：`/cognition-engine/feedback` 那条路是**手动接口**，
+    // 实测 3445 条注入里只有 11 条被判过（0.3%）——机制齐全但没人自动触发。
+    // 而「用户说了句纠正的话」本身就是最明确的反馈信号，不需要再靠人点接口。
+    //
+    // 注意：**不走 classifyFeedback**。correction.ts 的 CN/EN patterns 比
+    // injection_log.ts 的 CORRECTION_PATTERNS 宽（能识别「其实是这样」这类），
+    // 再分一次类会出现「detectCorrection 说是纠正、classifyFeedback 判成 neutral」
+    // 的漏回写。这里已经确定是纠正，直接按 correction 处理。
+    const attributedRules = ((): string[] => {
+      try {
+        const latest = injectionLog.latest();
+        if (latest === undefined) return [];
+        const ids = injectionLog.markVerdict(latest.sessionId, latest.turn, 'correction');
+        if (ids.length > 0) applyFeedback('correction', ids, text);
+        return ids;
+      } catch {
+        // 归因失败绝不能影响纠正本身
+        return [];
+      }
+    })();
+
     const subject = topics.match(text, 1)[0]?.topic.name;
     const id = `cor-${now.toString(36)}`;
     // LRN-08：把「我上一段输出」取出来，作为纠正的对照物。
@@ -3930,6 +3954,20 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
             correction: signal.quote,
             ...(subject === undefined ? {} : { subject }),
             ...(originalForPrompt === undefined ? {} : { originalOutput: originalForPrompt }),
+            // LRN-15：把「刚注入过的、可能是罪魁的准则」喂给反思，
+            // 让它能直接点名修订那条，而不是新建一条同义规则。
+            ...(attributedRules.length === 0
+              ? {}
+              : {
+                  causedByRules: attributedRules
+                    .map((ruleId) => {
+                      const entry = playbook.get(ruleId);
+                      return entry === undefined
+                        ? undefined
+                        : { id: ruleId, content: entry.content };
+                    })
+                    .filter((item): item is { id: string; content: string } => item !== undefined),
+                }),
           }),
           800,
           'correction',
