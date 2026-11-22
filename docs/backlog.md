@@ -318,3 +318,7 @@
 | **UNIFY-02** | **人格接新骨架**：StanceItem/VoiceSample 加双时态（现在改了旧值就没了）；`origin: string` → `links`（现在指不回具体那句）；`packIds` 加进 meta | AGM 信念修正公设（信念变化要留痕、不只留最新）；Zep「maintaining historical relationships」；Letta core/archival 取用方式不同不能混池 | **A** | 含在 UNIFY-01 内（+1 天） | 待做（与 UNIFY-01 一起） |
 | **PER-14** | **`scope` 升级为「视角可见性」**：记忆不只标「给谁看」，还标「我这个视角能不能用」，防「事实越界」 | **ReverieMem 2606.25632 全文**：Factual Overreach = 共享检索让角色用了视角外的事实；其 semantic 层用 visibility-tagged facts，**知识边界保真度 +34.6pp** | **E1** | 0.5 天 | 待做 |
 | **PER-15** | **personality 层情境相关化**：立场/语感按 `packIds` 分场合生效，不再全局一套 | 同论文 personality layer：存「**situation-dependent** speech and behaviour patterns」；其反面 Stylistic Monotony 就是「profile 把角色压成固定声音」 | **E1** | 含在 UNIFY-02 | 待做 |
+| **LINK-05** | **召回自动带 anchor 原文**：`recall` 返回带 anchor 的记忆时自动附原文摘要，不再需要手动查 `/memory/source` | 审计：`source_library` 在 index.ts 只用 1 次，资料进库后与记忆断连；而 `/memory/source` 已实现却无人调用 | **A** | 0.5 天 | 待做 |
+| **LINK-06** | **任务↔记忆互连**：任务完成自动沉淀记忆（tag `from-task:<id>`）；任务创建时自动检索同类历史任务的相关记忆 | 审计：`task` 13 个使用点全是内部操作，与记忆零关联——做同类任务想不起上次踩的坑 | **A** | 1 天 | 待做 |
+| **LINK-07** | **语感用立场过滤**：样本入库时与立场冲突的降权/不收 | ReverieMem：personality layer 内部要一致；现在 stance 与 voice 各自渲染、互不知情，会打架 | **E1** | 0.5 天 | 待做 |
+| **LINK-08** | **三条学习路径合并成单一 Candidate 管道**：资料提炼/纠正反思/语用模式走同一入口，按 kind 自动分流 | 现状：learning.add(fact)、learning.add(rule)、memory.ingest(pattern) 三条路径三个入口，行为不一致 | **A** | 含 UNIFY-01 | 待做 |
