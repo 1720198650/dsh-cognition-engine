@@ -368,3 +368,10 @@
 |---|---|---|---|---|---|
 | **BUDGET-01** | **按用途分层放开思考预算**：judge 700→3000、deepresearch 600-1000→2500；**同时**简单任务（gist 生成）压到 400。原则：复杂判断多花，格式任务少花 | **s1（2501.19393）全文**：延长思考能「double-check its answer, often fixing incorrect reasoning steps」，AIME24 **50%→57%**，超 o1-preview **27%**；反面：Mirage「想更多不一定有帮助」+ CMI「证据越多越差」 | **E1** | 0.5 天 | 待做 |
 | **BUDGET-02** | **A/B：「Wait」触发复查**：反思 prompt 末尾加「Wait, 再检查一遍」对比 | 同上 s1 原文：`appending "Wait" multiple times when it tries to end … leads the model to double-check`；但 s1 验在数学题，我们场景不同，需 A/B | **E2** | 0.5 天 | 待做 |
+
+## 十九、学习 × 反思联动（LRN-13/14）
+
+| id | 事项 | 依据 | 等级 | 成本 | 状态 |
+|---|---|---|---|---|---|
+| **LRN-13** | **用错因驱动检索**：`buildQueriesFromReflection` 从 diagnosis/wrong/原话三处提关键词拼 2 条查询，替代现在只压原话的做法 | **我们自己的数据缺口**：autolearn.ts 的 buildSearchQueries 只把用户原话压缩就搜，反思产出的 wrong/diagnosis 完全没用上。等于「医生写了诊断书，却拿病人原话去查资料」 | **E3** | 0.5 天 | 待做 |
+| **LRN-14** | **反思前查队列去重**：产出 rule 前 BM25 查 learning 队列，相似 >0.75 就「印证 +1」不新增 | 队列已 121 条候选大量重复；且「被印证次数」本身是可信度信号 | **E3** | 0.5 天 | 待做 |
