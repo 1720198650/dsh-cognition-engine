@@ -390,5 +390,6 @@
 
 | id | 事项 | 依据 | 等级 | 成本 | 状态 |
 |---|---|---|---|---|---|
-| **PER-17** | **场合维度统一**：准则的 `boundaryEnvs` + 人格包的 `packIds` 合成一个 `scene` 字段，准则/立场/语感/语用模式/技能共用 | **ReverieMem 2606.25632**：semantic 层是 visibility-tagged、personality 层是 situation-dependent；场合就是那个"tag"。现在两套机制各管一头，CTX-12 场景模式没有着力点 | **E1** | 1 天 | 待做 |
+| ~~PER-17~~ | **已合并进 MEM-12**（见下方扩展版） | — | — | — | 已合并 |
 | **LRN-09 修正** | **pattern 改存到人格层**（kind:'persona' + scene），不再是有 subject 的普通记忆 | 同上：personality layer 存的就是 situation-dependent speech and behaviour patterns。当普通记忆会被衰减和去重挤掉，而行为模式该长期有效 | **E1** | 含 LRN-09 | 待做 |
+

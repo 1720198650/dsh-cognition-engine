@@ -63,8 +63,8 @@
 | 6 | **CTX-11** | 压缩补偿 | 1 | TierMem 的 escalation 机制 |
 | 7 | **CTX-08** | 新会话接上 | 0.5 | — |
 | 8 | **CTX-02** | 动态上下文 | 1 | — |
-| 8.5 | **PER-17** | **场合维度统一**（boundaryEnvs + packIds → scene） | 1 | ReverieMem：场合是 personality 层的 tag |
-| 9 | **CTX-12** | 场景模式（依赖 PER-17 的场合键） | 1.5 | Persona 双刃剑：12 数据集 7 个推理下降 |
+| 8.5 | **MEM-12** | **给所有 kind 加 scene**（吸收 PER-17）：入库拼进索引文本 | 1.5 | **Anthropic Contextual BM25：失败率 -49%；AWS：40%→64%** |
+| 9 | **CTX-12** | 场景模式（依赖 MEM-12 的 scene 键） | 1.5 | Persona 双刃剑：12 数据集 7 个推理下降 |
 
 **CTX-06 成本从 1 天涨到 1.5 天**——多了"摘要必须链回原始轮次"这一步，这是 TierMem 的硬要求。
 
@@ -79,7 +79,7 @@
 | 12 | **RET-10** | 一跳扩展（≤2 条、跳死链） | 0.5 | CMI：证据越多越差 |
 | 13 | **LINK-05** | 召回带 anchor 原文 | 0.5 | **TierMem：linked to raw sources** |
 | 14 | **LINK-06** | 任务完成沉淀 + 创建时检索同类 | 1.5 | PATH-Bench：选择性使用 |
-| 15 | **MEM-18** | 跨 subject 近似去重 | 0.5 | MMR |
+| 15 | **MEM-18** | 跨 subject 近似去重 | 0.5 | MMR；**配合 MEM-12 才能达到 Anthropic 说的 -67%** |
 
 ---
 
@@ -189,4 +189,5 @@ PER-08/09 人格包 · UX-01/02 星图（延后）
 
 - **TierMem：摘要必须链回原始来源**（否则丢决定性约束且无法自证）
 - **Insights Governance：没有治理环，经验积累反而有害**
+
 
