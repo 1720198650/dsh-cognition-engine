@@ -361,3 +361,10 @@
 |---|---|---|---|---|---|
 | **PROMPT-01** | **精简过度约束的 prompt**：`buildCorrectionPrompt` 现在是操作手册式（含三条 reject 用法解释 + 反面例子），按官方建议改成「描述问题、跳过示例」，**但必须 A/B 对比后再定** | DeepSeek 官方提示建议：`describe the problem, skip examples`（推理模型不需要 few-shot）；我们现在约束过密，可能反而教模型规避 reject | **E2** | 0.5 天 | 待做（需 A/B） |
 
+
+## 十八、token 预算（BUDGET）
+
+| id | 事项 | 依据 | 等级 | 成本 | 状态 |
+|---|---|---|---|---|---|
+| **BUDGET-01** | **按用途分层放开思考预算**：judge 700→3000、deepresearch 600-1000→2500；**同时**简单任务（gist 生成）压到 400。原则：复杂判断多花，格式任务少花 | **s1（2501.19393）全文**：延长思考能「double-check its answer, often fixing incorrect reasoning steps」，AIME24 **50%→57%**，超 o1-preview **27%**；反面：Mirage「想更多不一定有帮助」+ CMI「证据越多越差」 | **E1** | 0.5 天 | 待做 |
+| **BUDGET-02** | **A/B：「Wait」触发复查**：反思 prompt 末尾加「Wait, 再检查一遍」对比 | 同上 s1 原文：`appending "Wait" multiple times when it tries to end … leads the model to double-check`；但 s1 验在数学题，我们场景不同，需 A/B | **E2** | 0.5 天 | 待做 |

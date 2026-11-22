@@ -154,6 +154,8 @@
 | 29 | **MEM-19** | 原文封存（verbatim） | 1 天 | 无 | E1：Anthropic 逐字 57/57 vs 摘要 41/57 |
 | 30 | **OPS-02** | 变更日志（evolution） | 0.5 天 | 无 | E2：灵枢 evolution.jsonl |
 | 31 | **PROMPT-01** | 精简过度约束的 prompt（需 A/B） | 0.5 天 | 无 | E2：DeepSeek 官方「describe the problem, skip examples」 |
+| 32 | **BUDGET-01** | 分层放开思考预算（judge 700→3000） | 0.5 天 | 无 | **E1：s1 延长思考修复错误推理，AIME24 50%→57%** |
+| 33 | **BUDGET-02** | A/B：「Wait」触发复查 | 0.5 天 | 无 | E2：s1 的 budget forcing |
 
 **为什么放这里**：PER-12 有强支撑但不阻塞任何东西；PER-13 依赖 MEM-15（阶段 B 第 1 项）。
 **四维偏移（PER-11）仍暂缓**——它自己的算法是自研，外部无验证；PER-12 绕开了它。
@@ -209,6 +211,7 @@
 - 用户明确要求（记忆要有相互关联）
 - 解锁 RET-10（让关联起作用）
 - 解锁 UNIFY-01（统一模型的前提）
+
 
 
 
