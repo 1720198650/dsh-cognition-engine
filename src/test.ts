@@ -57,6 +57,16 @@ import { StanceStore } from './stance.ts';
 import { VoiceStore, isVoiceWorthy } from './voice.ts';
 import { buildDeepClaimPrompt, crossCheck, crossCheckAnswers, buildAnswerPrompt, judgeAnswerPair, parseAnswer, parseDeepClaims, tokenF1 } from './deepresearch.ts';
 import { buildSourceNotePrompt, distillSkipReason, parseSourceNote } from './source_note.ts';
+import {
+  atFromName,
+  createBackup,
+  listBackupableFiles,
+  listBackups,
+  pruneBackups,
+  restoreBackup,
+  shouldBackupFile,
+  stampForName,
+} from './backup.ts';
 import { summarizeUsage } from './usage.ts';
 import { SettingsStore, resolveInjectMode, resolveLearnLevel } from './settings.ts';
 import { runPracticeProbes, overlapOf } from './probes.ts';
@@ -5145,6 +5155,100 @@ async function main(): Promise<void> {
   });
 
   /* ---------------------------------------------------------------- */
+  section('[79] 备份与恢复（M0 / OPS-01）');
+
+  await test('备份白名单：排除注入日志、探针、临时文件和旧备份', () => {
+    assert.equal(shouldBackupFile('cognition-state.json'), true);
+    assert.equal(shouldBackupFile('cognition-corrections.jsonl'), true);
+    // 注入日志 566 KB、可由审计重建，不备份
+    assert.equal(shouldBackupFile('cognition-injection.jsonl'), false);
+    assert.equal(shouldBackupFile('cognition-ctx-probe.jsonl'), false);
+    assert.equal(shouldBackupFile('cognition-ctx-last.json'), false);
+    assert.equal(shouldBackupFile('cognition-state.json.tmp'), false);
+    assert.equal(shouldBackupFile('cognition-inbox.json.bak-before-clean'), false);
+    assert.equal(shouldBackupFile('cognition-backup-20261123-004512.json.gz'), false);
+    assert.equal(shouldBackupFile('readme.md'), false);
+  });
+
+  await test('备份文件名时间戳能往返（排序靠它）', () => {
+    const at = new Date(2026, 10, 23, 0, 45, 12).getTime();
+    const stamp = stampForName(at);
+    assert.equal(stamp, '20261123-004512');
+    assert.equal(atFromName(`cognition-backup-${stamp}.json.gz`), at);
+    assert.equal(atFromName('随便一个文件.json.gz'), null, '解不出时间就返回 null，不瞎猜');
+  });
+
+  await test('备份→恢复往返：内容一致，恢复前自动留现状', () => {
+    const root = mkdtempSync(join(TEST_TMP, 'bak-'));
+    const dataDir = join(root, 'data');
+    const backupDir = join(root, 'backups');
+    mkdirSync(dataDir, { recursive: true });
+
+    // 造两个真文件 + 一个不该被备份的
+    writeFileSync(join(dataDir, 'cognition-state.json'), '{"facts":[{"id":"mem-1"}]}', 'utf8');
+    writeFileSync(join(dataDir, 'cognition-playbook.json'), '{"items":[]}', 'utf8');
+    writeFileSync(join(dataDir, 'cognition-injection.jsonl'), '日志', 'utf8');
+
+    assert.deepEqual(listBackupableFiles(dataDir).sort(), [
+      'cognition-playbook.json',
+      'cognition-state.json',
+    ]);
+
+    const made = createBackup({ dataDir, backupDir, now: 1_800_000_000_000 });
+    assert.equal(made.entry.files, 2, '注入日志不该进备份');
+    assert.ok(existsSync(made.entry.path));
+    // 同一个盘 → 不是跨盘，要如实报 false
+    assert.equal(made.crossVolume, false, '同根目录应报 crossVolume=false');
+
+    // 改坏原文件，再恢复
+    writeFileSync(join(dataDir, 'cognition-state.json'), '{"facts":[]}', 'utf8');
+    const result = restoreBackup({ archivePath: made.entry.path, dataDir, safetyDir: backupDir });
+    assert.deepEqual(result.restored.sort(), ['cognition-playbook.json', 'cognition-state.json']);
+    assert.equal(
+      readFileSync(join(dataDir, 'cognition-state.json'), 'utf8'),
+      '{"facts":[{"id":"mem-1"}]}',
+      '恢复后内容必须和备份时一致',
+    );
+    // 恢复前把「被改坏的状态」也留了一份——这是回退的唯一凭据
+    assert.ok(result.safetyBackup.length > 0, '恢复前必须先给现状留一份');
+    assert.ok(
+      readFileSync(result.safetyBackup).byteLength > 0,
+      '安全备份不能是空文件',
+    );
+  });
+
+  await test('保留份数：只留最近 keep 份，旧的删掉', () => {
+    const root = mkdtempSync(join(TEST_TMP, 'prune-'));
+    const dataDir = join(root, 'data');
+    const backupDir = join(root, 'backups');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, 'cognition-state.json'), '{}', 'utf8');
+
+    for (let i = 0; i < 4; i++) {
+      createBackup({ dataDir, backupDir, now: 1_800_000_000_000 + i * 1000 });
+    }
+    assert.equal(listBackups(backupDir).length, 4);
+    const removed = pruneBackups(backupDir, 2);
+    assert.equal(removed.length, 2);
+    const left = listBackups(backupDir);
+    assert.equal(left.length, 2);
+    // 留下的是最新的两份（listBackups 按时间倒序）
+    assert.ok(left[0]!.at > left[1]!.at, '剩下的应该是最新的');
+    assert.equal(pruneBackups(backupDir, 0).length, 0, 'keep<=0 表示不删');
+  });
+
+  await test('坏备份不冒充好备份：列表里能看见，但 files=0', () => {
+    const root = mkdtempSync(join(TEST_TMP, 'bad-'));
+    const backupDir = join(root, 'backups');
+    mkdirSync(backupDir, { recursive: true });
+    writeFileSync(join(backupDir, 'cognition-backup-20260101-000000.json.gz'), '这不是 gzip', 'utf8');
+    const list = listBackups(backupDir);
+    assert.equal(list.length, 1, '坏文件也要列出来，让人看得见');
+    assert.equal(list[0]!.files, 0, '解析不了就报 0，不假装里面有几份');
+  });
+
+  /* ---------------------------------------------------------------- */
+
   console.log('');
   if (failures.length === 0) {
     console.log(`All tests passed! (${passed} passed)`);

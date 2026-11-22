@@ -77,6 +77,11 @@ export interface CognitionConfig {
     /** 主动发言默认只记录不发送。 */
     recordOnly?: boolean;
     /**
+     * 备份保留份数（OPS-01）。默认 7，传 0 表示不自动清理。
+     * 备份目录固定为数据目录的上一级 `~/.dsh/cognition-backups`。
+     */
+    backupKeep?: number;
+    /**
      * tasks.json 路径。默认 `~/.dsh/cognition-engine/tasks.json`。
      *
      * 支持 `~`（展开到用户主目录）；相对路径按进程 cwd 解析，跨工作区/跨机器不可靠，

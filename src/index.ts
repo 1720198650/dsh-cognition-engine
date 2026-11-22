@@ -68,8 +68,7 @@ import type { TemporalFact } from './memory.ts';
 import { JsonStateStore } from './persist.ts';
 import { buildDetail, buildCoreDigest } from './views.ts';
 import { DialecticalReflectionEngine, MockDialecticalLLM, ReflectionWorker } from './reflection.ts';
-import { assertObjectSchema, asRecord, bodyString, dataDir, decodeTextBuffer, expandHome, messageOf, migrateLegacyData, parseMoment, readBodyJson, requireString, textOutput } from './util.ts';
-import { createTools } from './tools.ts';
+import { assertObjectSchema, asRecord, bodyString, dataDir, decodeTextBuffer, expandHome, messageOf, migrateLegacyData, parseMoment, readBodyJson, requireString, textOutput } from './util.ts';import { createTools } from './tools.ts';
 import { ProactiveGate } from './proactive.ts';
 import { ProactiveStore, scoreScan } from './proactive_scan.ts';
 import type { ScanSource } from './proactive_scan.ts';
@@ -79,6 +78,7 @@ import { AuditLog } from './audit.ts';
 import { PlaybookStore } from './playbook.ts';
 import { TopicStore } from './topics.ts';
 import { buildDistillPrompt, parseDistillResult } from './distill.ts';
+import { createBackup, listBackups, pruneBackups, restoreBackup } from './backup.ts';
 
 /* ------------------------------------------------------------------ */
 /* 宿主最小接口（不引入任何运行时依赖）                                 */
@@ -226,6 +226,11 @@ export interface CognitionConfig {
   idleThresholdMinutes?: number;
   /** 主动发言默认只记录不发送。 */
   recordOnly?: boolean;
+  /**
+   * 备份保留份数（OPS-01）。默认 7，传 0 表示不自动清理。
+   * 备份目录固定为数据目录的上一级 `~/.dsh/cognition-backups`。
+   */
+  backupKeep?: number;
   /**
    * tasks.json 路径。默认 `~/.dsh/cognition-engine/tasks.json`。
    *
@@ -465,6 +470,7 @@ function normalizeConfig(raw: unknown): ResolvedConfig {
     patrolIntervalHours: Math.max(0.01, numberOr(config.patrolIntervalHours, 3)),
     idleThresholdMinutes: Math.max(0.1, numberOr(config.idleThresholdMinutes, 5)),
     recordOnly: config.recordOnly !== false,
+  backupKeep: Math.max(0, Math.trunc(numberOr(config.backupKeep, 7))),
     tasksFile:
       typeof config.tasksFile === 'string' && config.tasksFile.trim().length > 0
         ? config.tasksFile
@@ -3511,6 +3517,83 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
       };
     });
     route('/cognition-engine/memory/orphans', () => ({ orphans: memory.orphans() }));
+
+  /* ── OPS-01：备份 / 恢复 ─────────────────────────────────────────────
+   *
+   * 为什么要有：2026-11-23 实测，174 条记忆 + 准则 + 学习队列 + 资料库
+   * 总共约 2.3 MB，**完全裸奔没有备份**。写坏一次就全没。
+   *
+   * 备份目录默认放在**数据目录的上一级**（`~/.dsh/cognition-backups`），
+   * 而不是数据目录里——同目录备份在误删/写坏时救不了。
+   * 但同一块盘上仍然不防磁盘故障，所以接口会如实返回 crossVolume。
+   */
+  const backupDir = (): string => join(dataDir(), '..', 'cognition-backups');
+  const backupKeep = Number.isFinite(config.backupKeep) ? Math.max(0, Math.trunc(config.backupKeep)) : 7;
+
+  route(
+    '/cognition-engine/backup/create',
+    () => {
+      const made = createBackup({ dataDir: dataDir(), backupDir: backupDir() });
+      const pruned = pruneBackups(backupDir(), backupKeep);
+      void stateStore.flush();
+      return {
+        ok: true,
+        entry: made.entry,
+        crossVolume: made.crossVolume,
+        pruned,
+        keep: backupKeep,
+        // 如实提醒：同盘备份不防磁盘故障
+        note: made.crossVolume
+          ? '已备份到另一个盘。'
+          : '备份与数据在同一块盘上——能防误删和写坏，但不防磁盘故障。建议手动复制一份到别的盘。',
+      };
+    },
+    { method: 'POST', requireAuth: explicitLock },
+  );
+
+  route('/cognition-engine/backup/list', () => ({
+    dir: backupDir(),
+    keep: backupKeep,
+    items: listBackups(backupDir()).map((entry) => ({
+      name: entry.name,
+      at: entry.at,
+      bytes: entry.bytes,
+      files: entry.files,
+      // 坏文件会 files=0，前端要能看出这一点
+      healthy: entry.files > 0,
+    })),
+  }));
+
+  route(
+    '/cognition-engine/backup/restore',
+    (url) => {
+      const name = (url.searchParams.get('name') ?? '').trim();
+      if (name.length === 0) throw new Error('需要 name（备份文件名，从 /backup/list 取）');
+      // 只允许恢复列表里存在的名字，避免路径穿越
+      const hit = listBackups(backupDir()).find((entry) => entry.name === name);
+      if (hit === undefined) throw new Error(`没有这份备份：${name}`);
+      const result = restoreBackup({
+        archivePath: hit.path,
+        dataDir: dataDir(),
+        safetyDir: backupDir(),
+      });
+      void stateStore.flush();
+      return {
+        ok: true,
+        restored: result.restored,
+        skipped: result.skipped,
+        backupAt: result.backupAt,
+        // 恢复前给现状留的那份——回退的唯一凭据
+        safetyBackup: result.safetyBackup,
+        note:
+          result.safetyBackup.length > 0
+            ? '恢复前的状态已另存一份，出问题可以用它回退。重启插件后新数据才生效。'
+            : '恢复前没能给现状留档（原状态为空或不可读）。重启插件后新数据才生效。',
+      };
+    },
+    { method: 'POST', requireAuth: explicitLock },
+  );
+
 
   /**
    * MEM-09/10：按记忆的出处锚反查原文。
