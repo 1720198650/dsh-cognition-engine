@@ -3893,20 +3893,31 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
     // REF-07：把反思的**上下文**也存进记忆，不只是成果。
     //
     // 为什么：rule 说「以后怎么做」、pattern 说「什么情况下会犯」，
-    // 但「我当时具体错在哪、为什么错」只躺在 corrections.jsonl 里，
+    // 但「当时是什么情形、我具体错在哪、为什么错」只躺在 corrections.jsonl 里，
     // 不参与检索也不参与注入——等于白存。
     //
-    // 这条存的是「已知弱点」：错在 X、错因 Y。reject 时也存（理由本身是诊断）。
+    // 结构依据 AutoGuide（arXiv:2403.08978）：guideline 要「遵循条件结构、
+    // 清楚描述它适用的状态」。所以这里显式存「场景」，而不是只存踩了什么坑。
+    //
+    // 两者都要的依据 ExpeL（arXiv:2308.10144）：只给 insights 或只给 retrieval，
+    // HotpotQA/ALFWorld 表现相反（36%/31%、50%/55%）——抽象知识与具体经验互补。
+    const correctionTag = `correction:${id}`;
     if (reflection.wrong.length > 0 || reflection.diagnosis.length > 0 || reflection.rejectReason.length > 0) {
       try {
         const parts: string[] = [];
+        // 场景放在最前：它是识别「下次是否属于同类情形」的入口。
+        const scene =
+          originalForPrompt === undefined
+            ? ''
+            : originalForPrompt.replace(/\s+/g, ' ').trim().slice(0, 90);
+        if (scene.length > 0) parts.push(`场景：${scene}`);
         if (reflection.wrong.length > 0) parts.push(`错在：${reflection.wrong}`);
         if (reflection.diagnosis.length > 0) parts.push(`错因：${reflection.diagnosis}`);
         if (reflection.rejectReason.length > 0) parts.push(`当时判断这条反驳不成立：${reflection.rejectReason}`);
         memory.ingest({
-          content: parts.join('｜').slice(0, 220),
+          content: parts.join('｜').slice(0, 260),
           subject: '反思:' + (subject ?? '通用'),
-          tags: ['reflection', 'diagnosis'],
+          tags: ['reflection', 'diagnosis', correctionTag],
           // 0.55 而不是 0.8：它该被记住，但不该挤掉准则和用户口径。
           importance: 0.55,
           source: 'agent',
@@ -3929,7 +3940,9 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
         memory.ingest({
           content: content.slice(0, 220),
           subject: '语用模式:' + p.trigger.slice(0, 24),
-          tags: ['pragmatic-pattern', 'from-correction'],
+          // correctionTag 把「抽象做法」和「具体经验」钉在一起（ExpeL：两者互补）。
+          // 等 MEM-15 的 links 落地后，这里会升级成结构化双向链。
+          tags: ['pragmatic-pattern', 'from-correction', correctionTag],
           importance: 0.8,
           source: 'agent',
           origin: 'reflection',
