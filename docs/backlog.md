@@ -333,7 +333,7 @@
 | **REF-08** | **引擎级「AI 不能压过用户」**：`source=user` 立即取代，`source=agent` 只进待审——不靠 prompt 靠规则 | 谄媚研究 2608.28623（裸断言 57.91%）；**「策略学到的不是真话，是退让」**——谄媚是训练倾向，prompt 压不住，必须引擎级；Instruction Hierarchy 同思路 | **E1** | 0.5 天 | 待做 |
 | **PER-16** | **人格 snapshot / restore / drift 检测**：重要节点快照，drift 偏大时告警 | persona drift 现象已被记录（Model Behavior: `gradually slides off its defined tone, role, or rules`）；跨会话一致性另有专门讨论；**但没找到量化 drift 阈值的论文** | **E2** | 1 天 | 待做 |
 | **LRN-10** | **成功经验也沉淀**：任务完成/用户明确认可时也提炼「这次为什么对」 | **ExpeL 2308.10144**：经验含成功与失败；只给 insights 或只给 retrieval 时两环境表现相反（36%/31% vs 50%/55%）。**PATH-Bench**：强迁移不保证保留 | **E1** | 1.5 天 | 待做 |
-| **LRN-11** | **先查自己再联网**：`importFromSearch` 前先本地 recall，命中就复用不联网 | 检索缓存实践（Web Search API Caching）；旁证：2709 次浪费调用来自去重失败。我们每次纠正直接联网，纯浪费 | **E2** | 0.5 天 | 待做 |
+| **LRN-11** | **先查自己再联网**：`importFromSearch` 前先本地 recall，命中就复用不联网 | **注意：server-side search 自 2026-11-18 12:00 起不再单独计费（只算 token）**，所以动机不是省钱，是：① 省 token ② 省时间 ③ **防污染——CMI 证据 64→512 tokens 准确率反降 45%→32%**。免费了反而更要克制 | **E1** | 0.5 天 | 待做 |
 | **LRN-12** | **技能层**：多步骤做法固化成 skill（不是一条规则），可被调用 | **Voyager 2305.16291 全文**：技能库「temporally extended, interpretable, compositional, compounds abilities rapidly」；实测 **3.3x 物品 / 2.3x 距离 / 15.3x 快的科技树解锁**；能迁移到新世界解新任务 | **E1** | 2 天 | 待做 |
 
 ## 十五、第三轮灵枢对比（2026-11-22）
@@ -360,3 +360,4 @@
 | id | 事项 | 依据 | 等级 | 成本 | 状态 |
 |---|---|---|---|---|---|
 | **PROMPT-01** | **精简过度约束的 prompt**：`buildCorrectionPrompt` 现在是操作手册式（含三条 reject 用法解释 + 反面例子），按官方建议改成「描述问题、跳过示例」，**但必须 A/B 对比后再定** | DeepSeek 官方提示建议：`describe the problem, skip examples`（推理模型不需要 few-shot）；我们现在约束过密，可能反而教模型规避 reject | **E2** | 0.5 天 | 待做（需 A/B） |
+

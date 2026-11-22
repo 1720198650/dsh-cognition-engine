@@ -26,6 +26,52 @@
 > Search & Fetch calls via **server-side tools in DeepSeek Harness** … are currently **free** for DeepSeek API users.
 > Billing starts **Oct 31, 2026, at 16:00 UTC**.
 
+### ⚠️ 这一条 2026-11-23 更正（用户当场指出）
+
+**用户说「联网现在又免费了」——对，我原来写的「免费期已过」是错的。**
+
+官方定价页现行原文（2026-11-23 核实）：
+
+> **Starting 12:00 on November 18, 2026 (Beijing Time, UTC+8), the server-side search and web fetch
+> tool calls triggered when calling the model are no longer billed**; the results they return are
+> appended to the model context and **billed as model token usage**.
+> Server-side search is triggered when you use the web tools, the `web_search` tool in the Anthropic API
+> or the `web_search` tool in the Responses API.
+
+**关键区分**：
+
+| 调用方式 | 计费 |
+|---|---|
+| **独立调 Search API / Fetch API**（自己写 HTTP） | **$0.75 / 1000 次** |
+| **模型调用时通过 server-side tools 触发** | **不单独计费，只算 token** |
+
+**我们的 `importFromSearch` 走的是后者**：
+
+```ts
+const web = ctx.get?.('web') as { search?, fetch? }
+await web.search({ query, maxResults: 5, ... })   // ← DSH 的 web 服务
+await web.fetch({ url: source.url })              // ← 背后是 web-search-deepseek
+```
+
+**所以：我们联网不额外付钱，只占 token。**
+
+### 那 LRN-11 还有意义吗——有，但理由变了
+
+**原来说「省搜索费」，现在不成立。**
+
+**真正成立的三条理由**：
+
+1. **省 token**：每次 search+fetch 的结果都会拼进上下文按 token 计费
+2. **省时间**：本地 BM25 查 174 条是毫秒级，联网是秒级
+3. **省准确率**——**这条最重要**：CMI（arXiv:2610.36308）证明**证据越多反而越差**
+   （64→512 tokens，准确率 **45%→32%**）
+
+**反直觉的结论：免费了反而更要克制。**
+
+**因为「免费」会诱使多搜，而多搜会污染上下文、降低准确率。**
+
+**LRN-11 的定位从「省钱」改成「防污染」。**
+
 ## 对我们意味着什么
 
 | 官方说法 | 对我们的影响 |
@@ -212,3 +258,40 @@
 > **模型每两个月变强一次，所以插件不该做会被模型升级冲掉的「提示技巧」，该做模型永远不会自己做的「记忆、溯源、审计」。**
 
 **我们的计划全在后者。方向没错。**
+
+---
+
+# 二之二、定价页上另外两条关键数据（2026-11-23 核实）
+
+## ① 缓存命中 vs 未命中：**50 倍差价**
+
+| | Off-peak | Peak |
+|---|---|---|
+| 1M 输入 token（**cache hit**） | **$0.003** | $0.006 |
+| 1M 输入 token（**cache miss**） | **$0.15** | $0.3 |
+| 1M 输出 token | $0.6 | $1.2 |
+
+**$0.15 ÷ $0.003 = 50 倍。**
+
+**这印证了我们一直守的那条**：**system prompt 一旦变化，整个 cache 全废，成本翻 50 倍。**
+
+**也因此，CTX-02（动态上下文）必须挂在「消息上的隐藏注记」，不能改 system prompt。**
+这不是风格偏好，是 50 倍的钱。
+
+## ② 上下文 1M / 最大输出 384K
+
+**`deepseek-flash`（= DeepSeek-V4.1-Flash-1017）context 1M、max output 384K。**
+
+**我们注入 641 tokens 只占 0.064%**——注入从来不是瓶颈，这条早就不用担心。
+
+## ③ 峰谷电价
+
+> Off-peak rates are **half** of the peak rates.
+> Peak hours are **01:00–04:00 and 06:00–10:00 UTC**, Monday through Friday,
+> excluding Chinese public holidays.
+
+**折成北京时间**：峰时是 **09:00–12:00 和 14:00–18:00（工作日）**。
+
+**我们大量跑反思的时间（深夜/凌晨）基本是 off-peak——成本减半。**
+
+**这不是功能，但如果要跑批量的重活（比如给 174 条记忆补 gist），挑 off-peak 更省。**
