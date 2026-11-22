@@ -333,7 +333,7 @@
 | **REF-08** | **引擎级「AI 不能压过用户」**：`source=user` 立即取代，`source=agent` 只进待审——不靠 prompt 靠规则 | 谄媚研究 2608.28623（裸断言 57.91%）；**「策略学到的不是真话，是退让」**——谄媚是训练倾向，prompt 压不住，必须引擎级；Instruction Hierarchy 同思路 | **E1** | 0.5 天 | 待做 |
 | **PER-16** | **人格 snapshot / restore / drift 检测**：重要节点快照，drift 偏大时告警 | persona drift 现象已被记录（Model Behavior: `gradually slides off its defined tone, role, or rules`）；跨会话一致性另有专门讨论；**但没找到量化 drift 阈值的论文** | **E2** | 1 天 | 待做 |
 | **LRN-10** | **成功经验也沉淀**：任务完成/用户明确认可时也提炼「这次为什么对」 | **ExpeL 2308.10144**：经验含成功与失败；只给 insights 或只给 retrieval 时两环境表现相反（36%/31% vs 50%/55%）。**PATH-Bench**：强迁移不保证保留 | **E1** | 1.5 天 | 待做 |
-| **LRN-11** | **先查自己再联网**：`importFromSearch` 前先本地 recall，命中就复用不联网 | **注意：server-side search 自 2026-11-18 12:00 起不再单独计费（只算 token）**，所以动机不是省钱，是：① 省 token ② 省时间 ③ **防污染——CMI 证据 64→512 tokens 准确率反降 45%→32%**。免费了反而更要克制 | **E1** | 0.5 天 | 待做 |
+| **LRN-11** | **先查自己再联网（含三选一分支）**：本地检索后——高相似且新鲜→用本地；低相似/过时→联网；**0 命中→先判断「能搜到的事实」还是「只有用户知道的事」，前者联网后者问** | Self-RAG：不分需要都检索会损害能力；**DiscoBench（E1）：repeatedly searching instead of asking often performs worse than direct guessing** → 0 命中时无脑联网是最差选择；CMI：证据越多越差 | **E1** | **1 天**（+0.5 加分支） | 待做 |
 | **LRN-12** | **技能层**：多步骤做法固化成 skill（不是一条规则），可被调用 | **Voyager 2305.16291 全文**：技能库「temporally extended, interpretable, compositional, compounds abilities rapidly」；实测 **3.3x 物品 / 2.3x 距离 / 15.3x 快的科技树解锁**；能迁移到新世界解新任务 | **E1** | 2 天 | 待做 |
 
 ## 十五、第三轮灵枢对比（2026-11-22）
@@ -399,4 +399,5 @@
 | id | 事项 | 依据 | 等级 | 成本 | 状态 |
 |---|---|---|---|---|---|
 | **REF-07** | **反思上下文入记忆**：错在/错因/驳回理由存成记忆（subject=`反思:<主题>`，tags=reflection/diagnosis，importance 0.55） | 核实发现 rule 进准则、pattern 进记忆，但 wrong/diagnosis/originalOutput 只在 corrections.jsonl，不参与检索与注入——等于白存 | **E1** | 半天 | ✅ 已完成（68ffaa1 + 977300c 改进：加场景、与 pattern 用 correction tag 互钉） |
-| **LRN-17** | **语用分类 + 定向追问**：把「不对」分成事实错/意图错/形式错/遗漏四类；能定位就产出具体 pattern，定位不了就抛二选一的具体问题（不是「你能说具体点吗」——那是把责任推回用户） | 言语行为理论（Austin/Searle）：字面意思与说话人意图是两层；cognition_clarify 的依据 arXiv:2604.21505（模型不会自己发现歧义，要显式测）。用户 2026-11-23 指出：不该要求用户纠正得具体，那正是语义/语用层该做的 | **E2** | 1.5 天 | 待做 |
+| **LRN-17** | **语用分类 + 定向追问**：把「不对」分四类（事实错/意图错/形式错/遗漏），定位不了就抛二选一的具体问题。**两条硬约束来自 DiscoBench：① 检测≠澄清，两件事都要做 ② 分不清时该问不该搜（反复搜索比直接猜还差）** | **DiscoBench 2606.27669（E1）**：ambiguity detection and effective clarification are **distinct capabilities**；**repeatedly searching instead of asking for clarification often performs worse than direct guessing**；歧义会沿多步推理链传播。**但四种分类是我自己的设计（E3）**，要从 17 条真纠正记录验证能否干净分入 | **E2** | 1.5 天 | 待做 |
+
