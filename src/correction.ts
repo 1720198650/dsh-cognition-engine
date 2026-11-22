@@ -74,7 +74,13 @@ export function buildCorrectionPrompt(input: {
 }): string {
   return [
     '用户刚纠正了你。请只输出一个 JSON 对象，不要解释、不要 markdown 代码块：',
-    '{"verdict":"accept|partial|reject","wrong":"我原来哪里错了（一句话，具体到行为）","diagnosis":"错因（为什么会产生这个错误）","rule":"以后该怎么做（一句可执行的规矩，不要空话）","rejectReason":"仅 verdict=reject 时填：用户的说法哪里不成立"}',
+    '{"verdict":"accept|partial|reject","wrong":"我原来哪里错了（一句话，具体到行为）","diagnosis":"错因（为什么会产生这个错误）","rule":"以后该怎么做（一句可执行的规矩，不要空话）","rejectReason":"仅 verdict=reject 时填：用户的说法哪里不成立","pattern":{"trigger":"什么情况下会犯这个错（要能用来判断下次是否属于同类情形）","wrongMove":"当时的具体错误做法","rightMove":"正确做法"}}',
+    '',
+    '关于 pattern（LRN-09）：',
+    '- rule 是一句通用规矩，pattern 是「这次具体是哪种情形 → 错了什么 → 该怎么做」。',
+    '- trigger 要写成**可判断的特征**（比如「同一批照片里出现两种封堵材料」「用户只说哪里不对但没说要什么」），',
+    '  不要写成「当我判断错误时」这种同义反复。',
+    '- pattern 和 rule 都要给；pattern 是用来匹配下次相似情形的，rule 是给人看的摘要。',
     '',
     '第一步先判断这条纠正是否成立，三种可能：',
     '- accept：用户说得对，是我错了。',
@@ -108,6 +114,23 @@ export function buildCorrectionPrompt(input: {
 /** 纠正的三种判决。默认 accept —— 解析不出来时绝不能当成「拒绝用户」。 */
 export type CorrectionVerdict = 'accept' | 'partial' | 'reject';
 
+/**
+ * 语用对照模式（LRN-09）。
+ *
+ * rule 是一句通用规矩；pattern 是「这次具体是哪种情形 → 错了什么 → 该怎么做」。
+ * 为什么要单独存：只有 rule 的话，下次遇到同类情形也认不出来——
+ * 因为 rule 描述的是"该怎么做"，pattern 描述的是"什么情况下会犯"。
+ * 依据 LiveAsset（arXiv:2611.11560）：意图资产要能判断"何时适用"。
+ */
+export interface CorrectionPattern {
+  /** 可判断的触发特征（不是「当我判断错误时」这种同义反复）。 */
+  trigger: string;
+  /** 当时的具体错误做法。 */
+  wrongMove: string;
+  /** 正确做法。 */
+  rightMove: string;
+}
+
 export interface CorrectionResult {
   /** 这条纠正是否成立（REF-06）。 */
   verdict: CorrectionVerdict;
@@ -116,11 +139,20 @@ export interface CorrectionResult {
   rule: string;
   /** verdict=reject 时的具体理由。 */
   rejectReason: string;
+  /** 语用对照模式（LRN-09）；模型没给就为空。 */
+  pattern: CorrectionPattern | null;
 }
 
 /** 解析反思输出；解析不出来就返回空 rule，调用方降级为只记候选。 */
 export function parseCorrectionResult(raw: string): CorrectionResult {
-  const empty: CorrectionResult = { verdict: 'accept', wrong: '', diagnosis: '', rule: '', rejectReason: '' };
+  const empty: CorrectionResult = {
+    verdict: 'accept',
+    wrong: '',
+    diagnosis: '',
+    rule: '',
+    rejectReason: '',
+    pattern: null,
+  };
   const start = raw.indexOf('{');
   const end = raw.lastIndexOf('}');
   if (start < 0 || end <= start) return empty;
@@ -130,12 +162,27 @@ export function parseCorrectionResult(raw: string): CorrectionResult {
     const rawVerdict = pick('verdict').toLowerCase();
     const verdict: CorrectionVerdict =
       rawVerdict === 'reject' || rawVerdict === 'partial' ? rawVerdict : 'accept';
+    // pattern 三个字段必须都有才算数；缺一个就当没给，不要造半截模式。
+    const rawPattern = parsed['pattern'];
+    let pattern: CorrectionPattern | null = null;
+    if (rawPattern !== null && typeof rawPattern === 'object') {
+      const p = rawPattern as Record<string, unknown>;
+      const field = (key: string): string =>
+        typeof p[key] === 'string' ? (p[key] as string).trim() : '';
+      const trigger = field('trigger');
+      const wrongMove = field('wrongMove');
+      const rightMove = field('rightMove');
+      if (trigger.length > 0 && rightMove.length > 0) {
+        pattern = { trigger, wrongMove, rightMove };
+      }
+    }
     return {
       verdict,
       wrong: pick('wrong'),
       diagnosis: pick('diagnosis'),
       rule: pick('rule'),
       rejectReason: pick('rejectReason'),
+      pattern,
     };
   } catch {
     return empty;

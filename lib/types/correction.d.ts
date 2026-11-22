@@ -40,6 +40,22 @@ export declare function buildCorrectionPrompt(input: {
 }): string;
 /** 纠正的三种判决。默认 accept —— 解析不出来时绝不能当成「拒绝用户」。 */
 export type CorrectionVerdict = 'accept' | 'partial' | 'reject';
+/**
+ * 语用对照模式（LRN-09）。
+ *
+ * rule 是一句通用规矩；pattern 是「这次具体是哪种情形 → 错了什么 → 该怎么做」。
+ * 为什么要单独存：只有 rule 的话，下次遇到同类情形也认不出来——
+ * 因为 rule 描述的是"该怎么做"，pattern 描述的是"什么情况下会犯"。
+ * 依据 LiveAsset（arXiv:2611.11560）：意图资产要能判断"何时适用"。
+ */
+export interface CorrectionPattern {
+    /** 可判断的触发特征（不是「当我判断错误时」这种同义反复）。 */
+    trigger: string;
+    /** 当时的具体错误做法。 */
+    wrongMove: string;
+    /** 正确做法。 */
+    rightMove: string;
+}
 export interface CorrectionResult {
     /** 这条纠正是否成立（REF-06）。 */
     verdict: CorrectionVerdict;
@@ -48,6 +64,8 @@ export interface CorrectionResult {
     rule: string;
     /** verdict=reject 时的具体理由。 */
     rejectReason: string;
+    /** 语用对照模式（LRN-09）；模型没给就为空。 */
+    pattern: CorrectionPattern | null;
 }
 /** 解析反思输出；解析不出来就返回空 rule，调用方降级为只记候选。 */
 export declare function parseCorrectionResult(raw: string): CorrectionResult;
