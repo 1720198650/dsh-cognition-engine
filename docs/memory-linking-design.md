@@ -86,11 +86,89 @@ interface MemoryLink {
   kind: 'same-subject' | 'similar' | 'supersedes' | 'lesson-of';
   /** 为什么连（一句话，供审计） */
   why: string;
+  /** 建链的世界时间（对应双时态的 validFrom） */
+  linkedAt: number;
+  /** 链失效时间：目标被取代/删除时填；null = 仍有效 */
+  staleAt: number | null;
+  /** 失效原因（一句话，对应 supersedeReason） */
+  staleReason?: string;
 }
 ```
 
 **为什么带 `why`**：只有 id 的话，三个月后不知道当初为什么连。
 **而且没有 why 的链接，就是噪声**——这是 MEM-09 出处锚的同一个道理。
+
+---
+
+## 五、跟双时态的联动（**必须做，不是可选**）
+
+### 不联动会出什么 bug
+
+```
+A =「配对要同机位」
+B =「上次 6742→6751 判反了」   ← 后来被 C 取代
+C =「黑料=施工后」
+
+若 A 链到 B 而 B 已死：
+  检索 A → 一跳扩展 → 把 B 带进上下文
+  → 用户看到一条已经过时的教训
+```
+
+**这比不关联更糟**：不关联只是漏，关联错了是主动引入错误。
+
+### 联动方式：链接本身也带双时态
+
+双时态管「事实何时为真」，链接管「关系何时成立」——
+**关系也是一种事实，也该有时态。**
+
+| 链接字段 | 对应双时态 | 含义 |
+|---|---|---|
+| `linkedAt` | `validFrom` | 关系从何时成立 |
+| `staleAt` | `validTo` | 到何时不再成立 |
+| `staleReason` | `supersedeReason` | 为什么不成立 |
+
+### 三条行为规则
+
+**① 目标被取代时，指向它的链接自动失效**
+
+```
+B 被 C 取代
+  ↓
+遍历所有记忆，links 里指向 B 的标 staleAt = now
+  ↓
+staleReason = "目标已被 C 取代"
+```
+
+**② 检索扩展只走 `staleAt === null` 的链**
+
+```
+命中 A → 只看 A.links.filter(l => l.staleAt === null)
+```
+
+**③ historical 模式可看当时的链**
+
+```
+问「上周 A 关联的是什么」
+  → linkedAt <= T && (staleAt === null || staleAt > T)
+  → 能看到当时确实连着 B
+```
+
+### 顺带：`supersededBy` 本来就已经是链接
+
+现在的双时态已有 `supersededAt / supersededBy / supersedeReason`——
+**那就是一条完整的、带时态的链接**：`kind:'supersedes'`、`linkedAt = supersededAt`、`why = supersedeReason`。
+
+**所以联动不是新建机制，是承认「取代」和「关联」是同一种东西，只是类型不同。**
+
+### 死链不删、只标 stale（这一条有好处）
+
+- 翻历史能看到「这条曾经关联过过时的那条」——这本身是信息
+- 跟双时态「旧版本只闭合区间、不删除」是同一个原则
+- 也不怕误标：改回来即可
+
+**对应 Always-On 综述的 `recoverability` 轴**：状态可恢复，不硬删。
+
+---
 
 ### 检索时扩展（RET-10）
 
