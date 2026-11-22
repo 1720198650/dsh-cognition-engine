@@ -316,3 +316,5 @@
 | **PER-12** | **人格包 → 检索偏向**：`packIds` 命中的记忆/准则在召回与注入中加权，**不依赖四维偏移** | HEART-Bench 2605.30058：人格一致性决策**无记忆 25%（随机）vs 有记忆 64.9%**；且须检索「同时匹配角色与情境」的经验 | **E1** | 2 天 | 待做 |
 | **PER-13** | **links 接沉积层张力判定**：优先用 supersedes 链找前身，退化才用 similarLive | Zep 2501.13956「maintaining historical relationships」；现在靠相似度猜哪条是前身 | **E1** | 0.5 天 | 待做（依赖 MEM-15） |
 | **UNIFY-02** | **人格接新骨架**：StanceItem/VoiceSample 加双时态（现在改了旧值就没了）；`origin: string` → `links`（现在指不回具体那句）；`packIds` 加进 meta | AGM 信念修正公设（信念变化要留痕、不只留最新）；Zep「maintaining historical relationships」；Letta core/archival 取用方式不同不能混池 | **A** | 含在 UNIFY-01 内（+1 天） | 待做（与 UNIFY-01 一起） |
+| **PER-14** | **`scope` 升级为「视角可见性」**：记忆不只标「给谁看」，还标「我这个视角能不能用」，防「事实越界」 | **ReverieMem 2606.25632 全文**：Factual Overreach = 共享检索让角色用了视角外的事实；其 semantic 层用 visibility-tagged facts，**知识边界保真度 +34.6pp** | **E1** | 0.5 天 | 待做 |
+| **PER-15** | **personality 层情境相关化**：立场/语感按 `packIds` 分场合生效，不再全局一套 | 同论文 personality layer：存「**situation-dependent** speech and behaviour patterns」；其反面 Stylistic Monotony 就是「profile 把角色压成固定声音」 | **E1** | 含在 UNIFY-02 | 待做 |

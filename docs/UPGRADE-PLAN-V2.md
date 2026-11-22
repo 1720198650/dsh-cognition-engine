@@ -134,6 +134,8 @@
 |---|---|---|---|---|---|
 | 13 | **PER-12** | 人格包 → 检索偏向（不依赖四维） | 2 天 | 无 | HEART-Bench：无记忆 25% vs 有记忆 64.9% |
 | 14 | **PER-13** | links 接沉积层张力判定 | 0.5 天 | MEM-15 | Zep: maintaining historical relationships |
+| 15 | **PER-14** | `scope` → 视角可见性（防事实越界） | 0.5 天 | 无 | ReverieMem: 知识边界保真度 +34.6pp |
+| 16 | **PER-15** | personality 层情境相关化 | 含 UNIFY-02 | UNIFY-01 | ReverieMem: situation-dependent patterns |
 
 **为什么放这里**：PER-12 有强支撑但不阻塞任何东西；PER-13 依赖 MEM-15（阶段 B 第 1 项）。
 **四维偏移（PER-11）仍暂缓**——它自己的算法是自研，外部无验证；PER-12 绕开了它。
@@ -189,5 +191,6 @@
 - 用户明确要求（记忆要有相互关联）
 - 解锁 RET-10（让关联起作用）
 - 解锁 UNIFY-01（统一模型的前提）
+
 
 
