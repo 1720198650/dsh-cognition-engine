@@ -393,3 +393,10 @@
 | ~~PER-17~~ | **已合并进 MEM-12**（见下方扩展版） | — | — | — | 已合并 |
 | **LRN-09 修正** | **pattern 改存到人格层**（kind:'persona' + scene），不再是有 subject 的普通记忆 | 同上：personality layer 存的就是 situation-dependent speech and behaviour patterns。当普通记忆会被衰减和去重挤掉，而行为模式该长期有效 | **E1** | 含 LRN-09 | 待做 |
 
+
+## 二十三、补录与新增（2026-11-23 核实后补）
+
+| id | 事项 | 依据 | 等级 | 成本 | 状态 |
+|---|---|---|---|---|---|
+| **REF-07** | **反思上下文入记忆**：错在/错因/驳回理由存成记忆（subject=`反思:<主题>`，tags=reflection/diagnosis，importance 0.55） | 核实发现 rule 进准则、pattern 进记忆，但 wrong/diagnosis/originalOutput 只在 corrections.jsonl，不参与检索与注入——等于白存 | **E1** | 半天 | ✅ 已完成（68ffaa1 + 977300c 改进：加场景、与 pattern 用 correction tag 互钉） |
+| **LRN-17** | **语用分类 + 定向追问**：把「不对」分成事实错/意图错/形式错/遗漏四类；能定位就产出具体 pattern，定位不了就抛二选一的具体问题（不是「你能说具体点吗」——那是把责任推回用户） | 言语行为理论（Austin/Searle）：字面意思与说话人意图是两层；cognition_clarify 的依据 arXiv:2604.21505（模型不会自己发现歧义，要显式测）。用户 2026-11-23 指出：不该要求用户纠正得具体，那正是语义/语用层该做的 | **E2** | 1.5 天 | 待做 |
