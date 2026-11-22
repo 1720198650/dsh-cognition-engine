@@ -4194,6 +4194,36 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
         const text = library.blocksOf(sourceId).find((item) => item.ord === block)?.text;
         return text === undefined ? [] : scanFlags(text);
       },
+      /**
+       * 取「用户原话」（锚的 turn 类型）。
+       *
+       * **这里原来根本没实现**——`checkAnchor` 里写的是 `lookup.turnText?.(ref)`，
+       * 可选链遇 undefined 就返回 undefined，于是 checkAnchor 一律判「找不到来源记录」。
+       * 后果：所有 type='turn' 的锚 100% 被拒。2026-11-22 实测：
+       * 17 条纠正产出的准则全部被自己的校验器拒掉，准则本只剩 1 条。
+       *
+       * 现在支持两种 ref：
+       *   - `cor-xxxx`  纠正记录 id → 取那条纠正的用户原话
+       *   - 其它        先查纠正记录，再查最近用户消息
+       */
+      turnText: (ref: string): string | undefined => {
+        try {
+          const corrections = readCorrections(500);
+          const hit = corrections.find((row) => (row as { id?: unknown }).id === ref);
+          if (hit !== undefined) {
+            const text = (hit as { text?: unknown }).text;
+            if (typeof text === 'string' && text.trim().length > 0) return text;
+          }
+        } catch {
+          /* 纠正记录读不到就继续往下试 */
+        }
+        // 退一步：按会话 id 找最近一次用户原话（CTX-01 已经在记）
+        if (lastSessionId !== null) {
+          const last = lastUserTexts.get(lastSessionId);
+          if (last !== undefined && last.text.trim().length > 0) return last.text;
+        }
+        return undefined;
+      },
     };
     /** 锚校验阈值（默认 0.9/0.6，经验值未标定，可用 config 覆盖） */
     const anchorOptions = { strictCoverage: config.anchorStrictCoverage, looseCoverage: config.anchorLooseCoverage };
