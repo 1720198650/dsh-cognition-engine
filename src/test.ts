@@ -67,6 +67,7 @@ import {
   shouldBackupFile,
   stampForName,
 } from './backup.ts';
+import { buildSegmentPrompt, parseSegmentDigest, renderSegment } from './segment.ts';
 import { summarizeUsage } from './usage.ts';
 import { SettingsStore, resolveInjectMode, resolveLearnLevel } from './settings.ts';
 import { runPracticeProbes, overlapOf } from './probes.ts';
@@ -5283,6 +5284,53 @@ async function main(): Promise<void> {
   });
 
   /* ---------------------------------------------------------------- */
+  section('[80] 段落摘要（CTX-06）');
+
+  await test('提示词：四字段齐 + 逐字保留约束 + 未决问题单列', () => {
+    const prompt = buildSegmentPrompt({ turnFrom: 645, turnTo: 672, transcript: '用户说要把相片按站分组' });
+    assert.ok(prompt.includes('第 645–672 轮'), '轮次范围要进提示词，这是 links 的来源');
+    for (const field of ['observation', 'intent', 'rationale', 'outcome', 'unresolved']) {
+      assert.ok(prompt.includes(field), `四字段缺 ${field}`);
+    }
+    assert.ok(prompt.includes('逐字保留'), '要明确要求关键约束不许转述');
+    assert.ok(prompt.includes('无法自证'), '要说明为什么——只下命令不给原因会被当噪声');
+    assert.ok(prompt.includes('检索的抓手'), '要说明为什么要保留具体名词');
+  });
+
+  await test('解析：四字段齐时全取，缺 observation 直接丢弃', () => {
+    const full = parseSegmentDigest(
+      '{"observation":"把 10.19 那批按站分成三组","intent":"出成品稿","rationale":"先分组才好配对","outcome":"分好两组","unresolved":["第三站的电压还没确认"]}',
+    );
+    assert.ok(full !== null);
+    assert.equal(full.observation, '把 10.19 那批按站分成三组');
+    assert.equal(full.intent, '出成品稿');
+    assert.deepEqual(full.unresolved, ['第三站的电压还没确认']);
+
+    // observation 是唯一硬要求：决定性约束都在那儿
+    assert.equal(parseSegmentDigest('{"intent":"x","outcome":"y"}'), null, '没有 observation 就没有信息量');
+    assert.equal(parseSegmentDigest('完全不是 JSON'), null);
+    assert.equal(parseSegmentDigest(''), null);
+  });
+
+  await test('解析：markdown 包裹能抠出 JSON，缺字段给空值不报错', () => {
+    const wrapped = parseSegmentDigest('```json\n{"observation":"做了什么"}\n```');
+    assert.ok(wrapped !== null);
+    assert.equal(wrapped.observation, '做了什么');
+    assert.equal(wrapped.intent, '', '缺的字段给空串');
+    assert.deepEqual(wrapped.unresolved, [], '缺 unresolved 给空数组，不要 undefined');
+  });
+
+  await test('渲染：轮次范围与未决问题必须出现在正文里', () => {
+    const text = renderSegment(
+      { observation: '整理相片', intent: '出稿', rationale: '要交', outcome: '做到一半', unresolved: ['电压未知', '标题待定'] },
+      645,
+      672,
+    );
+    assert.ok(text.includes('第 645–672 轮'), '正文必须带轮次范围——回溯原始来源的唯一线索');
+    assert.ok(text.includes('未决：电压未知；标题待定'), '未决问题要逐字列出');
+  });
+
+  /* ---------------------------------------------------------------- */
 
   console.log('');
   if (failures.length === 0) {
@@ -5301,3 +5349,4 @@ await main();
 
 // 测试产物全部在系统临时目录，跑完即删，不在仓库留垃圾
 rmSync(TEST_TMP, { recursive: true, force: true });
+

@@ -79,6 +79,7 @@ import { PlaybookStore } from './playbook.ts';
 import { TopicStore } from './topics.ts';
 import { buildDistillPrompt, parseDistillResult } from './distill.ts';
 import { createBackup, listBackups, pruneBackups, restoreBackup } from './backup.ts';
+import { buildSegmentPrompt, parseSegmentDigest, renderSegment } from './segment.ts';
 
 /* ------------------------------------------------------------------ */
 /* 宿主最小接口（不引入任何运行时依赖）                                 */
@@ -1881,6 +1882,116 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
   const LAST_ASSISTANT_MAX = 32;
   /** 每个会话当前的轮号，供场合判定记录用（user/message 事件本身不带轮号）。 */
   const registerTurns = new Map<string, number>();
+
+  // ── CTX-06：段落摘要 ──────────────────────────────────────────────
+  //
+  // 病：上下文一旦被压缩，前面定过的事就没了，而且用户跟我都不知道丢了什么。
+  // TierMem（arXiv:2602.17913）把根因叫 **write-before-query barrier**：
+  // 摘要在写的时候就做了决定，但那时还不知道将来会问什么；
+  // 后果叫 **unverifiable omissions**，实测纯摘要方案 UOR 14.7%–23.3%。
+  //
+  // 所以不是「压缩后补摘要」（那时内容已没了），是**段落结束时就摘要**。
+  //
+  // 段落边界（**E3，我的工程判断，没有论文支撑**）：
+  //   话题切换 或 累计 20 轮，取先到者。
+  interface SegmentCell {
+    turnFrom: number;
+    topic?: string;
+    texts: Array<{ turn: number; text: string }>;
+  }
+  const segmentCells = new Map<string, SegmentCell>();
+  const SEGMENT_MAX_TURNS = 20;
+  const SEGMENT_MAX_TEXTS = 40;
+  /** 太短的段落不值得花一次模型调用。 */
+  const SEGMENT_MIN_TEXTS = 3;
+  let segmentBusy = false;
+
+  const summarizeSegment = async (sessionId: string, cell: SegmentCell): Promise<void> => {
+    if (cell.texts.length < SEGMENT_MIN_TEXTS) return;
+    const turnFrom = cell.turnFrom;
+    const turnTo = cell.texts[cell.texts.length - 1]?.turn ?? turnFrom;
+    if (turnTo <= turnFrom) return;
+    const transcript = cell.texts
+      .map((item) => `[第${item.turn}轮] ${item.text}`)
+      .join('\n')
+      .slice(0, 24000);
+    if (transcript.trim().length < 40) return;
+    let digestRaw = '';
+    try {
+      digestRaw = await callRealModel(
+        buildSegmentPrompt({
+          turnFrom,
+          turnTo,
+          transcript,
+          ...(cell.topic === undefined ? {} : { topic: cell.topic }),
+        }),
+        800,
+        'segment',
+      );
+    } catch (error) {
+      ctx.logger?.warn?.(`cognition-engine: 段落摘要调用失败 ${messageOf(error)}`);
+      return;
+    }
+    const digest = parseSegmentDigest(digestRaw);
+    if (digest === null) {
+      // 解析不出 observation 就丢弃——存个没信息量的东西只会污染记忆库
+      ctx.logger?.warn?.('cognition-engine: 段落摘要解析失败，已丢弃');
+      return;
+    }
+    const content = renderSegment(digest, turnFrom, turnTo);
+    const tags = ['segment', `turn-from:${turnFrom}`, `turn-to:${turnTo}`];
+    if (cell.topic !== undefined) tags.push(`topic:${cell.topic}`);
+    try {
+      memory.ingest({
+        content,
+        subject: `段落:${cell.topic ?? '未分组'}`,
+        tags,
+        importance: 0.7,
+        source: 'segment',
+        // links 指回原始轮次（TierMem: linked to their raw sources）。
+        // MemoryAnchor 只能放一个锚，所以 anchor 存起始轮（可被 checkAnchor 校验），
+        // 范围另存在 tags 的 turn-from / turn-to 里。
+        anchor: {
+          type: 'turn',
+          ref: `turn:${turnFrom}`,
+          quote: cell.texts[0]?.text.slice(0, 200) ?? '',
+        },
+        ...(sessionId.length > 0 ? { scope: 'session' as const, sessionId } : {}),
+      });
+      void stateStore.flush();
+    } catch (error) {
+      ctx.logger?.warn?.(`cognition-engine: 段落摘要入库失败 ${messageOf(error)}`);
+    }
+  };
+
+  const trackSegment = (sessionId: string, text: string): void => {
+    const turn = registerTurns.get(sessionId) ?? 0;
+    const topic = topics.match(text, 1)[0]?.topic.name;
+    let cell = segmentCells.get(sessionId);
+    if (cell === undefined) {
+      segmentCells.set(sessionId, { turnFrom: turn, ...(topic === undefined ? {} : { topic }), texts: [] });
+      cell = segmentCells.get(sessionId)!;
+    }
+    const topicChanged = cell.topic !== undefined && topic !== undefined && topic !== cell.topic;
+    const tooManyTurns = turn - cell.turnFrom >= SEGMENT_MAX_TURNS;
+    if (cell.texts.length > 0 && (topicChanged || tooManyTurns)) {
+      const closing = cell;
+      segmentCells.set(sessionId, { turnFrom: turn, ...(topic === undefined ? {} : { topic }), texts: [] });
+      // 一次只跑一个摘要，避免并发调用模型把预算打满
+      if (!segmentBusy) {
+        segmentBusy = true;
+        void summarizeSegment(sessionId, closing)
+          .catch(() => undefined)
+          .finally(() => {
+            segmentBusy = false;
+          });
+      }
+      cell = segmentCells.get(sessionId)!;
+    }
+    cell.texts.push({ turn, text: text.slice(0, 2000) });
+    if (cell.texts.length > SEGMENT_MAX_TEXTS) cell.texts.shift();
+  };
+
   /** 最近一次用户轮次开始时间，用于主动闸门的「静默多久」信号。 */
   let lastTurnAtMs = Date.now();
   /** 假设台账：按会话记录模型自作而未确认的假设（不落盘）。 */
@@ -1982,6 +2093,22 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
               }
             } catch {
               /* 隐式判定失败绝不影响主流程 */
+            }
+          }
+
+          // ── CTX-06：段落追踪与摘要（带 links + 四字段）──────────────
+          //
+          // 为什么在这里做：压缩一旦发生，前面定过的事就没了，而且用户跟我
+          // 都不知道丢了什么（TierMem 的 write-before-query barrier /
+          // unverifiable omissions，纯摘要方案 UOR 14.7–23.3%）。
+          // 所以要在**段落结束时就摘要**，不是压缩后补。
+          //
+          // 段落边界（E3，我的工程判断）：话题切换 或 累计 20 轮，取先到者。
+          if (!isRuntimeContext(text) && text.trim().length > 0) {
+            try {
+              trackSegment(sessionId, text);
+            } catch {
+              /* 段落追踪失败绝不影响主流程 */
             }
           }
 

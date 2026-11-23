@@ -1,0 +1,68 @@
+/**
+ * src/segment.ts — 段落摘要（CTX-06）。
+ *
+ * 为什么要有：
+ *   上下文一旦被压缩，前面定过的事就没了，而且**用户和我都不知道丢了什么**。
+ *   TierMem（arXiv:2602.17913）把这个叫 **write-before-query barrier**：
+ *   摘要在写的时候就做了决定，但那时还不知道将来会问什么。
+ *   它给出的后果名字更狠——**unverifiable omissions**：丢掉的约束无法被追溯。
+ *   该文实测纯摘要方案的省略率 **UOR 14.7%–23.3%**，也就是约 1/5 的关键信息会丢。
+ *
+ * 所以这里的设计不是「把对话压缩成一段话」，而是：
+ *   ① 四字段结构（Deep Personalization arXiv:2611.13457 §3.1）
+ *   ② **带 turnFrom/turnTo** 指回原始轮次（TierMem: linked to their raw sources）
+ *   ③ **未决问题逐字保留**（我加的，标 E3：未决问题最容易被摘要抹平）
+ */
+/**
+ * 一段对话的摘要。
+ *
+ * 字段来源：
+ * - observation / intent / rationale：Deep Personalization 的四个结构化输出字段
+ *   （原文是 observation / user intent / rationale / y_t）
+ * - outcome：把 `y_t`（是否出手的二元决策）换成「做完没有」——
+ *   我们的场景不是二元决策，是「这一段推进到哪了」
+ * - unresolved：我自己加的，**不是论文要求**，理由见 buildSegmentPrompt
+ */
+export interface SegmentDigest {
+    /** 这一段在做什么。关键约束逐字保留。 */
+    observation: string;
+    /** 用户当时想达成什么。 */
+    intent: string;
+    /** 为什么这么做。 */
+    rationale: string;
+    /** 做完了什么，或者做到哪了。 */
+    outcome: string;
+    /** 还没决定 / 还没做完的事，逐字列出。 */
+    unresolved: string[];
+}
+export interface SegmentPromptInput {
+    /** 这一段覆盖的轮次范围。 */
+    turnFrom: number;
+    turnTo: number;
+    /** 这一段的对话正文（已经拼好的纯文本）。 */
+    transcript: string;
+    /** 主题（如果能判出来）。 */
+    topic?: string;
+}
+/**
+ * 构造摘要提示词。
+ *
+ * 刻意写死的三条要求，每条都有代价说明——**只下命令不给原因，模型会当噪声忽略**：
+ * 1. 关键约束逐字保留：TierMem 的 unverifiable omissions 就是这么发生的
+ * 2. 具体名词不转述：专名是检索抓手，转述成「那个站」以后就找不回来
+ * 3. unresolved 逐字列：未决问题最容易被概括成「讨论了 X」
+ */
+export declare function buildSegmentPrompt(input: SegmentPromptInput): string;
+/**
+ * 解析模型输出。
+ *
+ * 容错策略：**能解析出 observation 就算成功**，其余字段缺了给空串。
+ * 理由：摘要的价值一大半在 observation（决定性约束在那儿）；
+ * 因为 intent 缺失就整段丢弃，等于白花一次调用。
+ *
+ * 但 **observation 也缺失就返回 null** —— 那样的输出没有任何信息量，
+ * 存下来只会污染记忆库。
+ */
+export declare function parseSegmentDigest(raw: string): SegmentDigest | null;
+/** 把摘要渲染成给人看的一段文本（存记忆时用 content）。 */
+export declare function renderSegment(digest: SegmentDigest, turnFrom: number, turnTo: number): string;
