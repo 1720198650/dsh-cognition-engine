@@ -507,6 +507,13 @@ export declare class TemporalMemoryStore {
      * 这是历史数据里的常见坏味道（删掉新版本后旧版永久失效）。
      * 返回 id 供页面提示，`repairOrphans()` 才是修。
      */
+    /**
+     * 按 tag 取最近 N 条**当前有效**的记忆（CTX-08 用）。
+     *
+     * 为什么不用 `recall`：recall 按相似度排序，而「最近几条段落」要的是**时间序**。
+     * 这里只做一次线性扫描，不做打分——数据量很小（百级），够用。
+     */
+    recentByTag(tag: string, limit?: number): TemporalFact[];
     orphans(): Array<{
         id: string;
         subject: string;

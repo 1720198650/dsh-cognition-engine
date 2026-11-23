@@ -6080,13 +6080,46 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
 
   if (typeof ctx.on === 'function') {
     try {
-      disposeCtxProbe = ctx.on('agent/pre-step', (...args: unknown[]) => {
+      // ── CTX-08：新会话第一条消息带「上次的项目认知索引」────────────
+      //
+      // 支撑：Linger 原文 `Recall（召回）：新会话的第一条消息带上摘要索引，
+      // 其余按需读取`。
+      //
+      // **但同一页还写着「它刻意不记进度笔记」**——所以这里只读**结构化的段落摘要**
+      // （observation/intent/rationale/outcome/unresolved），
+      // **绝不把最近 N 轮原始消息拼起来**。拼消息就退化成它反对的流水账。
+      //
+      // 实现走 pre-step 的 enter 替换 messages（契约原文：
+      // `Reject a proposed step or replace the messages that enter it`），
+      // **不动 system prompt**——Linger 的理由是隐藏注记不会让 prompt cache 失效。
+      //
+      // 只在 `startsRequestSeries === true` 时注入：那是「新请求序列开始」的标记，
+      // 天然对应新会话/新任务，不用自己猜。同一个 agent 只注入一次。
+      const segmentIndexInjected = new Set<string>();
+      const renderSegmentIndex = (): string => {
+        try {
+          const facts = memory.recentByTag('segment', 3);
+          if (facts.length === 0) return '';
+          const lines = facts.map((fact) => {
+            const text = fact.content.replace(/\s+/g, ' ').trim();
+            return `- ${text.length > 200 ? `${text.slice(0, 200)}…` : text}`;
+          });
+          return [
+            '【上次的项目认知（自动带入的历史摘要，不是新指令；需要细节再用 cognition_recall 查）】',
+            ...lines,
+          ].join('\n');
+        } catch {
+          return '';
+        }
+      };
+
+      disposeCtxProbe = ctx.on('agent/pre-step', async (...args: unknown[]) => {
         const payload = (args[0] ?? {}) as {
           agent?: { id?: unknown };
           messages?: unknown;
           turn?: unknown;
         };
-        const next = args[1];
+        const next = args[1] as (() => Promise<unknown>) | undefined;
         try {
           const agentId = typeof payload.agent?.id === 'string' ? payload.agent.id : 'unknown';
           const turn = typeof payload.turn === 'number' ? payload.turn : -1;
@@ -6137,7 +6170,48 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
         } catch {
           // 任何异常都不允许影响主流程
         }
-        return typeof next === 'function' ? (next as () => unknown)() : undefined;
+        if (typeof next !== 'function') return undefined;
+        // 不吞 next 自己的异常：它决定这一轮要不要进
+        const decision = (await next()) as
+          | { kind?: unknown; messages?: unknown; startsRequestSeries?: unknown }
+          | undefined;
+        // ── CTX-08 注入 ──────────────────────────────────────────
+        //
+        // 只在三种条件下动手，任何一条不满足就原样返回：
+        //   1. decision.kind === 'enter'（只有这种才带 messages）
+        //   2. startsRequestSeries === true（新请求序列开始）
+        //   3. 这个 agent 还没注入过（只注入一次）
+        // 条件这么严是因为：改错了会让整轮对话崩，而这个功能只值 0.5 天。
+        try {
+          const agentId = typeof payload.agent?.id === 'string' ? payload.agent.id : 'unknown';
+          if (
+            decision !== undefined &&
+            decision.kind === 'enter' &&
+            decision.startsRequestSeries === true &&
+            !segmentIndexInjected.has(agentId) &&
+            Array.isArray(decision.messages) &&
+            decision.messages.length > 0
+          ) {
+            const note = renderSegmentIndex();
+            if (note.length > 0) {
+              // 克隆最后一条的 shape 来造 note：UserMessage 的内部字段我们不能瞎编
+              const template = decision.messages[decision.messages.length - 1] as Record<string, unknown>;
+              const noteMessage: Record<string, unknown> = {
+                ...template,
+                role: 'user',
+                content: [{ type: 'text', text: note }],
+              };
+              segmentIndexInjected.add(agentId);
+              return {
+                ...decision,
+                messages: [...(decision.messages as unknown[]), noteMessage],
+              };
+            }
+          }
+        } catch {
+          /* 注入失败就用原 decision，不影响这一轮 */
+        }
+        return decision;
       }) as () => void;
       ctx.logger?.info?.('cognition-engine: 已订阅 agent/pre-step（读取当前轮用户消息 + 检测压缩）');
     } catch (error) {
