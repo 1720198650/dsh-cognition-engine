@@ -1,4 +1,4 @@
-# 升级计划 v6（重排）
+﻿# 升级计划 v6（重排）
 
 > 2026-11-23。**本文取代 v5。** v1-v5 只留作决策记录。
 >
@@ -55,7 +55,7 @@ MOD-11 补上"弱正/弱负/错过机会"，治理才算完整。
 
 | 顺序 | id | 事项 | 成本 | 依据 |
 |---|---|---|---|---|
-| 10 | **MEM-12** | 给所有 kind 加 `scene`（含 **MEM-22 具名实体不被摘要掉**） | 1.5 | Anthropic Contextual BM25 -49%；官方 prompt「保留具名实体提高检索」 |
+| 10 | **MEM-12** | 给所有 kind 加 `scene`（含 **MEM-22 具名实体不被摘要掉**） | 1.5 | **B 级，方向有依据、效果未验证**：Memory Trap（2611.07554）原文 `memory traps can arise both from overgeneralizations in memory writing, and when acting on memory … motivate the need for new research into ensuring that agents preserve the scope of their memories` —— **它说的是"需要新研究"，不是"加 scope 有用"**。Anthropic 的 -49% 是 Contextual Retrieval（给 chunk 加上下文再重做 BM25），**解决的是 chunk 语义不全，不是记忆适用范围，不构成 MEM-12 的支撑** |
 | 11 | **CTX-12** | 场景模式（依赖 scene 键） | 1.5 | Persona 双刃剑：12 数据集 7 个推理下降 |
 
 **MEM-12 和 MEM-22 合并做**：都是"入库时往被索引文本里拼东西"，一处代码。
@@ -161,7 +161,7 @@ UX-01/02/07（**用户决定：UI 留最后**）
 |---|---|---|---|
 | 1 | **MOD-11 + REF-09** | 1.7 | 治理完整 + 治过度泛化 |
 | 2 | **CTX-06 + CTX-11** | 3 | 别忘事（带 links + 四字段） |
-| 3 | **MEM-12** | 1.5 | 检索失败率 -49% |
+| 3 | **MEM-12 + CTX-12** | 3 | 工程任务不该注入人格（E1）；`scene` 字段本身只是前置（B） |
 
 **合计 6.2 天。**
 
@@ -210,3 +210,4 @@ UNIFY-01（5 天）排 M7，**但它依赖的东西全在前面**：
 **核心 36.7 天。已完成的 M0 和 MOD-02 不算在内。**
 
 **最便宜的三个动作：REF-09（0.2 天）、MEM-20（0.5）、MEM-21（0.5）——加起来 1.2 天，收益都很直接。**
+
