@@ -90,6 +90,12 @@ export function createTools(deps: ToolDeps) {
           enum: ['global', 'workspace', 'session'],
           description: '作用域，默认 global；session 自动绑定当前会话。',
         },
+        scene: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            '场合标签（MEM-12）。空/不传 = 不限场合。常用：tech（改代码/调试）、doc（写文档/发版）、chat（闲聊）。只在某类场合成立的结论要标上，否则会被拿去别的场合用。',
+        },
       },
     },
     output: textOutput,
@@ -117,6 +123,10 @@ export function createTools(deps: ToolDeps) {
       origin: 'agent_tool',
         ...pick(input, ['subject', 'validFrom', 'supersedes', 'supersedeReason']),
         ...(mergedTags.length > 0 ? { tags: mergedTags } : {}),
+        // MEM-12：场合标签原样透传。空数组/非数组都当「不限场合」。
+        ...(Array.isArray(input.scene) && (input.scene as string[]).length > 0
+          ? { scene: (input.scene as string[]).filter((s) => typeof s === 'string' && s.trim().length > 0).map((s) => s.trim()) }
+          : {}),
         importance: isCorrection ? Math.max(0.85, rawImportance ?? 0) : rawImportance,
         scope: scopeValue,
         ...(scopeValue === 'session' && agentId !== undefined ? { sessionId: agentId } : {}),
