@@ -1667,7 +1667,19 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
    * 上下文越长越容易稀释信号。
    */
   const renderInjectedContext = (): {
+    /** **只放低频变化的内容**（立场/语感/缺口）——它进 system prompt，必须稳定。 */
     text: string;
+    /**
+     * **高频变化的内容**（准则本/资料提示/语用模式/假设台账）——它走 hidden note 进 messages。
+     *
+     * 为什么必须分开（CTX-02）：
+     *   Linger 原文 `The summary travels as a hidden note on a message, never in the
+     *   system prompt, so a new memory does not invalidate the prompt cache`。
+     *   我们原来的 text 里含 `library.search(lastUserText)`、`topics.match(lastUserText)`，
+     *   意味着**每轮 system prompt 都在变 → prompt cache 每轮失效**。
+     *   cache hit $0.003 vs miss $0.15 / 1M（50 倍差），这不是优化项，是账。
+     */
+    dynamicText: string;
     source: 'playbook' | 'digest' | 'none';
     /** 本轮实际写进提示的准则 id（给轮次跟踪用）。 */
     ruleIds: string[];
@@ -1675,7 +1687,7 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
     chars: number;
   } => {
     // 面板可把注入关掉：此时什么都不塞（缺口/假设也不塞，避免"关了还有东西"）
-    if (injectMode === 'off') return { text: '', source: 'none', ruleIds: [], chars: 0 };
+    if (injectMode === 'off') return { text: '', dynamicText: '', source: 'none', ruleIds: [], chars: 0 };
 
     // 待补缺口很短（通常 0~3 行），接在准则本后面——
     // 它提醒模型「这些是你还不知道的」，避免在同一个地方反复卡壳。
@@ -1792,19 +1804,44 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
           return '';
         }
       })();
-      const text = withStance(withAssumptions(withGaps(withWiki + sourceHint + pragmaticHint)));
+      // ── CTX-02 拆分：稳定段 vs 动态段 ─────────────────────────────
+      //
+      // 稳定段进 system prompt（低频变），动态段走 hidden note（每轮变也不花 cache 的钱）。
+      //
+      // 兜底：万一 hidden note 注入失败，模型至少知道「有准则可以查」，
+      // 而不是完全不知道插件存在。兜底内容只随条数变（低频），不会毁掉 cache。
+      const fallback =
+        ruleIds.length > 0
+          ? `（本轮有 ${ruleIds.length} 条工作准则通过隐藏注记注入；若没看到，可用 cognition_recall 按主题查。）`
+          : '';
+      const playbookAndDynamic = withAssumptions(withWiki + sourceHint + pragmaticHint);
+      const stableOnly = withStance(withGaps(fallback));
       const emittedIds = [...ruleIds];
-      return { text, source: 'playbook', ruleIds: emittedIds, chars: text.length };
+      return {
+        text: stableOnly,
+        dynamicText: playbookAndDynamic,
+        source: 'playbook',
+        ruleIds: emittedIds,
+        chars: playbookAndDynamic.length + stableOnly.length,
+      };
     }
 
     const digest = buildCoreDigest(memory);
     if (digest.length > 0) {
-      const text = withAssumptions(withGaps(`${digest}\n（需要细节时调用 cognition_recall。）${sourceHint}`));
-      return { text, source: 'digest', ruleIds: [], chars: text.length };
+      const dynamic = withAssumptions(`${digest}\n（需要细节时调用 cognition_recall。）${sourceHint}`);
+      const stable = withStance(withGaps(''));
+      return {
+        text: stable,
+        dynamicText: dynamic,
+        source: 'digest',
+        ruleIds: [],
+        chars: dynamic.length + stable.length,
+      };
     }
     const onlyGaps = withStance(withAssumptions(gapText));
-    if (onlyGaps.length > 0) return { text: onlyGaps, source: 'playbook', ruleIds: [], chars: onlyGaps.length };
-    return { text: '', source: 'none', ruleIds: [], chars: 0 };
+    if (onlyGaps.length > 0)
+      return { text: onlyGaps, dynamicText: '', source: 'playbook', ruleIds: [], chars: onlyGaps.length };
+    return { text: '', dynamicText: '', source: 'none', ruleIds: [], chars: 0 };
   };
 
   /**
@@ -3257,13 +3294,21 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
       { method: 'POST', requireAuth: explicitLock },
     );
 
-    // 当前实际注入到系统提示的内容（排查「面板说有、模型看不到」这类问题用）
+    // 当前实际注入的内容（排查「面板说有、模型看不到」这类问题用）
+    //
+    // CTX-02 之后注入分两段：稳定段进 system prompt，动态段走 hidden note。
+    // 面板要显示**两段合起来的全文**，否则会误报「准则本没注入」。
     route('/cognition-engine/injected', () => {
-      const { text, source, ruleIds, chars } = renderInjectedContext();
+      const { text, dynamicText, source, ruleIds } = renderInjectedContext();
+      const combined = [text, dynamicText].filter((part) => part.length > 0).join('\n\n');
       return {
         source,
-        chars,
-        text,
+        chars: combined.length,
+        text: combined,
+        /** 稳定段（进 system prompt，低频变） */
+        systemText: text,
+        /** 动态段（走 hidden note，每轮变） */
+        noteText: dynamicText,
         persona: persona.render(),
         /** 本轮实际展开的准则条数 / 生效准则总数（用于判断有没有被折叠） */
         ruleCount: ruleIds.length,
@@ -6175,41 +6220,107 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
         const decision = (await next()) as
           | { kind?: unknown; messages?: unknown; startsRequestSeries?: unknown }
           | undefined;
-        // ── CTX-08 注入 ──────────────────────────────────────────
+        // ── CTX-02 + CTX-08 注入 ────────────────────────────────────
         //
-        // 只在三种条件下动手，任何一条不满足就原样返回：
-        //   1. decision.kind === 'enter'（只有这种才带 messages）
-        //   2. startsRequestSeries === true（新请求序列开始）
-        //   3. 这个 agent 还没注入过（只注入一次）
-        // 条件这么严是因为：改错了会让整轮对话崩，而这个功能只值 0.5 天。
+        // CTX-02：每轮把**动态段**（准则本/资料提示/语用模式/假设台账）作为 hidden note
+        //         注入。支撑：Linger 原文 `hidden note on a message, never in the system
+        //         prompt, so a new memory does not invalidate the prompt cache`。
+        // CTX-08：只在**新请求序列第一次**额外带一段"上次的项目认知索引"。
+        //
+        // 两者合成一条消息，避免塞两条把对话结构搞乱。
+        // 条件严是因为改错了会让整轮对话崩：只在 kind === 'enter' 且有 messages 时动手。
+        const decisionKind = (decision as { kind?: unknown } | undefined)?.kind;
+        // ── 消息基底怎么取 ────────────────────────────────────────
+        //
+        // 实测（turn 735）：`decision.messages` 可能是**空数组**——
+        // next() 返回的 enter 不保证带满 messages。真正的「要进模型的消息」
+        // 在 `payload.messages` 里。所以优先用 decision.messages（宿主替换过的），
+        // 空就退回 payload.messages。
+        const decisionMessages = (decision as { messages?: unknown } | undefined)?.messages;
+        const baseMessages: unknown[] =
+          Array.isArray(decisionMessages) && decisionMessages.length > 0
+            ? decisionMessages
+            : Array.isArray(payload.messages)
+              ? (payload.messages as unknown[])
+              : [];
+        const msgCount = baseMessages.length;
+        let injectParts = 0;
+        let injectError = '';
         try {
           const agentId = typeof payload.agent?.id === 'string' ? payload.agent.id : 'unknown';
-          if (
-            decision !== undefined &&
-            decision.kind === 'enter' &&
-            decision.startsRequestSeries === true &&
-            !segmentIndexInjected.has(agentId) &&
-            Array.isArray(decision.messages) &&
-            decision.messages.length > 0
-          ) {
-            const note = renderSegmentIndex();
-            if (note.length > 0) {
+          if (decision !== undefined && decision.kind === 'enter' && baseMessages.length > 0) {
+            const parts: string[] = [];
+            // CTX-08：新会话第一条带项目认知索引（只一次）
+            if (decision.startsRequestSeries === true && !segmentIndexInjected.has(agentId)) {
+              const index = renderSegmentIndex();
+              if (index.length > 0) {
+                parts.push(index);
+                segmentIndexInjected.add(agentId);
+              }
+            }
+            // CTX-02：每轮带动态段
+            try {
+              const dynamic = renderInjectedContext().dynamicText;
+              if (dynamic.length > 0) parts.push(dynamic);
+            } catch (error) {
+              injectError = `dynamic:${messageOf(error)}`;
+            }
+            injectParts = parts.length;
+            if (parts.length > 0) {
               // 克隆最后一条的 shape 来造 note：UserMessage 的内部字段我们不能瞎编
-              const template = decision.messages[decision.messages.length - 1] as Record<string, unknown>;
+              const template = baseMessages[baseMessages.length - 1] as Record<string, unknown>;
               const noteMessage: Record<string, unknown> = {
                 ...template,
                 role: 'user',
-                content: [{ type: 'text', text: note }],
+                content: [{ type: 'text', text: parts.join('\n\n') }],
               };
-              segmentIndexInjected.add(agentId);
+              // 临时诊断：确认这条路真的走到了（查完就删）
+              try {
+                appendFileSync(
+                  join(dataDir(), 'cognition-inject-debug.jsonl'),
+                  `${JSON.stringify({
+                    at: Date.now(),
+                    turn: payload.turn,
+                    decisionKind,
+                    msgCount,
+                    usedPayload: !Array.isArray(decisionMessages) || decisionMessages.length === 0,
+                    startsSeries: decision.startsRequestSeries,
+                    parts: injectParts,
+                    noteChars: parts.join('').length,
+                    ok: true,
+                  })}\n`,
+                  'utf8',
+                );
+              } catch {
+                /* 诊断失败不影响注入 */
+              }
               return {
                 ...decision,
-                messages: [...(decision.messages as unknown[]), noteMessage],
+                messages: [...baseMessages, noteMessage],
               };
             }
           }
+        } catch (error) {
+          injectError = injectError.length > 0 ? injectError : messageOf(error);
+        }
+        // 没注入也要留痕，否则分不清「没走」和「走了但没内容」
+        try {
+          appendFileSync(
+            join(dataDir(), 'cognition-inject-debug.jsonl'),
+            `${JSON.stringify({
+              at: Date.now(),
+              turn: payload.turn,
+              decisionKind,
+              msgCount,
+              startsSeries: (decision as { startsRequestSeries?: unknown } | undefined)?.startsRequestSeries,
+              parts: injectParts,
+              ok: false,
+              ...(injectError.length > 0 ? { error: injectError.slice(0, 200) } : {}),
+            })}\n`,
+            'utf8',
+          );
         } catch {
-          /* 注入失败就用原 decision，不影响这一轮 */
+          /* 诊断失败不影响这一轮 */
         }
         return decision;
       }) as () => void;
