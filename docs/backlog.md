@@ -78,7 +78,7 @@
 | id | 事项 | 现状 → 升级 | 支撑（论文） | 级 | 成本 | 状态 |
 |---|---|---|---|---|---|---|
 | **MOD-01** | 检索按下游效用排序 | **引用已纠正为正主 SELM 2610.24630**：utility-aware retrieval + 按有效性保留/删除。MeClear 只支撑清理（MOD-03） | **E1** | 半天 | 待做 |
-| **MOD-02** | **注入归因**：哪条准则影响了哪个回答 | **AttriMem 全文**：「RL 方法 cannot identify which intermediate memory contents support the final answer」= credit-assignment bottleneck；MemAudit 全文：事后审计「depends on quality of observable failure signals」 | **E1** | 1~2 天 | 待做 |
+| **MOD-02** | **注入归因**：哪条准则影响了哪个回答 | **AttriMem 2607.21106（E2，仅核实摘要未读全文）**：「RL 方法 cannot identify which intermediate memory contents support the final answer」= credit-assignment bottleneck；MemAudit 全文：事后审计「depends on quality of observable failure signals」 | **E2** | 1~2 天 | 待做 |
 | **MOD-03** | **风险感知清理**：负向效用的记忆降权 | 只增不减 → 找出"注入≥3次且每次都被纠正"的 | MeClear：合作博弈论归因找负效用 | B | 1 天 | 待做 |
 | MOD-04 | probes 加 NOP 双条件 + 固定回归集 | 单条件、样本荒（只有 1 条纠正） | Skill2Env、transfer#10 | B | 半天 | 待做（并入 LRN-03） |
 | **MOD-05** | **CPE Lite 子集 + 分轨报告** | 全量跑、混总分 | TCSExam 2611.07962：20 题与 100 题 **ρ=0.93** | B | 1 天 | 待做 |
@@ -427,3 +427,4 @@
 | **MEM-21** | **decay 改成命题自带**（1-10）：短期经验给 1、持久规律给 10，衰减按其缩放，不再全部用统一 7 天半衰期 | 同上：`Decay is 1 for short-lived context and 10 for durable context`。**我们现在「这个站这批照片按时间排」和「配对要同机位」衰减速度一样，前者该快淡后者不该淡** | **E1** | 0.5 天 | 待做 |
 | **MEM-22** | **命名实体不被摘要掉**：入库时确保工具名/文档名/项目名/人名/站名保留在正文里（它们是检索抓手） | 同上：`Preserve named tools, documents, projects, people, and tasks because they improve later retrieval` | **E1** | 含 MEM-12 | 待做 |
 | **UX-07** | **「为什么注入这条」轻量解释**：面板点开准则/记忆能看到「因为你在 X 时说了 Y」；**不打扰、不出声** | 2611.13457 Appendix A Limitations 原文：用户想要 `greater visibility into what the system had learned`、`lightweight explanations of why an intervention was suggested`。**我们有 anchor，只是没展示** | **E1** | 0.5 天 | 待做（**UI 延后**） |
+
