@@ -58,7 +58,7 @@ export interface InjectionSnapshot {
 }
 
 /** 用户反应的判定结果。 */
-export type FeedbackKind = 'correction' | 'confirmation' | 'neutral';
+export type FeedbackKind = 'correction' | 'confirmation' | 'neutral' | 'implicitOk';
 
 /**
  * 纠正信号。
@@ -246,6 +246,8 @@ export class InjectionLog {
     pending: number;
     corrected: number;
     confirmed: number;
+    /** MOD-11：注入后用户没纠正、继续推进的轮次数（弱正信号）。 */
+    implicitOk: number;
     /** v1 旧行数（已被跳过）；大于 0 说明这个文件里有历史噪声。 */
     legacyRows: number;
   } {
@@ -253,12 +255,14 @@ export class InjectionLog {
     let pending = 0;
     let corrected = 0;
     let confirmed = 0;
+    let implicitOk = 0;
     for (const s of this.snapshots) {
       if (s.verdict === 'pending' || s.verdict === undefined) pending += 1;
       else if (s.feedback === 'correction') corrected += 1;
       else if (s.feedback === 'confirmation') confirmed += 1;
+      else if (s.feedback === 'implicitOk') implicitOk += 1;
     }
-    return { total: this.snapshots.length, pending, corrected, confirmed, legacyRows: this.legacyRows };
+    return { total: this.snapshots.length, pending, corrected, confirmed, implicitOk, legacyRows: this.legacyRows };
   }
 
   get path(): string {

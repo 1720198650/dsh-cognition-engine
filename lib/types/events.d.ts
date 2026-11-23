@@ -60,7 +60,7 @@ export type PlaybookEvent = (EventBase & {
 }) | (EventBase & {
     type: 'RuleUsageRecorded';
     ruleId: string;
-    usage: 'applied' | 'appliedGood' | 'appliedBad' | 'missed' | 'userCorrected';
+    usage: 'applied' | 'appliedGood' | 'appliedBad' | 'missed' | 'userCorrected' | 'implicitOk';
     trace?: string;
 }) | (EventBase & {
     type: 'RuleRetired';

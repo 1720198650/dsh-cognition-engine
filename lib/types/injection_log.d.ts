@@ -51,7 +51,7 @@ export interface InjectionSnapshot {
     feedback?: FeedbackKind;
 }
 /** 用户反应的判定结果。 */
-export type FeedbackKind = 'correction' | 'confirmation' | 'neutral';
+export type FeedbackKind = 'correction' | 'confirmation' | 'neutral' | 'implicitOk';
 /**
  * 判定用户这句话是「纠正」「确认」还是「中性」。
  *
@@ -109,6 +109,8 @@ export declare class InjectionLog {
         pending: number;
         corrected: number;
         confirmed: number;
+        /** MOD-11：注入后用户没纠正、继续推进的轮次数（弱正信号）。 */
+        implicitOk: number;
         /** v1 旧行数（已被跳过）；大于 0 说明这个文件里有历史噪声。 */
         legacyRows: number;
     };

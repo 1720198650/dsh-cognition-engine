@@ -1219,6 +1219,33 @@ async function main(): Promise<void> {
     assert.equal(pb.get(id)?.status, 'active', 'missed 再多也不该退场');
   });
 
+  await test('MOD-11：弱正只做缓冲（3 抵 1），不当正分', () => {
+    const pb = newPlaybook();
+    const a = pb.submit({ content: '模型生成的候选准则，内容写够长便于比较', section: '约定' });
+    pb.accept(a.entry!.id);
+    const id = a.entry!.id;
+    // 5 次强负 → 该退役
+    for (let i = 0; i < 5; i += 1) pb.markUsage(id, 'appliedBad');
+    assert.equal(pb.get(id)?.status, 'retired', '基线：5 次强负应退役');
+  });
+
+  await test('MOD-11：3 次 implicitOk 抵 1 次强负，能把退役推迟', () => {
+    const pb = newPlaybook();
+    const a = pb.submit({ content: '模型生成的候选准则，内容写够长便于比较', section: '约定' });
+    pb.accept(a.entry!.id);
+    const id = a.entry!.id;
+    // 先攒 3 次弱正
+    for (let i = 0; i < 3; i += 1) pb.markUsage(id, 'implicitOk');
+    // 4 次强负 → 抵掉 1 次后剩 3 个样本，不够 5，不该退役
+    for (let i = 0; i < 4; i += 1) pb.markUsage(id, 'appliedBad');
+    assert.equal(pb.get(id)?.status, 'active', '抵掉 1 次后样本不足，不该退役');
+    // 再打 3 次强负 → 总 7 次，抵掉 1 次后 6 个样本，好评率 0，退役
+    for (let i = 0; i < 3; i += 1) pb.markUsage(id, 'appliedBad');
+    const after = pb.get(id)!;
+    assert.equal(after.status, 'retired', '抵扣之后仍然够样本就该退');
+    assert.ok(after.note?.includes('弱正已抵扣'), `应说明抵扣过：${after.note}`);
+  });
+
   await test('好评率过低才降级，且需要 5 个样本', () => {
     const pb = newPlaybook();
     // 用模型自产的候选来测阈值：用户来源的准则受「证据门控」保护，不会自动退场（见 S5）

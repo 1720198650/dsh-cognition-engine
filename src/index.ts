@@ -1820,7 +1820,11 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
    */
   const applyFeedback = (kind: FeedbackKind, ids: string[], message: string): void => {
     if (kind === 'neutral' || ids.length === 0) return;
-    const usageKind = kind === 'correction' ? 'appliedBad' : 'appliedGood';
+    // MOD-11：三档权重。
+    //   correction  → appliedBad（强负）
+    //   confirmation→ appliedGood（强正）
+    //   implicitOk  → implicitOk（弱正，**只防退役，不进降级样本数**）
+    const usageKind = kind === 'correction' ? 'appliedBad' : kind === 'implicitOk' ? 'implicitOk' : 'appliedGood';
     const trace = `${kind}: ${message.slice(0, 40)}`;
     for (const id of ids) {
       try {
@@ -1956,6 +1960,31 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
         } else if (type === 'user/message') {
           const text = extractUserText(data);
           turnTracker.appendUserText(sessionId, text);
+
+          // ── MOD-11：隐式正信号（implicitOk）──────────────────────────
+          //
+          // 语义必须抠准：它证明的是「上一轮注入**没造成伤害**」，不是「帮上了忙」。
+          // 用户不说话时我们看不到任何东西，所以只能拿「他说了话、且不是纠正」当弱正证据。
+          //
+          // 为什么在这里判：此时 `injectionLog.latest(sessionId)` 拿到的是**上一轮**的注入
+          // （当前轮的注入发生在之后的 assemble 阶段），时序正好。
+          //
+          // 为什么只记弱正、不记弱负：论文的 dismissal（用户忽略）我们**判不出来**——
+          // 「换话题」和「不感兴趣」在文本上分不开。判不准的就不做，免得污染证据。
+          if (!isRuntimeContext(text) && text.trim().length >= 4 && config.autoFeedback) {
+            try {
+              if (!detectCorrection(text).corrected) {
+                const prev = injectionLog.latest(sessionId);
+                if (prev !== undefined && (prev.verdict === undefined || prev.verdict === 'pending')) {
+                  const ids = injectionLog.markVerdict(sessionId, prev.turn, 'implicitOk');
+                  if (ids.length > 0) applyFeedback('implicitOk', ids, text);
+                }
+              }
+            } catch {
+              /* 隐式判定失败绝不影响主流程 */
+            }
+          }
+
           if (!isRuntimeContext(text) && text.trim().length > 0) {
           lastUserText = text;
           // 自动扳机：这句话像纠正、且开关开着，就跑一次链（内部有 10 分钟冷却）

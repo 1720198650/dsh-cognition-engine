@@ -62,6 +62,17 @@ export interface UsageStats {
   selfAppliedGood?: number;
   /** 模型自报的「用得差」次数。同样不参与决策。 */
   selfAppliedBad?: number;
+  /**
+   * **隐式正信号**：注入后用户没纠正、并继续推进（MOD-11）。
+   *
+   * **语义必须抠准**：它证明的是「这次注入**没造成伤害**」，不是「帮上了忙」。
+   * 因为用户不说话时我们什么都看不到——看不到「他其实没看」「他默默绕过了」。
+   *
+   * **权重规则（关键）**：它**不进降级判断的样本数**，只能用来
+   * **阻止自动退役**。理由：让弱信号参与裁决，等于给准则刷分的机会
+   * （arXiv:2511.23092 的 wireheading）。
+   */
+  implicitOk?: number;
   /** 最近一次变化的说明，便于复盘。 */
   lastTrace?: string;
 }
@@ -83,6 +94,7 @@ const EMPTY_USAGE: UsageStats = {
   userCorrected: 0,
   selfAppliedGood: 0,
   selfAppliedBad: 0,
+  implicitOk: 0,
 };
 
 /** 证据链状态。 */
@@ -1275,20 +1287,31 @@ export class PlaybookStore {
     entry.usage = usage;
     entry.updatedAt = this.clock();
 
-    // 降级门槛（ReasoningBank 的噪声结论）：样本够 + 好评率低才降级
+    // 降级门槛（ReasoningBank 的噪声结论）：样本够 + 好评率低才降级。
+    //
+    // MOD-11：弱的隐式正信号在这里起**缓冲**作用，不是直接当正分。
+    // 规则：**3 次 implicitOk 抵 1 次 appliedBad**。
+    // 为什么不能直接加进 good：那等于给弱信号刷分的通道（wireheading）。
+    // 为什么必须让它有点用：一条「每次注入都没出事、但也从没被明确夸过」的准则，
+    // 若被纯强负信号一票否决，会误杀——而它恰恰可能是沉默但正确的那类。
     const good = usage.appliedGood;
-    const bad = usage.appliedBad + usage.userCorrected;
+    const weakOk = usage.implicitOk ?? 0;
+    const rawBad = usage.appliedBad + usage.userCorrected;
+    const bad = Math.max(0, rawBad - Math.floor(weakOk / 3));
     const samples = good + bad;
     if (samples >= 5 && good / samples < 0.3) {
-      // **证据门控（CPE）**：用户亲自确认过、且证据链完好的条目，
-      // 不许被「自动打分」退场。理由是能力侵蚀研究里最直接的一条：
-      // 高证据知识被低置信度的自动信号驱逐，是「越学越差」的主要途径。
-      // 遇到这种情况只标注，让人来裁决。
       if (this.isEvidenceProtected(entry)) {
+        // **证据门控（CPE）**：用户亲自确认过、且证据链完好的条目，
+        // 不许被「自动打分」退场。理由是能力侵蚀研究里最直接的一条：
+        // 高证据知识被低置信度的自动信号驱逐，是「越学越差」的主要途径。
+        // 遇到这种情况只标注，让人来裁决。
         entry.note = `实测好评率偏低（${good}/${samples}），但证据完好，按证据门控保留（需人工裁决）`;
       } else {
         entry.status = 'retired';
-        entry.note = `实测好评率过低（${good}/${samples}），自动退场`;
+        entry.note =
+          weakOk > 0
+            ? `实测好评率过低（${good}/${samples}，其中 ${weakOk} 次弱正已抵扣 ${Math.floor(weakOk / 3)} 次负信号），自动退场`
+            : `实测好评率过低（${good}/${samples}），自动退场`;
       }
     }
     return true;

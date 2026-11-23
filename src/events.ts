@@ -69,7 +69,9 @@ export type PlaybookEvent =
   | (EventBase & {
       type: 'RuleUsageRecorded';
       ruleId: string;
-      usage: 'applied' | 'appliedGood' | 'appliedBad' | 'missed' | 'userCorrected';
+      // implicitOk 是 MOD-11 加的**弱正**信号（注入后用户没纠正），
+      // 单独一档，不跟 appliedGood 混——它只防退役，不进降级样本数。
+      usage: 'applied' | 'appliedGood' | 'appliedBad' | 'missed' | 'userCorrected' | 'implicitOk';
       trace?: string;
     })
   | (EventBase & { type: 'RuleRetired'; ruleId: string; reason: string })
