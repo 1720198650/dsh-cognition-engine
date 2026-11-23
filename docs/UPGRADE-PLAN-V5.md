@@ -1,4 +1,4 @@
-# 升级计划 v5（最终版）
+﻿# 升级计划 v5（最终版）
 
 > **本文取代 v1 / v2 / v3 / v4。前面几版只留作决策记录，不再作为执行依据。**
 >
@@ -43,7 +43,7 @@
 | **MOD-02** | 注入归因：哪条准则/记忆在第几轮注入、之后发生了什么 | 1.5 | **Insights Governance：没有治理环，经验积累反而掉到零样本以下** |
 | LRN-14 | 学习前查重（相似就"印证"不新增） | 0.5 | 同上：非单调生命周期 |
 | LRN-13 | 用错因驱动检索 + 检索后判够不够 | 1 | Self-RAG：不顾需要都检索会损害能力 |
-| **MOD-04** | **隐式反馈三档**：engagement / dismissal / explicit → implicitOk（弱正）/ implicitIgnored（弱负）/ appliedBad（强负） | 1 | **Deep Personalization 2611.13457（E1）：隐式信号使 F1 0.12-0.19→0.35-0.48（2.4-3.0x）** |
+| **MOD-11** | **隐式反馈三档**：engagement / dismissal / explicit → implicitOk（弱正）/ implicitIgnored（弱负）/ appliedBad（强负） | 1 | **Deep Personalization 2611.13457（E1）：隐式信号使 F1 0.12-0.19→0.35-0.48（2.4-3.0x）** |
 
 **验收**：
 - 能查到「rule-5 在第 12 轮注入，第 13 轮用户纠正了」
@@ -259,6 +259,7 @@ M5 是"能学进去"，M6 是"学错了能改"。
 - **Insights Governance：没有治理环，经验积累反而有害** → M1 必须最先
 - **TierMem：摘要必须链回原始来源** → M2 的 CTX-06 必须带 links
 - **Anthropic Contextual BM25：加场合标签降 49% 失败率** → M3 的 MEM-12 是检索质量的分水岭
+
 
 
 

@@ -401,3 +401,10 @@
 | **REF-07** | **反思上下文入记忆**：错在/错因/驳回理由存成记忆（subject=`反思:<主题>`，tags=reflection/diagnosis，importance 0.55） | 核实发现 rule 进准则、pattern 进记忆，但 wrong/diagnosis/originalOutput 只在 corrections.jsonl，不参与检索与注入——等于白存 | **E1** | 半天 | ✅ 已完成（68ffaa1 + 977300c 改进：加场景、与 pattern 用 correction tag 互钉） |
 | **LRN-17** | **语用分类 + 定向追问**：把「不对」分四类（事实错/意图错/形式错/遗漏），定位不了就抛二选一的具体问题。**两条硬约束来自 DiscoBench：① 检测≠澄清，两件事都要做 ② 分不清时该问不该搜（反复搜索比直接猜还差）** | **DiscoBench 2606.27669（E1）**：ambiguity detection and effective clarification are **distinct capabilities**；**repeatedly searching instead of asking for clarification often performs worse than direct guessing**；歧义会沿多步推理链传播。**但四种分类是我自己的设计（E3）**，要从 17 条真纠正记录验证能否干净分入 | **E2** | 1.5 天 | 待做 |
 
+
+## 二十四、从 Deep Personalization（2611.13457）吸收
+
+| id | 事项 | 依据 | 等级 | 成本 | 状态 |
+|---|---|---|---|---|---|
+| **MOD-11** | **隐式反馈三档**：注入后在下一轮判 engagement / dismissal / explicit，分别记 `implicitOk`（弱正）/ `implicitIgnored`（弱负）/ `appliedBad`（强负）。**implicitOk 权重必须低于 appliedGood，防洗白** | **arXiv:2611.13457 全文（E1）**：隐式信号四类（engagement/dismissal/explicit requests/repeated work patterns）；从隐式反馈学习使 macro F1 从 **0.12-0.19 → 0.35-0.48（2.4-3.0x）**，一周用户研究 **0.199→0.515** | **E1** | 1 天 | 待做（排 M1） |
+| **LRN-18** | **重复工作模式检测**：3 次以上相同操作序列 → 记一条候选（**只记录不自动执行**） | 同上：`repeated work patterns` 是最强的主动信号 | **E1** | 1.5 天 | 待做（排 M5） |
