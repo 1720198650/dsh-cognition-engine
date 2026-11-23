@@ -418,3 +418,12 @@
 | **MEM-20** | **双检索原语**：注入时同时取「最近 k 条观察（按时间，不看相似度）」+「语义最相关 k 条命题」 | 同上 §3.2：`two logical primitives: temporal retrieval and semantic retrieval … k most recent … together with the k propositions most semantically relevant`。**我们现在只有语义（BM25），最近的反而可能进不来** | **E1** | 0.5 天 | 待做 |
 | **CTX-06 改造** | 段落摘要改**四字段**：observation（本段在做什么）/ user intent（当时想达成什么）/ rationale（为什么这么做）/ outcome | 同上 §3.1：`o_t` 四字段 `observation / user intent / rationale / y_t` | **E1** | 1.5→2 天 | 待做（改造 CTX-06） |
 | **UNIFY-01 补充** | **观察 vs 命题分两层**：observation（时间戳事件，会衰减）+ proposition（由多个观察支撑的规律，不衰减），边表示「这个命题由这些观察支撑」；新命题产生时检索 top-k 相似命题判断「新建 vs 修订」 | 同上 §3.2：`bipartite graph … timestamped Observer outputs` 与 `higher-level user propositions`，`edges connect p_i to the observations that provide evidence for it`。**我们 179 条是扁平的，事件和规律同池抢召回** | **E1** | 含 UNIFY-01 | 待做（并入） |
+
+## 二十六、Deep Personalization 第二批（Limitations + 官方 prompt）
+
+| id | 事项 | 依据 | 等级 | 成本 | 状态 |
+|---|---|---|---|---|---|
+| **REF-09** | **「看到 ≠ 持久偏好」写进反思 prompt**：明确要求——如果这条经验只适用于当前任务/站/批次，写进 trigger 限定范围，不要写成通用规矩 | **2611.13457 Appendix B.2 官方 prompt 原文**：`Be conservative and do not treat visible content as proof of a lasting preference`。**这条直接治我们的病：最容易把你一次的具体纠正，写成放之四海的规矩** | **E1** | 0.2 天 | 待做（并入 LRN-09/REF-06 的 prompt） |
+| **MEM-21** | **decay 改成命题自带**（1-10）：短期经验给 1、持久规律给 10，衰减按其缩放，不再全部用统一 7 天半衰期 | 同上：`Decay is 1 for short-lived context and 10 for durable context`。**我们现在「这个站这批照片按时间排」和「配对要同机位」衰减速度一样，前者该快淡后者不该淡** | **E1** | 0.5 天 | 待做 |
+| **MEM-22** | **命名实体不被摘要掉**：入库时确保工具名/文档名/项目名/人名/站名保留在正文里（它们是检索抓手） | 同上：`Preserve named tools, documents, projects, people, and tasks because they improve later retrieval` | **E1** | 含 MEM-12 | 待做 |
+| **UX-07** | **「为什么注入这条」轻量解释**：面板点开准则/记忆能看到「因为你在 X 时说了 Y」；**不打扰、不出声** | 2611.13457 Appendix A Limitations 原文：用户想要 `greater visibility into what the system had learned`、`lightweight explanations of why an intervention was suggested`。**我们有 anchor，只是没展示** | **E1** | 0.5 天 | 待做（**UI 延后**） |

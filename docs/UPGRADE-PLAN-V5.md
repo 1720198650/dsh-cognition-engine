@@ -104,6 +104,7 @@
 | LINK-06 | 任务完成沉淀 + 创建时检索同类（**选择性使用**） | 1.5 | PATH-Bench：强迁移不保证保留 |
 | MEM-18 | 跨 subject 近似去重（MMR） | 0.5 | MMR；配 MEM-12 补到 -67% |
 | **MEM-20** | **双检索原语**：最近 k 条（时间）+ 最相关 k 条（语义） | 0.5 | **Deep Personalization §3.2：temporal + semantic 两种原语；我们只有语义** |
+| **MEM-21** | **decay 改成命题自带**（1-10）：短期 1、持久 10 | 0.5 | 同上 B.2：`Decay is 1 for short-lived … 10 for durable`；我们现在统一 7 天 |
 
 **验收**：
 - 写入「配对要同机位」→ 自动链到「上次 6742→6751 判反了」
@@ -122,6 +123,7 @@
 | **LRN-11** | 用自己的检索结果决定联网策略（三选一）：高相似且新鲜→用本地；低相似/过时→联网；**0 命中→判断是「能搜到的事实」还是「只有用户知道的事」，前者联网后者问** | 1 | Self-RAG 的 on-demand；**DiscoBench：反复搜索而不问澄清，比直接猜还差** |
 | REF-08 | 引擎级「AI 不能压过用户」 | 0.5 | 谄媚 57.91% + 「学到的是退让不是真话」 |
 | BUDGET-01 | 分层放开思考预算（judge 700→3000，gist 压 400） | 0.5 | s1：延长思考修复错误推理 |
+| **REF-09** | **「看到 ≠ 持久偏好」写进反思 prompt**：只适用当前任务的，必须在 trigger 里限定范围 | 0.2 | **官方 prompt：`do not treat visible content as proof of a lasting preference`** |
 | **LRN-17** | **语用分类 + 定向追问**：把「不对」分四类（事实/意图/形式/遗漏），定位不了就抛二选一的具体问题 | 1.5 | **DiscoBench（E1）：检测≠澄清是两种能力；反复搜索比直接猜还差**；四类划分本身是我自己的设计（E3） |
 | **LRN-10** | 成功经验也沉淀；**加对比证据**：错例 + 时间相邻的对例配成对比 | 2 | ExpeL / PATH-Bench；**Deep Personalization §3.3：contrastive evidence** |
 | **LRN-12a** | 技能层（多步骤步骤） | 2 | **Voyager：3.3x 物品 / 15.3x 快的科技树** |
@@ -260,6 +262,7 @@ M5 是"能学进去"，M6 是"学错了能改"。
 - **Insights Governance：没有治理环，经验积累反而有害** → M1 必须最先
 - **TierMem：摘要必须链回原始来源** → M2 的 CTX-06 必须带 links
 - **Anthropic Contextual BM25：加场合标签降 49% 失败率** → M3 的 MEM-12 是检索质量的分水岭
+
 
 
 
