@@ -1,4 +1,4 @@
-﻿# 唯一台账 backlog.md
+# 唯一台账 backlog.md
 
 > ## 证据分级（2026-11-21 审计，见 `docs/backlog-evidence-grading.md`）
 > **E1** 读过全文、能引数字 → 可直接做（**仅 6 项**）
@@ -382,7 +382,7 @@
 | id | 事项 | 依据 | 等级 | 成本 | 状态 |
 |---|---|---|---|---|---|
 | **LRN-15** | **归因 → 反思闭环**：准则被纠正时，反思的输入包含「我第 N 轮注入了 rule-X，用户因此纠正」，从而**修订那条准则**而不是新建一条 | **Insights Governance 2606.17591**：三层架构 rules/evidence/skills 由 feedback-driven curation loop 连接；evidence logs track **each rule's reliability** | **E1** | 1 天 | 待做（依赖 MOD-02） |
-| **LRN-16** | **检索后判够不够**：结果与错因不匹配就明确标记「没学到」，不抓了就写库 | **TierMem 2602.17913**：runtime sufficiency router，只在 summary evidence insufficient 时才 escalate | **E1** | 0.5 天 | 待做 |
+| **LRN-16** | **检索后判够不够**：结果与错因不匹配就明确标记「没学到」，不抓了就写库 | **TierMem 2602.17913（已重读全文核实）**：`runtime sufficiency router`，只在 summary evidence insufficient 时才 escalate；原文可引数字：`3,396 vs. 7,398 tokens`、`6.76s vs. 17.18s`、`UOR 14.7%–23.3%`、`LoCoMo 0.851`。**注意：−54.1%／−60.7% 是我从 3396/7398、6.76/17.18 算的，原文没写百分比** | **E1** | 0.5 天 | 待做 |
 | **LRN-12a** | **技能层（步骤）**：多步骤流程固化成 skill | **Voyager 2305.16291**：3.3x 物品 / 15.3x 快 / 可迁移新世界 | **E1** | 2 天 | 待做 |
 | **LRN-12b** | **准则治理层**：决定用哪条规则、怎么解冲突、**何时弃权** | **Insights Governance**：Skills 层的定义是 `govern which rules to apply, how to resolve conflicts, and when to abstain` —— 这跟"存步骤"是两件事，而且我们完全没有 | **E1** | 1 天 | 待做 |
 
