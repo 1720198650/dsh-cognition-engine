@@ -63,7 +63,7 @@
 | id | 事项 | 成本 | 依据 |
 |---|---|---|---|
 | CTX-10 | 检测上下文被压缩（长度骤降 ≥40%） | 0.5 | — |
-| **CTX-06** | 段落摘要（未决问题逐字保留 + **links 指回原始轮次**） | 1.5 | **TierMem：摘要必须 linked to raw sources，否则丢决定性约束且无法自证** |
+| **CTX-06** | 段落摘要（未决问题逐字保留 + **links 指回原始轮次** + **四字段：observation/intent/rationale/outcome**） | 2 | **TierMem：摘要必须 linked to raw sources**；**Deep Personalization §3.1：结构化四字段优于自由文本** |
 | CTX-11 | 压缩补偿（补被压掉那一窗） | 1 | TierMem 的 escalation |
 | CTX-08 | 新会话自动拼最近 3 条段落记忆 | 0.5 | — |
 | CTX-02 | 动态上下文（按当前这句定制注入） | 1 | — |
@@ -72,7 +72,7 @@
 - 压缩后能说出「压缩前定过什么」，且能顺着 links 找到被压缩的原始轮次
 - 开新会话，我不问"我们上次做到哪"，直接接上
 
-**CTX-06 的成本从 1 涨到 1.5**——多了"links 指回原始轮次"，这是 TierMem 的硬要求，不做就退化成它批评的"write-before-query barrier"。
+**CTX-06 的成本从 1 涨到 2**：多了"links 指回原始轮次"（TierMem 的硬要求，不做就退化成它批评的 write-before-query barrier）+ "四字段结构"（Deep Personalization §3.1：observation/intent/rationale/outcome 优于自由文本）。
 
 ---
 
@@ -103,6 +103,7 @@
 | LINK-05 | 召回带 anchor 原文 | 0.5 | TierMem：linked to raw sources |
 | LINK-06 | 任务完成沉淀 + 创建时检索同类（**选择性使用**） | 1.5 | PATH-Bench：强迁移不保证保留 |
 | MEM-18 | 跨 subject 近似去重（MMR） | 0.5 | MMR；配 MEM-12 补到 -67% |
+| **MEM-20** | **双检索原语**：最近 k 条（时间）+ 最相关 k 条（语义） | 0.5 | **Deep Personalization §3.2：temporal + semantic 两种原语；我们只有语义** |
 
 **验收**：
 - 写入「配对要同机位」→ 自动链到「上次 6742→6751 判反了」
@@ -122,7 +123,7 @@
 | REF-08 | 引擎级「AI 不能压过用户」 | 0.5 | 谄媚 57.91% + 「学到的是退让不是真话」 |
 | BUDGET-01 | 分层放开思考预算（judge 700→3000，gist 压 400） | 0.5 | s1：延长思考修复错误推理 |
 | **LRN-17** | **语用分类 + 定向追问**：把「不对」分四类（事实/意图/形式/遗漏），定位不了就抛二选一的具体问题 | 1.5 | **DiscoBench（E1）：检测≠澄清是两种能力；反复搜索比直接猜还差**；四类划分本身是我自己的设计（E3） |
-| **LRN-10** | 成功经验也沉淀（任务完成/用户认可时） | 1.5 | ExpeL / PATH-Bench |
+| **LRN-10** | 成功经验也沉淀；**加对比证据**：错例 + 时间相邻的对例配成对比 | 2 | ExpeL / PATH-Bench；**Deep Personalization §3.3：contrastive evidence** |
 | **LRN-12a** | 技能层（多步骤步骤） | 2 | **Voyager：3.3x 物品 / 15.3x 快的科技树** |
 | BUDGET-02 | A/B：「Wait」触发复查 | 0.5 | s1 的 budget forcing |
 
@@ -218,7 +219,7 @@ UX-01/02 记忆星图（**用户 2026-11-22 决定：UI 留最后**）
 |---|---|---|---|
 | 1 | **OPS-01 备份** | 0.5 | 别死 |
 | 2 | **MOD-02 归因** | 1.5 | **别积累垃圾** |
-| 3 | **CTX-06 + CTX-11（带 links）** | 2.5 | 别忘事 |
+| 3 | **CTX-06 + CTX-11（带 links + 四字段）** | 3 | 别忘事 |
 
 **合计 4.5 天。**
 
@@ -259,6 +260,8 @@ M5 是"能学进去"，M6 是"学错了能改"。
 - **Insights Governance：没有治理环，经验积累反而有害** → M1 必须最先
 - **TierMem：摘要必须链回原始来源** → M2 的 CTX-06 必须带 links
 - **Anthropic Contextual BM25：加场合标签降 49% 失败率** → M3 的 MEM-12 是检索质量的分水岭
+
+
 
 
 

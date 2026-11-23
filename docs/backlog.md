@@ -408,3 +408,13 @@
 |---|---|---|---|---|---|
 | **MOD-11** | **隐式反馈三档**：注入后在下一轮判 engagement / dismissal / explicit，分别记 `implicitOk`（弱正）/ `implicitIgnored`（弱负）/ `appliedBad`（强负）。**implicitOk 权重必须低于 appliedGood，防洗白** | **arXiv:2611.13457 全文（E1）**：隐式信号四类（engagement/dismissal/explicit requests/repeated work patterns）；从隐式反馈学习使 macro F1 从 **0.12-0.19 → 0.35-0.48（2.4-3.0x）**，一周用户研究 **0.199→0.515** | **E1** | 1 天 | 待做（排 M1） |
 | **LRN-18** | **重复工作模式检测**：3 次以上相同操作序列 → 记一条候选（**只记录不自动执行**） | 同上：`repeated work patterns` 是最强的主动信号 | **E1** | 1.5 天 | 待做（排 M5） |
+
+## 二十五、Deep Personalization §3 细节吸收（记忆/上下文/反思）
+
+| id | 事项 | 依据 | 等级 | 成本 | 状态 |
+|---|---|---|---|---|---|
+| **MOD-11 补充** | **退化防护**：MOD-11 原来只学「出手后」的信号，改用论文的回溯扫描——用户在我没出手之后反复做同一操作/卡住/主动问 AI，就把那次「没出手」标成 `missedOpportunity` 负反馈 | **2611.13457 §3.3 原文**：`relying solely on these signals risks a degenerate policy in which O learns to intervene less frequently and receives fewer signals` | **E1** | +0.5 天 | 待做（并入 MOD-11） |
+| **LRN-10 改造** | **对比证据**：纠正发生时，不只记「这次错」，还要找**时间相邻的、你认可过的那次**，配成对比再提炼规则 | 同上 §3.3：`Incorrectly predicted examples are selected and augmented with temporally adjacent correctly predicted examples to provide contrastive evidence` | **E1** | 1.5→2 天 | 待做（改造 LRN-10） |
+| **MEM-20** | **双检索原语**：注入时同时取「最近 k 条观察（按时间，不看相似度）」+「语义最相关 k 条命题」 | 同上 §3.2：`two logical primitives: temporal retrieval and semantic retrieval … k most recent … together with the k propositions most semantically relevant`。**我们现在只有语义（BM25），最近的反而可能进不来** | **E1** | 0.5 天 | 待做 |
+| **CTX-06 改造** | 段落摘要改**四字段**：observation（本段在做什么）/ user intent（当时想达成什么）/ rationale（为什么这么做）/ outcome | 同上 §3.1：`o_t` 四字段 `observation / user intent / rationale / y_t` | **E1** | 1.5→2 天 | 待做（改造 CTX-06） |
+| **UNIFY-01 补充** | **观察 vs 命题分两层**：observation（时间戳事件，会衰减）+ proposition（由多个观察支撑的规律，不衰减），边表示「这个命题由这些观察支撑」；新命题产生时检索 top-k 相似命题判断「新建 vs 修订」 | 同上 §3.2：`bipartite graph … timestamped Observer outputs` 与 `higher-level user propositions`，`edges connect p_i to the observations that provide evidence for it`。**我们 179 条是扁平的，事件和规律同池抢召回** | **E1** | 含 UNIFY-01 | 待做（并入） |
