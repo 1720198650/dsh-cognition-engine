@@ -152,7 +152,7 @@
 
 | **LRN-08** | **纠正记录加「原输出 / 修订输出」** | **LiveAsset 2611.11560 全文**：读懂意图必须 `interpreting each correction against the agent's preceding and revised outcomes`；其效果优于 **memory / skill / rule-based** 三类基线（我们正是后两类） | **E1** | 1 天 | 待做 |
 | **LRN-09** | **语用资产**：从纠正学「场景 → 该怎么改」的对照模式，替代「存一条规则」 | 同上；且 LiveAsset 强调增量更新时**保留仍适用的早期要求** | **E1** | 1.5 天 | 待做 |
-| **MEM-15** | **写入时建链**：同 subject 或相似度≥0.55，最多 3 条出边，双向，带 `why` + **`linkedAt`/`staleAt`/`staleReason`** | A-MEM 2502.12110 全文（Zettelkasten 建链）；HippoRAG 的 PageRank 为多跳设计，我们只需一跳。**链接也带双时态**——关系是事实，也该有时态 | **E1** | 1 天 | 待做 |
+| **MEM-15** | **写入时建链**：同 subject 或相似度≥0.55，最多 3 条出边，双向，带 `why` + **`linkedAt`/`staleAt`/`staleReason`** | A-MEM 2502.12110 **摘要确认（未读全文）**：`analyzes historical memories to identify relevant connections, establishing links where meaningful similarities exist`；HippoRAG 的 PageRank 为多跳设计，我们只需一跳。**链接也带双时态**——关系是事实，也该有时态 | **E1** | 1 天 | 待做 |
 ## 三、准则（RUL）
 
 | id | 事项 | 依据 | 级 | 成本 | 状态 |
@@ -222,7 +222,7 @@
 | RET-06 | 关键词 + 6 个同义/翻译变体 + RRF（解决中文问英文论文） | Linger 工程实践 | B | 半天 | 待做 |
 | RET-07 | 多系统路由（每次选事实/准则/语感/原文） | Routed CL：全局 ICL gain **+0.015** vs 路由 **+0.222**；但同篇自承 ReasoningBank 路由**无收益、成本 +8~29%** | ✗ | 2 天 | **暂缓**（缺路由判据） |
 | RET-08 | 跨轮重复注入率度量 | KVCOMM reuse rate 口径 | C | 2 小时 | 待做 |
-| **RET-10** | **检索一跳扩展**：命中 A 后带出邻居，最多 2 条、≤60 字摘要、**只走 `staleAt===null` 的链** | 同上；CMI 约束使扩展必须极小；**死链不参与扩展**（不检查目标存活会把过时信息带进来） | **E1** | 半天 | 待做（依赖 MEM-15） || RET-09 | 被剪块标 `parked` 可复活 | Foresight：去掉远到近反馈 **−8.42**、去掉记忆子图 **−1.09 Hit@1** | C | 2 小时 | 待做 |
+| **RET-10** | **检索一跳扩展**：命中 A 后带出邻居，最多 2 条、≤60 字摘要、**只走 `staleAt===null` 的链** | 同上；CMI 约束使扩展必须极小；**死链不参与扩展**（不检查目标存活会把过时信息带进来） | **E3** | 半天 | 待做（依赖 MEM-15） || RET-09 | 被剪块标 `parked` 可复活 | Foresight：去掉远到近反馈 **−8.42**、去掉记忆子图 **−1.09 Hit@1** | C | 2 小时 | 待做 |
 
 ## 五、结构与界面（UX）——**全部延后，等其他模块升级完成后统一审视**
 
@@ -329,7 +329,7 @@
 | id | 事项 | 依据 | 等级 | 成本 | 状态 |
 |---|---|---|---|---|---|
 | **MEM-16** | **gist / detail 分离**：记忆存两个字段，召回按**用途**取（判断给 gist、核对给 detail），**不搞自动降级** | **PMC8457468 全文**：gist 与 detail 是**可分离表征**，但「细节是否比要点忘得快」学界有争议（该实验发现描述任务后细节忘得更慢）→ 所以按用途取而非按衰减切 | **E1（修正版）** | 1 天 | 待做 |
-| **MEM-17** | **links 权重累加**：同一对反复连接 → weight 累加（上限 3），召回按权重放大扩散 | **HippoRAG 2405.14831 全文**：Personalized PageRank（本质就是边权重累加+沿边扩散），多跳 QA **超 SOTA 达 20%** | **E1** | 含 MEM-15（+0.5 天） | 待做 |
+| **MEM-17** | **links 权重累加**：同一对反复连接 → weight 累加（上限 3），召回按权重放大扩散 | **HippoRAG 2405.14831 **摘要确认（未读全文）**：`Personalized PageRank … by up to 20%`；另有 `10-30 times cheaper and 6-13 times faster`**：Personalized PageRank（本质就是边权重累加+沿边扩散），多跳 QA **超 SOTA 达 20%** | **E1** | 含 MEM-15（+0.5 天） | 待做 |
 | **REF-08** | **引擎级「AI 不能压过用户」**：`source=user` 立即取代，`source=agent` 只进待审——不靠 prompt 靠规则 | 谄媚研究 2608.28623（裸断言 57.91%）；**「策略学到的不是真话，是退让」**——谄媚是训练倾向，prompt 压不住，必须引擎级；Instruction Hierarchy 同思路 | **E1** | 0.5 天 | 待做 |
 | **PER-16** | **人格 snapshot / restore / drift 检测**：重要节点快照，drift 偏大时告警 | persona drift 现象已被记录（Model Behavior: `gradually slides off its defined tone, role, or rules`）；跨会话一致性另有专门讨论；**但没找到量化 drift 阈值的论文** | **E2** | 1 天 | 待做 |
 | **LRN-10** | **成功经验也沉淀**：任务完成/用户明确认可时也提炼「这次为什么对」 | **ExpeL 2308.10144**：经验含成功与失败；只给 insights 或只给 retrieval 时两环境表现相反（36%/31% vs 50%/55%）。**PATH-Bench**：强迁移不保证保留 | **E1** | 1.5 天 | 待做 |
