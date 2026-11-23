@@ -6091,9 +6091,49 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
           const agentId = typeof payload.agent?.id === 'string' ? payload.agent.id : 'unknown';
           const turn = typeof payload.turn === 'number' ? payload.turn : -1;
           recordLastUser(agentId, payload.messages, turn);
-          // CTX-10：只检测、只留痕。补偿（CTX-11）和摘要（CTX-06）还没做，
-          // 所以这里绝不改 messages。
-          detectCompaction(agentId, payload.messages, turn);
+          // CTX-10：只检测、只留痕。补偿（CTX-11）在这里触发。
+          const compaction = detectCompaction(agentId, payload.messages, turn);
+
+          // ── CTX-11：压缩补偿 ───────────────────────────────────────
+          //
+          // 支撑：Linger 原文 `Consolidate（合并）：智能体闲置一阵或上下文压缩后，
+          // 候选并入记忆`；TierMem `Phase 2: Provenance escalation`。
+          //
+          // 关键判断：压缩后 messages 里已经没有原文了（write-before-query barrier
+          // 的另一面），所以**补摘要只能用 segmentCells**——它是独立按轮追踪的，
+          // 不依赖 messages，压缩管不到它。
+          //
+          // 所以在压缩这一刻，把「当前还没摘要掉的那段」立刻摘要掉，
+          // 而不是等 20 轮或话题切换——**这是压缩前原文的最后一次机会**。
+          if (compaction !== null && lastSessionId !== null && !segmentBusy) {
+            const cell = segmentCells.get(lastSessionId);
+            if (cell !== undefined && cell.texts.length > 0) {
+              const closing = cell;
+              segmentCells.set(lastSessionId, { turnFrom: turn, texts: [] });
+              segmentBusy = true;
+              void summarizeSegment(lastSessionId, closing)
+                .catch(() => undefined)
+                .finally(() => {
+                  segmentBusy = false;
+                });
+              try {
+                appendFileSync(
+                  join(dataDir(), 'cognition-compactions.jsonl'),
+                  `${JSON.stringify({
+                    at: Date.now(),
+                    kind: 'ctx11-rescue',
+                    agentId,
+                    turn,
+                    textsRescued: closing.texts.length,
+                    turnFrom: closing.turnFrom,
+                  })}\n`,
+                  'utf8',
+                );
+              } catch {
+                /* 留痕失败不影响补偿 */
+              }
+            }
+          }
         } catch {
           // 任何异常都不允许影响主流程
         }
