@@ -1,4 +1,4 @@
-# 唯一台账 backlog.md
+﻿# 唯一台账 backlog.md
 
 > ## 证据分级（2026-11-21 审计，见 `docs/backlog-evidence-grading.md`）
 > **E1** 读过全文、能引数字 → 可直接做（**仅 6 项**）
@@ -110,17 +110,17 @@
 | id | 事项 | 支撑 | 级 | 成本 | 状态 |
 |---|---|---|---|---|---|
 | **CTX-01** | 接 `agent/pre-step`：读当前消息，判断场合/意图 | Cordis Event 契约（已核实） | **A** | 半天 | 待做 |
-| **CTX-02** | **隐藏注记注入**：按当前消息定制，不改 system prompt（保住 cache） | Linger：hidden note, never system prompt | **A** | 1 天 | 待做 |
+| **CTX-02** | **隐藏注记注入**：按当前消息定制，不改 system prompt（保住 cache） | **Linger 官方文档（已核实）**：`The summary travels as a hidden note on a message, never in the system prompt, so a new memory does not invalidate the prompt cache or restart the agent`。**关键在理由：不进 system prompt 是为了不破坏 prompt cache**（我们 cache hit $0.003 vs miss $0.15，50 倍差） | **A** | 1 天 | 待做 |
 | **CTX-03** | 场合判定真生效（解 ENG-03） | ICL 错位 | B | 半天 | 待做 |
 | **CTX-04** | 任务简报带原话+判据（**解 MOD-09 阻塞**） | You don't need long context | B | 1 天 | 待做 |
 | **CTX-05** | 否定检测前置（**解 NDR-01**） | SkillHone 证据绑定修订 | B | 半天 | 待做 |
 | — | 上下文压缩（**为省 token**） | BabelTele：压到 27.9% 只省 0.046% | ✗ | — | **已否**（但「为连续而压缩」见 CTX-06~08，要做） |
 | **CTX-06** | `agent/pre-step` 数 turn，每 10 轮触发段落摘要 | 持续对话核心；DSH compaction 负责变短，我们负责不丢 | **A** | 1 天 | 待做（依赖 CTX-01） |
 | **CTX-07** | 段落摘要写进记忆（带 anchor + context + validFrom） | Memory Trap 93% 更宽 → 必须带语境 | **A** | 1 天 | 待做（依赖 MEM-09/12） |
-| **CTX-08** | 新会话启动自动拼「上次到哪了」（读最近 3 条段落记忆） | Linger：「下次开机接着上次干」 | **A** | 半天 | 待做（依赖 CTX-01） |
+| **CTX-08** | 新会话启动自动拼「上次到哪了」（读最近 3 条段落记忆） | **Linger 原文（已核实）**：`Recall（召回）：新会话的第一条消息带上摘要索引，其余按需读取`。**但同页明确写了「刻意不记进度笔记」——所以只读结构化段落摘要，绝不拼原始消息**（拼消息就退化成它反对的流水账） | **A** | 半天 | 待做（依赖 CTX-01） |
 | CTX-09 | 「本周我怎么变的」视图（用 historical 查询） | 双时态历史查询实测可用（validTime=11-10 返回 3 条） | C | 半天 | 待做 |
 | **CTX-10** | **检测上下文被压缩**：`agent/pre-step` 里比较 messages 总字符数，骤降 ≥40% 且条数大减 → 判定压缩发生 | Cordis 契约（pre-step 可见 messages）；压缩无专门事件，只能靠相对变化 | **A** | 半天 | 待做 |
-| **CTX-11** | **压缩补偿**：检测到压缩后，取压缩前缓存的最近 N 轮，检查有无对应段落记忆，没有就补一条（带 anchor 指向被压轮次） | 同上 + CTX-06 | **A** | 1 天 | 待做（依赖 CTX-10 + CTX-06） |
+| **CTX-11** | **压缩补偿**：检测到压缩后，取压缩前缓存的最近 N 轮，检查有无对应段落记忆，没有就补一条（带 anchor 指向被压轮次） | **Linger 原文（已核实）**：`Consolidate（合并）：智能体闲置一阵或上下文压缩后，候选并入记忆`；+ TierMem：`Phase 2: Provenance escalation`。两家对得上：Linger 说压缩触发合并，TierMem 说摘要不够要回原始日志 | **A** | 1 天 | 待做（依赖 CTX-10 + CTX-06） |
 ## 二、记忆（MEM）
 
 | id | 事项 | 依据（有数字写数字） | 级 | 成本 | 状态 |
