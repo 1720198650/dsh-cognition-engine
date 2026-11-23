@@ -1,4 +1,4 @@
-﻿/**
+/**
  * src/index.ts — cognition-engine 的 DSH（Cordis）插件总入口
  *
  * 导出形式：`export function apply(ctx, config)` + `export const inject = ['tools']`。
@@ -1699,8 +1699,36 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
       assumptionText.length === 0 ? text : `${assumptionText}\n\n${text}`;
     // 立场放最前面：它决定"怎么判断"，后面所有内容都在这个框架下读
     const stanceText = stance.render(320);
+
+    // ── CTX-12：按场合决定要不要注入语感 ─────────────────────────────
+    //
+    // 支撑：arXiv:2408.08631（摘要原文）——role-playing prompts
+    //   `sometimes distract LLMs, degrading their reasoning abilities in 7 out of 12
+    //   datasets in llama3`。**工程任务注入人格是有害的。**
+    //
+    // 为什么只砍语感、不砍立场：
+    //   立场是「怎么判断」（可验证>好听），干活时同样需要；
+    //   语感是「说话方式」，最接近该文说的 persona。
+    //
+    // 为什么只分两档（干活 / 闲聊）：
+    //   该文区分的是「role-playing prompt vs neutral prompt」，不是三种以上场合。
+    //   多分档是给自己制造误判空间——「tech 还是 doc」判错的代价可能大于收益。
+    //
+    // **判据是我的工程选择（E3）**：论文没给「怎么判场景」，这块没有依据。
+    //
+    // 为什么反过来判（默认干活、只认明确闲聊）：
+    //   误判成闲聊 → 注入了语感 → 可能损害推理（有害）
+    //   误判成干活 → 没注入语感 → 只是少了点说话风格（无害）
+    //   损失不对称，所以宁可默认不注入。
+    // 实测踩过一次：「继续，记得支撑」没有任务词，被正着判成闲聊，
+    // 但那是干活。所以不能靠「有没有任务词」判干活，只能靠「有没有闲聊标志」判闲聊。
+    const isChatTalk =
+      lastUserText.trim().length > 0 &&
+      /聊|闲聊|说说你|你觉得|随便聊|哈哈|天气|心情|无聊|好累|休息一下/.test(lastUserText);
     // 语感样本：放在立场之后。只给句子，不给规则——规则会变成套话。
-    const voiceText = config.voiceMaxChars <= 0 ? '' : voice.render(config.voiceMaxChars, 3);
+    // 闲聊时才注入（CTX-12）。
+    const voiceText =
+      config.voiceMaxChars <= 0 || !isChatTalk ? '' : voice.render(config.voiceMaxChars, 3);
     const withStance = (text: string): string => {
       const head = [stanceText, voiceText].filter((part) => part.length > 0).join('\n\n');
       return head.length === 0 ? text : `${head}\n\n${text}`;

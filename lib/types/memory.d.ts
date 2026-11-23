@@ -78,6 +78,25 @@ export interface TemporalFact {
      * 调研结论见 docs/topic-research.md。
      */
     readonly topicIds: readonly string[];
+    /**
+     * **场合标签**（MEM-12）。空 = 不限场合，任何场景都可注入。
+     *
+     * 与 `topicIds` 的区别：
+     * - `topicIds` 是「**内容属于哪个主题**」（插件开发 / 相片文档）
+     * - `scene` 是「**这个场合是什么性质**」（tech / chat / doc）
+     *
+     * 为什么需要它：CTX-12 要在工程任务里**不注入语感/立场**。
+     * 依据 arXiv:2408.08631（E1）：role-playing prompts 在 llama3 的 12 个数据集里
+     * **7 个推理下降**——工程任务注入人格是有害的。
+     *
+     * **等级说明（B）**：「加场景标签能减少过度泛化」这条本身**未验证**。
+     * Memory Trap（2611.07554）只确认了「写记忆和使用记忆都会过度泛化」这个问题，
+     * 「preserve scope」是它呼吁的新研究方向。所以这个字段是**前置数据结构**，
+     * 不是独立的有 E1 支撑的功能。详见 docs/m3-evidence-audit.md。
+     *
+     * 不参与 hash——它是元数据，改场景不该改变记忆的身份。
+     */
+    readonly scene?: readonly string[];
     /** 作用域，默认 global。 */
     readonly scope: MemoryScope;
     /** scope = workspace 时的归属工作区 id。 */
@@ -114,6 +133,8 @@ export interface IngestInput {
     tags?: readonly string[];
     /** 归属主题 id（多对多）；不传 = 未归类。 */
     topicIds?: readonly string[];
+    /** 场合标签（MEM-12）；不传 = 不限场合。 */
+    scene?: readonly string[];
     source?: string;
     /** 写入通道；由入口代码决定，agent 不能自填。默认 agent_tool。 */
     origin?: WriteOrigin;
@@ -347,6 +368,16 @@ export declare class TemporalMemoryStore {
     private rules;
     /** 同主题自动取代的相似度阈值。 */
     private readonly tokens;
+    /**
+     * 被检索索引的文本（MEM-12）。
+     *
+     * **为什么 scene 要拼进来**：索引原来是 `subject + content`，
+     * 场景标签不进索引的话，按场景检索时命不中——那 scene 就只是个没用的字段。
+     *
+     * 为什么用空格分隔而不是加前缀：tokenize 是词频统计，
+     * 加 `scene:` 这种前缀会把它变成一个只有前缀相同的 token，反而降低可检索性。
+     */
+    private indexText;
     private readonly clock;
     private readonly halfLifeMs;
     private readonly idPrefix;

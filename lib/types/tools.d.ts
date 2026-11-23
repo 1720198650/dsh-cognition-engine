@@ -121,6 +121,13 @@ export declare function createTools(deps: ToolDeps): readonly [{
                 enum: string[];
                 description: string;
             };
+            scene: {
+                type: string;
+                items: {
+                    type: string;
+                };
+                description: string;
+            };
         };
     };
     output: {
