@@ -3561,10 +3561,28 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
 
   route(
     '/cognition-engine/backup/create',
-    () => {
+    async () => {
+      // ── 必须先落盘，再备份 ─────────────────────────────────────
+      //
+      // 原来写反了：先 createBackup（读磁盘），后 flush（把内存写盘），
+      // 结果是**内存里还没落盘的最新改动不会进备份**。
+      // 备份的价值就在于「出事时能还原到最新」，漏一条就白做。
+      //
+      // 四个有内存态的 store 都要刷：stateStore 是记忆本体，
+      // playbook 是准则，topics 是主题，gaps 是知识缺口台账。
+      await Promise.all([
+        stateStore.flush().catch(() => undefined),
+        playbook.flush().catch(() => undefined),
+        topics.flush().catch(() => undefined),
+      ]);
+      // gaps.flush() 是同步的（返回 void），不能进 Promise.all
+      try {
+        gaps.flush();
+      } catch {
+        /* 单个 store 落盘失败不该挡住备份 */
+      }
       const made = createBackup({ dataDir: dataDir(), backupDir: backupDir() });
       const pruned = pruneBackups(backupDir(), backupKeep);
-      void stateStore.flush();
       return {
         ok: true,
         entry: made.entry,
@@ -3595,18 +3613,28 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
 
   route(
     '/cognition-engine/backup/restore',
-    (url) => {
+    async (url) => {
       const name = (url.searchParams.get('name') ?? '').trim();
       if (name.length === 0) throw new Error('需要 name（备份文件名，从 /backup/list 取）');
       // 只允许恢复列表里存在的名字，避免路径穿越
       const hit = listBackups(backupDir()).find((entry) => entry.name === name);
       if (hit === undefined) throw new Error(`没有这份备份：${name}`);
+      // 恢复前的 safetyBackup 也要读到最新状态，否则「回退凭据」本身就漏数据
+      await Promise.all([
+        stateStore.flush().catch(() => undefined),
+        playbook.flush().catch(() => undefined),
+        topics.flush().catch(() => undefined),
+      ]);
+      try {
+        gaps.flush();
+      } catch {
+        /* 单个 store 落盘失败不该挡住恢复 */
+      }
       const result = restoreBackup({
         archivePath: hit.path,
         dataDir: dataDir(),
         safetyDir: backupDir(),
       });
-      void stateStore.flush();
       return {
         ok: true,
         restored: result.restored,
