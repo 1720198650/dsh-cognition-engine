@@ -123,3 +123,6 @@
 
 
 
+
+| **BUDGET-03** | **推理档位不再压 off** | ✅ 已验证 | SABER / Thinking Inertia / 2604.34491 | 端到端 effort:low |
+
