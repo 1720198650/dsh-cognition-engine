@@ -132,3 +132,7 @@
 
 | **CLN-05** | **注入日志裁剪**：终态行全留、7 天内留、旧 pending 与 v1 旧格式清掉；裁剪前单独备份（备份白名单不含此文件） | ✅ **已验证** | CMV 2602.22402（机械开销占大头）；Dual-Layer 2608.22215；slackoutbox terminal-row；Kafka Short Retention；MySQL audit log pruning | 603.9 KB→94.6 KB / 3498→444 行；409 条终态一条不少；emovedLines 口径修正 |
 
+
+| **GUARD-03** | **工具调用按动作性质分级**：safe/write/destructive/unknown，走官方 tools.guard，unknown 按高危（fail-closed） | ✅ **audit 已验证** | Docker 三分法；agent-action-gateway「Unknown means destructive」；awesome-agent-architecture「Approval fatigue」 | audit 里 id=pwsh risk=destructive；block 未端到端测（自锁风险） |
+| **GUARD-04** | **按场合限制工具**：闲聊时拒写类工具（remember/web/reflect/manage_long_task），读类保留 | ⚠️ **仅单测** | Unique AI 27 分损失（overlapped 才算）；NeurIPS《Route, Don't Overload》成本问题 | chat 模式未端到端测（当前会话是干活场景） |
+
