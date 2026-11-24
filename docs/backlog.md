@@ -435,7 +435,7 @@
 
 | id | 事项 | 依据 | 等级 | 成本 | 状态 |
 |---|---|---|---|---|---|
-| **CLN-05** | **日志裁剪**：`injection/register/style.jsonl` 按「保留最近 N 天 + 最多 N 条」裁剪。**但还在 `pending` 的注入行不能删**——那会让归因断链 | Dual-Layer 2608.22215：`leading to memory bloat and degraded access`。实测 cognition-injection.jsonl **3476 行 / 599.5 KB，只 append 不裁剪**（`keepRecent` 是内存数，不管磁盘） | **E1** | 0.5 天 | 待做 |
+| **CLN-05** | **日志裁剪**：`injection/register/style.jsonl` 按「保留最近 N 天 + 最多 N 条」裁剪。**但还在 `pending` 的注入行不能删**——那会让归因断链 | Dual-Layer 2608.22215：`leading to memory bloat and degraded access`。实测 cognition-injection.jsonl **3476 行 / 599.5 KB，只 append 不裁剪**（`keepRecent` 是内存数，不管磁盘） | **E1** | 0.5 天 | ✅ **已验证** |
 | **CLN-06** | **级联清理**：`/purge/session?sessionId=` 清掉该会话在我们所有文件里的痕迹（注入/register/style 的行 + `scope:'session'` 的段落记忆） | Always-On 2606.30306：`a delete cascades to derived state`；2609.36414 删除定义：`deletion is correct if a message, along with all messages derived from it by the LLM, is removed` | **E1** | 1 天 | 待做 |
 | **CLN-07** | **真删记忆**：`purge/memory?id=` 从 state.json 物理移除，不只是打 `deletedAt` 标记。**删前自动备份**（复用 OPS-01） | **2609.36414（E1）**：`current LLMs fail to delete such information — even when they claim to have forgotten it` | **E1** | 1 天 | 待做 |
 | **CLN-08** | **脱敏**：把 jsonl 里密钥形状的字符串替换成 `[REDACTED:…lenNN]`；逐帧处理、写回前备份、写回后全量重读验证、失败回滚 | FSFM 2604.20300 三维度之 security：`active forgetting of malicious inputs, sensitive data, and privacy-compromising content` | **E1** | 1 天 | 待做（预防性，尚无实际密钥入日志） |
@@ -460,4 +460,5 @@
 | **GUARD-03** | **`ToolCallKind` 分级 + 走官方 `tools.guard`**：用 `'read'\|'edit'\|'delete'\|'move'\|'search'\|'execute'\|'fetch'\|'other'` 给工具调用分级——`read`/`search` 放行、`edit`/`move` 记录、`delete`/`execute` 拦。替换现有的 `ctx.on` 自实现（`installToolGuards`），拿到完整 `ToolExecution` | **`approval.setPolicy` 只有 `ask`/`never` 两档**（实测契约：`export type ApprovalPolicy = 'ask' \| 'never'`），正是论文批评的二元；`ToolCallKind` 是补中间档的抓手。**工作流博客（E1）**：`Avoid a binary of "autonomous" versus "always approve"`；**CACM（E1）**：`removing safeguards only creates hallucinated success` | **E1** | 1 天 | 待做 |
 | **GUARD-04** | **`tools.restrict` 按场景限制工具集**：`allow`/`deny` 全局工具。配合 CTX-12 的场景判定——闲聊时 deny 掉重工具（`pwsh`/`edit`/`browser`），只留只读；干活时全开 | `tools.restrict` 契约：`ToolRestriction { allow?, deny? }`，`Restrictions intersect; scoped registrations remain visible`。Persona 双刃剑（2408.08631）：工程任务注入无关能力会分散 | **E3** | 0.5 天 | 待做 |
 | **TOOLS-01** | **`tools.register(when)` 条件注册**：让只在特定场景有用的工具按需出现（如 `cognition_clarify` 只在歧义时、`cognition_summarize` 只在长文时），减少无关工具占上下文 | `ToolRegistrationOptions { when?: (context) => boolean \| Promise<boolean> }` 契约。**我们的工具全是无条件注册**，53 个模块里 41 个只被引用 1 次 | **E3** | 0.5 天 | 待做 |
+
 

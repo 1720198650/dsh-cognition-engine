@@ -129,3 +129,6 @@
 
 | **GUARD-01** | **准入从「整条拒绝」改成「修复优先」**：密钥脱敏后入库、注入句剥掉该行保留正文 | ✅ **已验证** | RAIL Guard：阻断 49.1% vs 修复 86.6%（p=0.177）；AWS/arcjet：按误报成本分类；threatscan：违规行替换中性标记 | 真实写入：[REDACTED:api_ke…len37]，正文完整 |
 
+
+| **CLN-05** | **注入日志裁剪**：终态行全留、7 天内留、旧 pending 与 v1 旧格式清掉；裁剪前单独备份（备份白名单不含此文件） | ✅ **已验证** | CMV 2602.22402（机械开销占大头）；Dual-Layer 2608.22215；slackoutbox terminal-row；Kafka Short Retention；MySQL audit log pruning | 603.9 KB→94.6 KB / 3498→444 行；409 条终态一条不少；emovedLines 口径修正 |
+
