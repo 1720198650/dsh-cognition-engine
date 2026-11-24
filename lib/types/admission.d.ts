@@ -27,12 +27,34 @@ export type WriteOrigin = 'agent_tool' | 'ui' | 'import' | 'reflection' | 'unkno
  */
 export declare function trustOf(source: string, origin: WriteOrigin): TrustLevel;
 export declare function trustFromSource(source: string): TrustLevel;
-export type AdmissionAction = 'accept' | 'reject';
+export type AdmissionAction = 'accept' | 'redact' | 'strip' | 'reject';
 export type AdmissionReason = 'transient' | 'sensitive_data' | 'instruction_injection' | 'lower_authority_conflict' | 'duplicate' | 'accepted';
 export interface AdmissionDecision {
     action: AdmissionAction;
     reasons: AdmissionReason[];
     trust: TrustLevel;
+    /**
+     * `redact` / `strip` 时给出的**清理后文本**——调用方应该用它代替原文入库。
+     *
+     * 为什么要有这字段（GUARD-01）：原来只有 accept/reject 两档，
+     * 检测到密钥或注入句就整条拒绝。但依据是：
+     * - **RAIL Guard（arXiv:2607.16215）**：阻断重试只有 **49.1%** 收敛，
+     *   **反馈驱动的自修复有 86.6% 且无显著效用损失（p=0.177）**
+     * - **AWS Builder Center**：`Masking keeps the conversation going`；
+     *   `Blocking … kills the flow and leaves the user with nothing to work with`
+     * - **arcjet**：`Block the classes where a legitimate turn never contains them`
+     *   （误报成本近零）；`Redact the classes where the model needs the sentence
+     *   but not the value`
+     * - **threatscan（Go）**：`Sanitize replaces each offending line with a neutral
+     *   marker and returns the cleaned text plus the number of lines blocked`
+     *
+     * 所以按「误报成本」分两类：
+     * - 寒暄 / 权威冲突 → 仍 reject（合法记忆不该长这样，误报几乎不可能）
+     * - 密钥 / 注入句 → redact / strip（内容本身有价值，只是带了不该带的东西）
+     */
+    text?: string;
+    /** `strip` 时被剥掉的行数，供调用方记日志。 */
+    strippedLines?: number;
     /** 被更高权威记忆挡住时，指向那条记忆的 id。 */
     conflictWith?: string;
 }
