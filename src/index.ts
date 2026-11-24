@@ -1,4 +1,4 @@
-/**
+﻿/**
  * src/index.ts — cognition-engine 的 DSH（Cordis）插件总入口
  *
  * 导出形式：`export function apply(ctx, config)` + `export const inject = ['tools']`。
@@ -81,6 +81,8 @@ import { buildDistillPrompt, parseDistillResult } from './distill.ts';
 import { createBackup, listBackups, pruneBackups, restoreBackup } from './backup.ts';
 import { buildSegmentPrompt, parseSegmentDigest, renderSegment } from './segment.ts';
 import { pickEffort } from './effort.ts';
+import { classifyToolCall, denialReason, shouldBlock } from './tool_risk.ts';
+import type { ToolCallKind } from './tool_risk.ts';
 
 /* ------------------------------------------------------------------ */
 /* 宿主最小接口（不引入任何运行时依赖）                                 */
@@ -233,6 +235,26 @@ export interface CognitionConfig {
    * 备份目录固定为数据目录的上一级 `~/.dsh/cognition-backups`。
    */
   backupKeep?: number;
+  /**
+   * 工具调用分级（GUARD-03）。默认 `audit`。
+   *
+   * DSH 的 `approval.setPolicy` 只有 `'ask' | 'never'` 两档——全审批会变成
+   * 橡皮图章，全放行会幻觉式成功。所以这里补中间的地带：
+   * - `off`：完全不介入
+   * - `audit`：只把 safe/write/destructive/unknown 判级写进 audit，不拦
+   * - `block`：拦住 destructive 与 unknown（**fail-closed**）
+   *
+   * 默认 `audit` 而不是 `block`：用户要的是「解放能力」，默认拦会挡活；
+   * 但完全不判又等于没这道闸。先只留痕，看清真实调用分布再决定拦不拦。
+   */
+  toolGate?: 'off' | 'audit' | 'block';
+  /**
+   * `block` 模式下的放行名单（按工具名，精确匹配）。
+   *
+   * 用途：某个工具名字被启发式误判成高危、但实际安全时，加进来跳过拦截。
+   * **只能放行，不能加严**——加严请用准则本（playbook）的 enforce。
+   */
+  toolGateAllow?: string[];
   /**
    * tasks.json 路径。默认 `~/.dsh/cognition-engine/tasks.json`。
    *
@@ -472,7 +494,16 @@ function normalizeConfig(raw: unknown): ResolvedConfig {
     patrolIntervalHours: Math.max(0.01, numberOr(config.patrolIntervalHours, 3)),
     idleThresholdMinutes: Math.max(0.1, numberOr(config.idleThresholdMinutes, 5)),
     recordOnly: config.recordOnly !== false,
-  backupKeep: Math.max(0, Math.trunc(numberOr(config.backupKeep, 7))),
+    backupKeep: Math.max(0, Math.trunc(numberOr(config.backupKeep, 7))),
+    toolGate:
+      config.toolGate === 'off' || config.toolGate === 'block' || config.toolGate === 'audit'
+        ? config.toolGate
+        : 'audit',
+    toolGateAllow: Array.isArray(config.toolGateAllow)
+      ? config.toolGateAllow.filter(
+          (name): name is string => typeof name === 'string' && name.trim().length > 0,
+        )
+      : [],
     tasksFile:
       typeof config.tasksFile === 'string' && config.tasksFile.trim().length > 0
         ? config.tasksFile
@@ -1664,6 +1695,78 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
     }
   };
   installToolGuards();
+
+/**
+ * 工具调用分级（GUARD-03）。
+ *
+ * 走官方 `tools.guard`，由 shared pipeline 在 pre-execute policy 和 approval
+ * 之后执行，返回 string / ToolGuardDenial 即拒绝。
+ *
+ * 为什么不直接用 `approval.setPolicy`：它只有 `'ask' | 'never'` 两档，
+ * 按不了动作性质分。这里补的是中间那层。
+ *
+ * 判级依据见 src/tool_risk.ts 的注释（Docker 三分法 + fail-closed）。
+ */
+const installToolGate = (): void => {
+  const gate = config.toolGate;
+  if (gate === 'off') return;
+  const host = ctx.get?.('tools') as
+    | {
+        guard?: (guard: unknown) => () => void;
+        get?: (name: string) => unknown;
+      }
+    | undefined;
+  if (host === undefined || typeof host.guard !== 'function') return;
+
+  const guard = (execution: unknown): unknown => {
+    const exec = execution as { name?: unknown; arguments?: unknown };
+    const name = String(exec.name ?? '');
+
+    // 1) 优先向工具定义要展示层动作类型
+    //    ToolExecution 里没有 kind（只有 presentCall 返回的 view 里有），
+    //    所以这里自己去查一次。拿不到就用名字启发式。
+    let kind: ToolCallKind | undefined;
+    try {
+      const definition = host.get?.(name) as
+        | { presentCall?: (args: unknown) => { kind?: ToolCallKind } | undefined }
+        | undefined;
+      const view = definition?.presentCall?.(exec.arguments);
+      if (view !== undefined && view.kind !== undefined) kind = view.kind;
+    } catch {
+      /* 拿不到就按名字判 */
+    }
+
+    const { risk, source } = classifyToolCall(name, kind);
+
+    // audit 模式只记高危的，safe 全记会把日志淹掉
+    if (risk !== 'safe') {
+      audit.append({
+        op: 'tool.gate',
+        id: name,
+        subject: risk,
+        origin: 'agent_tool',
+        detail: `risk=${risk} source=${source}${kind === undefined ? '' : ` kind=${kind}`}`,
+      });
+      try {
+        audit.flush();
+      } catch {
+        /* 落盘失败不挡执行 */
+      }
+    }
+
+    if (gate === 'block' && !config.toolGateAllow.includes(name) && shouldBlock(risk)) {
+      return denialReason(name, risk);
+    }
+    return undefined;
+  };
+
+  try {
+    host.guard(guard);
+  } catch (error) {
+    ctx.logger?.warn?.(`cognition-engine: 工具分级注册失败 ${messageOf(error)}`);
+  }
+};
+installToolGate();
 
   const reflection = new DialecticalReflectionEngine(
     (prompt, phase) =>
@@ -6489,4 +6592,6 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
   );
   return disposeAll;
 }
+
+
 

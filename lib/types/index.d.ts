@@ -82,6 +82,26 @@ export interface CognitionConfig {
      */
     backupKeep?: number;
     /**
+     * 工具调用分级（GUARD-03）。默认 `audit`。
+     *
+     * DSH 的 `approval.setPolicy` 只有 `'ask' | 'never'` 两档——全审批会变成
+     * 橡皮图章，全放行会幻觉式成功。所以这里补中间的地带：
+     * - `off`：完全不介入
+     * - `audit`：只把 safe/write/destructive/unknown 判级写进 audit，不拦
+     * - `block`：拦住 destructive 与 unknown（**fail-closed**）
+     *
+     * 默认 `audit` 而不是 `block`：用户要的是「解放能力」，默认拦会挡活；
+     * 但完全不判又等于没这道闸。先只留痕，看清真实调用分布再决定拦不拦。
+     */
+    toolGate?: 'off' | 'audit' | 'block';
+    /**
+     * `block` 模式下的放行名单（按工具名，精确匹配）。
+     *
+     * 用途：某个工具名字被启发式误判成高危、但实际安全时，加进来跳过拦截。
+     * **只能放行，不能加严**——加严请用准则本（playbook）的 enforce。
+     */
+    toolGateAllow?: string[];
+    /**
      * tasks.json 路径。默认 `~/.dsh/cognition-engine/tasks.json`。
      *
      * 支持 `~`（展开到用户主目录）；相对路径按进程 cwd 解析，跨工作区/跨机器不可靠，
