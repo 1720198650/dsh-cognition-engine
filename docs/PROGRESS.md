@@ -2,7 +2,7 @@
 
 > 最后更新：2026-11-22 12:40
 > **完成 10 项 / 计划约 35 项核心（M0 已完成）**（不含维护类和已否项）
-> **执行依据：[UPGRADE-PLAN-V6.md](UPGRADE-PLAN-V6.md)（最终版，取代 v1-v5）**
+> **执行依据：[UPGRADE-PLAN-V7.md](UPGRADE-PLAN-V7.md)（最终版，取代 v1-v6）**
 > 依据与验证细节见 `docs/DESIGN-RATIONALE.md`，逐条台账见 `docs/backlog.md`
 
 ---
@@ -106,6 +106,7 @@
 - 每完成一项，改本表状态 + 在 `DESIGN-RATIONALE.md` 补依据与验证
 - 状态只有四种：✅ 完成 / 🔄 进行中 / ⬜ 未开始 / ⏸ 延后
 - **未实测的不写 ✅**，最多写「逻辑完成、待验证」
+
 
 
 
