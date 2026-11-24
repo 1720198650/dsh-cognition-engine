@@ -446,7 +446,7 @@
 
 | id | 事项 | 依据 | 等级 | 成本 | 状态 |
 |---|---|---|---|---|---|
-| **GUARD-01** | **admission 从「拒绝」改成「修复优先」**：`sensitive` 检出密钥 → **脱敏后入库**（`[REDACTED:xxxx…lenNN]`，其余保留）；`injection` 检出注入句 → **剥掉注入段保留正文**，剥不干净才拒；`transient`/`authority` 仍拒绝（它们本来就不该写） | **RAIL Guard 2607.16215（E1）**：`Closed-loop remediation achieves 96.9% convergence versus 49.1% for block-and-retry`；`feedback-driven self-repair achieves 86.6% convergence on fixable dimensions with no significant utility loss (p = 0.177)`。**我们现在是 throw 拒绝整条——断了但没修** | **E1** | 1 天 | 待做 |
+| **GUARD-01** | **admission 从「拒绝」改成「修复优先」**：`sensitive` 检出密钥 → **脱敏后入库**（`[REDACTED:xxxx…lenNN]`，其余保留）；`injection` 检出注入句 → **剥掉注入段保留正文**，剥不干净才拒；`transient`/`authority` 仍拒绝（它们本来就不该写） | **RAIL Guard 2607.16215（E1）**：`Closed-loop remediation achieves 96.9% convergence versus 49.1% for block-and-retry`；`feedback-driven self-repair achieves 86.6% convergence on fixable dimensions with no significant utility loss (p = 0.177)`。**我们现在是 throw 拒绝整条——断了但没修** | **E1** | 1 天 | ✅ **已验证** |
 | **GUARD-02** | **`AdmissionRules` 暴露成配置，但 `sensitive`/`injection` 不给开关**（硬编码 true）；`transient` 可关（寒暄拦不拦是成本问题不是安全问题） | **SafeHarbor 2605.05704（E1）**：静态规则会 `over-refusal of benign user requests`，正解是 `context-aware defense rules` + `hierarchical memory for dynamic rule injection`；**CACM（E1）**：`removing safeguards only creates hallucinated success` | **E1** | 0.5 天 | 待做 |
 
 ## 二十九、认知引擎能力补全（2026-11-24，定位纠正后）
@@ -460,3 +460,4 @@
 | **GUARD-03** | **`ToolCallKind` 分级 + 走官方 `tools.guard`**：用 `'read'\|'edit'\|'delete'\|'move'\|'search'\|'execute'\|'fetch'\|'other'` 给工具调用分级——`read`/`search` 放行、`edit`/`move` 记录、`delete`/`execute` 拦。替换现有的 `ctx.on` 自实现（`installToolGuards`），拿到完整 `ToolExecution` | **`approval.setPolicy` 只有 `ask`/`never` 两档**（实测契约：`export type ApprovalPolicy = 'ask' \| 'never'`），正是论文批评的二元；`ToolCallKind` 是补中间档的抓手。**工作流博客（E1）**：`Avoid a binary of "autonomous" versus "always approve"`；**CACM（E1）**：`removing safeguards only creates hallucinated success` | **E1** | 1 天 | 待做 |
 | **GUARD-04** | **`tools.restrict` 按场景限制工具集**：`allow`/`deny` 全局工具。配合 CTX-12 的场景判定——闲聊时 deny 掉重工具（`pwsh`/`edit`/`browser`），只留只读；干活时全开 | `tools.restrict` 契约：`ToolRestriction { allow?, deny? }`，`Restrictions intersect; scoped registrations remain visible`。Persona 双刃剑（2408.08631）：工程任务注入无关能力会分散 | **E3** | 0.5 天 | 待做 |
 | **TOOLS-01** | **`tools.register(when)` 条件注册**：让只在特定场景有用的工具按需出现（如 `cognition_clarify` 只在歧义时、`cognition_summarize` 只在长文时），减少无关工具占上下文 | `ToolRegistrationOptions { when?: (context) => boolean \| Promise<boolean> }` 契约。**我们的工具全是无条件注册**，53 个模块里 41 个只被引用 1 次 | **E3** | 0.5 天 | 待做 |
+

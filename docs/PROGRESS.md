@@ -126,3 +126,6 @@
 
 | **BUDGET-03** | **推理档位不再压 off** | ✅ 已验证 | SABER / Thinking Inertia / 2604.34491 | 端到端 effort:low |
 
+
+| **GUARD-01** | **准入从「整条拒绝」改成「修复优先」**：密钥脱敏后入库、注入句剥掉该行保留正文 | ✅ **已验证** | RAIL Guard：阻断 49.1% vs 修复 86.6%（p=0.177）；AWS/arcjet：按误报成本分类；threatscan：违规行替换中性标记 | 真实写入：[REDACTED:api_ke…len37]，正文完整 |
+
