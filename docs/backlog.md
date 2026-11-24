@@ -439,3 +439,12 @@
 | **CLN-06** | **级联清理**：`/purge/session?sessionId=` 清掉该会话在我们所有文件里的痕迹（注入/register/style 的行 + `scope:'session'` 的段落记忆） | Always-On 2606.30306：`a delete cascades to derived state`；2609.36414 删除定义：`deletion is correct if a message, along with all messages derived from it by the LLM, is removed` | **E1** | 1 天 | 待做 |
 | **CLN-07** | **真删记忆**：`purge/memory?id=` 从 state.json 物理移除，不只是打 `deletedAt` 标记。**删前自动备份**（复用 OPS-01） | **2609.36414（E1）**：`current LLMs fail to delete such information — even when they claim to have forgotten it` | **E1** | 1 天 | 待做 |
 | **CLN-08** | **脱敏**：把 jsonl 里密钥形状的字符串替换成 `[REDACTED:…lenNN]`；逐帧处理、写回前备份、写回后全量重读验证、失败回滚 | FSFM 2604.20300 三维度之 security：`active forgetting of malicious inputs, sensitive data, and privacy-compromising content` | **E1** | 1 天 | 待做（预防性，尚无实际密钥入日志） |
+
+## 二十八、安全护栏分级（2026-11-24）
+
+> 调研详见 docs/guardrail-configurability.md。**结论：不能「自由设置」，要「分级 + 修复优先」。**
+
+| id | 事项 | 依据 | 等级 | 成本 | 状态 |
+|---|---|---|---|---|---|
+| **GUARD-01** | **admission 从「拒绝」改成「修复优先」**：`sensitive` 检出密钥 → **脱敏后入库**（`[REDACTED:xxxx…lenNN]`，其余保留）；`injection` 检出注入句 → **剥掉注入段保留正文**，剥不干净才拒；`transient`/`authority` 仍拒绝（它们本来就不该写） | **RAIL Guard 2607.16215（E1）**：`Closed-loop remediation achieves 96.9% convergence versus 49.1% for block-and-retry`；`feedback-driven self-repair achieves 86.6% convergence on fixable dimensions with no significant utility loss (p = 0.177)`。**我们现在是 throw 拒绝整条——断了但没修** | **E1** | 1 天 | 待做 |
+| **GUARD-02** | **`AdmissionRules` 暴露成配置，但 `sensitive`/`injection` 不给开关**（硬编码 true）；`transient` 可关（寒暄拦不拦是成本问题不是安全问题） | **SafeHarbor 2605.05704（E1）**：静态规则会 `over-refusal of benign user requests`，正解是 `context-aware defense rules` + `hierarchical memory for dynamic rule injection`；**CACM（E1）**：`removing safeguards only creates hallucinated success` | **E1** | 0.5 天 | 待做 |
