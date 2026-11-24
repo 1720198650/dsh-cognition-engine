@@ -2084,10 +2084,18 @@ installToolGate();
       // 稳定段进 system prompt（低频变），动态段走 hidden note（每轮变也不花 cache 的钱）。
       //
       // 兜底：万一 hidden note 注入失败，模型至少知道「有准则可以查」，
-      // 而不是完全不知道插件存在。兜底内容只随条数变（低频），不会毁掉 cache。
+      // 而不是完全不知道插件存在。
+      //
+      // ⚠️ **这里绝不能带「本轮有几条」这种数字。**
+      // 原来的写法是 `本轮有 ${ruleIds.length} 条…`，注释还写着「只随条数变（低频），
+      // 不会毁掉 cache」——**那句注释是错的**：
+      // ruleIds 来自 renderSectionCached，cacheKey 是 `${hitTopicId}|${injectMode}`，
+      // 而 hitTopicId 由 lastUserText 的主题匹配得出。用户换个话题 → 命中主题变 →
+      // 命中的准则条数变 → 这一句变 → 整段 systemText 变 → prompt cache 每轮失效。
+      // 恰恰是 CTX-02 要消灭的东西，从后门漏回来了。
       const fallback =
         ruleIds.length > 0
-          ? `（本轮有 ${ruleIds.length} 条工作准则通过隐藏注记注入；若没看到，可用 cognition_recall 按主题查。）`
+          ? '（有工作准则通过隐藏注记注入；若没看到，可用 cognition_recall 按主题查。）'
           : '';
       const playbookAndDynamic = withAssumptions(withWiki + sourceHint + pragmaticHint);
       const stableOnly = withStance(withGaps(fallback));
