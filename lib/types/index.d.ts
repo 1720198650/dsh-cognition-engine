@@ -126,6 +126,32 @@ export interface CognitionConfig {
      */
     toolGateAllow?: string[];
     /**
+     * 按场合限制工具（GUARD-04）。默认 `off`。
+     *
+     * `chat`：判定为闲聊时，拒掉「写记忆 / 拉资料 / 建任务」这类干活工具，
+     * 只留读的（`cognition_recall` / `cognition_context` / `cognition_state`）——
+     * 闲聊时想回忆点什么还是合理的。
+     *
+     * ## 依据
+     *
+     * **Unique AI 的 tool overload 评测**：`Adding just four tools that overlapped
+     * with ones already there cost up to 27 points of accuracy on a single tool
+     * choice and more than halved the correct answers on whole tasks.`
+     * —— 但注意它说的是 **overlapped（重叠）**，不是「多」本身。
+     *
+     * **NeurIPS 2026《Route, Don't Overload》**：`for a capable model a large tool
+     * space is a cost problem, not an accuracy problem`。
+     *
+     * 两篇合起来的意思是：**该去掉的是场合无关的工具，不是简单砍数量。**
+     * 所以这里只按「闲聊用不上」这一条判据砍，不按「工具太多」砍。
+     *
+     * ## 为什么默认 off
+     *
+     * CTX-12 的场合判定是启发式（正则认明确闲聊词），判错就会把干活判成闲聊，
+     * 然后工作工具全被拒——那是把活卡死。先让用户自己决定要不要开。
+     */
+    toolRestrict?: 'off' | 'chat';
+    /**
      * tasks.json 路径。默认 `~/.dsh/cognition-engine/tasks.json`。
      *
      * 支持 `~`（展开到用户主目录）；相对路径按进程 cwd 解析，跨工作区/跨机器不可靠，

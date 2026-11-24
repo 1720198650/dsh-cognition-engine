@@ -70,7 +70,7 @@ import {
 import { buildSegmentPrompt, parseSegmentDigest, renderSegment } from './segment.ts';
 import { isJudgementPurpose, pickEffort } from './effort.ts';
 import { evaluateAdmission } from './admission.ts';
-import { classifyToolCall, denialReason, riskOfName, shouldBlock } from './tool_risk.ts';
+import { classifyToolCall, denialReason, isChatText, riskOfName, shouldBlock } from './tool_risk.ts';
 import { summarizeUsage } from './usage.ts';
 import { SettingsStore, resolveInjectMode, resolveLearnLevel } from './settings.ts';
 import { runPracticeProbes, overlapOf } from './probes.ts';
@@ -5629,6 +5629,27 @@ async function main(): Promise<void> {
   });
 
   /* ---------------------------------------------------------------- */
+  section('[86] GUARD-04：闲聊判定——默认当干活，只认明确闲聊词');
+
+  await test('明确的闲聊判 true', () => {
+    assert.equal(isChatText('随便聊聊天气'), true);
+    assert.equal(isChatText('哈哈今天心情不错'), true);
+    assert.equal(isChatText('你觉得呢'), true);
+    assert.equal(isChatText('好累，休息一下'), true);
+  });
+
+  await test('干活的话判 false（宁可漏判闲聊，不能误判干活）', () => {
+    // 这条是实测踩过的坑：当时正着判「有没有任务词」→ 判成闲聊 → 注入了语感
+    assert.equal(isChatText('继续，记得支撑'), false, '「继续，记得支撑」是干活');
+    assert.equal(isChatText('把 M5 做完'), false);
+    assert.equal(isChatText('改一下 README'), false);
+    assert.equal(isChatText('跑测试'), false);
+    // 空文本不算闲聊
+    assert.equal(isChatText(''), false);
+    assert.equal(isChatText('   '), false);
+  });
+
+  /* ---------------------------------------------------------------- */
 
   console.log('');
   if (failures.length === 0) {
@@ -5647,6 +5668,7 @@ await main();
 
 // 测试产物全部在系统临时目录，跑完即删，不在仓库留垃圾
 rmSync(TEST_TMP, { recursive: true, force: true });
+
 
 
 

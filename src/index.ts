@@ -81,7 +81,7 @@ import { buildDistillPrompt, parseDistillResult } from './distill.ts';
 import { createBackup, listBackups, pruneBackups, restoreBackup } from './backup.ts';
 import { buildSegmentPrompt, parseSegmentDigest, renderSegment } from './segment.ts';
 import { pickEffort } from './effort.ts';
-import { classifyToolCall, denialReason, shouldBlock } from './tool_risk.ts';
+import { classifyToolCall, denialReason, isChatText, shouldBlock } from './tool_risk.ts';
 import type { ToolCallKind } from './tool_risk.ts';
 
 /* ------------------------------------------------------------------ */
@@ -279,6 +279,32 @@ export interface CognitionConfig {
    * **只能放行，不能加严**——加严请用准则本（playbook）的 enforce。
    */
   toolGateAllow?: string[];
+  /**
+   * 按场合限制工具（GUARD-04）。默认 `off`。
+   *
+   * `chat`：判定为闲聊时，拒掉「写记忆 / 拉资料 / 建任务」这类干活工具，
+   * 只留读的（`cognition_recall` / `cognition_context` / `cognition_state`）——
+   * 闲聊时想回忆点什么还是合理的。
+   *
+   * ## 依据
+   *
+   * **Unique AI 的 tool overload 评测**：`Adding just four tools that overlapped
+   * with ones already there cost up to 27 points of accuracy on a single tool
+   * choice and more than halved the correct answers on whole tasks.`
+   * —— 但注意它说的是 **overlapped（重叠）**，不是「多」本身。
+   *
+   * **NeurIPS 2026《Route, Don't Overload》**：`for a capable model a large tool
+   * space is a cost problem, not an accuracy problem`。
+   *
+   * 两篇合起来的意思是：**该去掉的是场合无关的工具，不是简单砍数量。**
+   * 所以这里只按「闲聊用不上」这一条判据砍，不按「工具太多」砍。
+   *
+   * ## 为什么默认 off
+   *
+   * CTX-12 的场合判定是启发式（正则认明确闲聊词），判错就会把干活判成闲聊，
+   * 然后工作工具全被拒——那是把活卡死。先让用户自己决定要不要开。
+   */
+  toolRestrict?: 'off' | 'chat';
   /**
    * tasks.json 路径。默认 `~/.dsh/cognition-engine/tasks.json`。
    *
@@ -528,6 +554,7 @@ function normalizeConfig(raw: unknown): ResolvedConfig {
           (name): name is string => typeof name === 'string' && name.trim().length > 0,
         )
       : [],
+    toolRestrict: config.toolRestrict === 'chat' ? 'chat' : 'off',
     // GUARD-02：只放行 transient 这一条。其余三条（sensitive/injection/authority）
     // 是底线，不读配置——想关也没有入口。这个「不读」是刻意的，不是漏了。
     admissionRules: {
@@ -1748,6 +1775,20 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
  *
  * 判级依据见 src/tool_risk.ts 的注释（Docker 三分法 + fail-closed）。
  */
+/**
+ * 闲聊时拒掉的工具（GUARD-04）。
+ *
+ * 只列「干活专用」的：写记忆、抓网页、沉淀资料、建长任务、反思蒸馏。
+ * **读类不列**（recall / context / state / source）——闲聊时想回忆或查已存资料
+ * 是合理的，拦掉只会让人莫名其妙。
+ */
+const CHAT_BLOCKED_TOOLS = new Set([
+  'cognition_remember',
+  'cognition_web',
+  'cognition_reflect',
+  'manage_long_task',
+]);
+
 const installToolGate = (): void => {
   const gate = config.toolGate;
   if (gate === 'off') return;
@@ -1797,6 +1838,20 @@ const installToolGate = (): void => {
 
     if (gate === 'block' && !config.toolGateAllow.includes(name) && shouldBlock(risk)) {
       return denialReason(name, risk);
+    }
+
+    // GUARD-04：闲聊时拒掉干活工具。
+    //
+    // 只拒「写/取/派活」这一类，读的留着——闲聊时想回忆点什么还是合理的。
+    // 判据沿用 CTX-12（只认明确的闲聊词，默认当干活），所以误判方向是
+    // 「该拦没拦」，不是「把干活判成闲聊、把活卡死」。
+    if (config.toolRestrict === 'chat') {
+      const agentId = (exec as { agent?: { id?: unknown } }).agent?.id;
+      const last = typeof agentId === 'string' ? lastUserTexts.get(agentId) : undefined;
+      const chatting = last !== undefined && isChatText(last.text);
+      if (chatting && CHAT_BLOCKED_TOOLS.has(name)) {
+        return `闲聊时不提供 ${name}：这是干活用的工具。要开始干活直接说任务，或把配置里的 toolRestrict 改成 off。`;
+      }
     }
     return undefined;
   };
@@ -1916,9 +1971,7 @@ installToolGate();
     //   损失不对称，所以宁可默认不注入。
     // 实测踩过一次：「继续，记得支撑」没有任务词，被正着判成闲聊，
     // 但那是干活。所以不能靠「有没有任务词」判干活，只能靠「有没有闲聊标志」判闲聊。
-    const isChatTalk =
-      lastUserText.trim().length > 0 &&
-      /聊|闲聊|说说你|你觉得|随便聊|哈哈|天气|心情|无聊|好累|休息一下/.test(lastUserText);
+    const isChatTalk = isChatText(lastUserText);
     // 语感样本：放在立场之后。只给句子，不给规则——规则会变成套话。
     // 闲聊时才注入（CTX-12）。
     const voiceText =
@@ -6651,6 +6704,10 @@ installToolGate();
   );
   return disposeAll;
 }
+
+
+
+
 
 
 

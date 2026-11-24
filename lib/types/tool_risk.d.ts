@@ -61,6 +61,7 @@ export declare function classifyToolCall(name: string, kind: ToolCallKind | unde
 };
 /** 判定该不该在 `block` 模式下拦下。unknown 按 destructive 处理。 */
 export declare function shouldBlock(risk: ToolRisk): boolean;
+export declare function isChatText(text: string): boolean;
 /**
  * 生成拒绝理由。
  *
