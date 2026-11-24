@@ -80,6 +80,7 @@ import { TopicStore } from './topics.ts';
 import { buildDistillPrompt, parseDistillResult } from './distill.ts';
 import { createBackup, listBackups, pruneBackups, restoreBackup } from './backup.ts';
 import { buildSegmentPrompt, parseSegmentDigest, renderSegment } from './segment.ts';
+import { pickEffort } from './effort.ts';
 
 /* ------------------------------------------------------------------ */
 /* 宿主最小接口（不引入任何运行时依赖）                                 */
@@ -960,16 +961,45 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
   };
 
   /**
+   * 按用途挑推理档位（BUDGET-03）。
+   *
+   * **原来的做法是把所有调用压到最低档**（匹配 `/minimal|none|off|low/`，
+   * 对 `["off","low","high","max"]` 命中 `off`）——**等于所有模型调用都不推理**。
+   *
+   * 三条依据说明那是错的：
+   * - **SABER（AAAI）**：`directly disabling the reasoning component … often leads to a
+   *   severe drop in performance`
+   * - **Thinking Inertia（NeurIPS 2026）**：`disabled-thinking condition … reduces mean
+   *   accuracy by about 15 percentage points on Open-ended tasks`
+   * - **What Effort Level Should I Choose?（arXiv:2610.34491）**：更高的 effort 会让
+   *   模型**更多自我验证、更多搜索**——`both lengthen trajectories without necessarily
+   *   altering the outcome`。同时它也说 `the highest effort level costing up to 42x as
+   *   much as the lowest`，而且 `higher effort … frequently fails on tasks that lower
+   *   effort solved`。
+   *
+   * 所以既不压 `off`，也不拉满 `max`，而是按任务性质分：
+   * - **判定类**（judge / correction）：要判断「是不是同一个意思」「用户的反驳是否成立」，
+   *   正需要自我验证 → 给 `high`
+   * - **抽取类**（source / distill / deepresearch）：从已有原文里抠结构化结果，
+   *   推理只会让轨迹变长 → 给 `low`
+   */
+
+  /**
    * 决定这次调用用哪个推理档位。
    *
-   * `reflectionEffort` 为空表示「自动」——选最低档，因为反思与蒸馏都是
-   * 按格式输出结构化结果的任务，不需要长链推理，而推理 token 和正文抢同一个预算。
+   * `reflectionEffort` 非空时是用户显式指定，优先。
+   * 空表示「自动」——按 `purpose` 走 `pickEffort`（BUDGET-03）。
    */
-  const resolveEffort = async (llm: LlmService, provider: string, model: string): Promise<string | undefined> => {
+  const resolveEffort = async (
+    llm: LlmService,
+    provider: string,
+    model: string,
+    purpose = 'other',
+  ): Promise<string | undefined> => {
     if (reflectionEffort !== undefined && reflectionEffort !== '') return reflectionEffort;
     const efforts = await probeEfforts(llm, provider, model);
     if (efforts === null || efforts.length === 0) return undefined;
-    return efforts.find((id) => /minimal|none|off|low|fast|light/i.test(id)) ?? efforts[0];
+    return pickEffort(purpose, efforts);
   };
 
   const usageFile = join(dataDir(), 'cognition-usage.jsonl');
@@ -982,9 +1012,11 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
       throw new Error('未找到可用模型：请在 cordis.patch.yml 设 llmProvider / llmModel');
     }
 
-    // 推理档位压到最低：这些任务是格式化的结构化输出，不需要长链推理，
-    // 而推理 token 和正文抢同一个 maxTokens 预算。
-    const reasoningEffort = await resolveEffort(llm, provider, model);
+    // BUDGET-03：按用途挑推理档位（判定类 high / 抽取类 low），不再一律压到 off。
+    // 依据见 src/effort.ts 的注释：SABER 说直接禁用推理会 severe drop，
+    // 而「What Effort Level Should I Choose?」说拉满 max 会 42x 成本且「frequently fails
+    // on tasks that lower effort solved」。
+    const reasoningEffort = await resolveEffort(llm, provider, model, purpose);
 
     let text = '';
     let reasoning = '';
@@ -1005,7 +1037,21 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
       if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text;
       if (chunk.type === 'reasoning-delta' && typeof chunk.text === 'string') reasoning += chunk.text;
       if (chunk.type === 'finish') {
-        if (chunk.reason?.kind === 'error') throw new Error('模型返回错误');
+        if (chunk.reason?.kind === 'error') {
+          // 把 failure 里的 code / status / message 带出来。
+          // 原来只写「模型返回错误」，等于把唯一的诊断线索丢了——
+          // 实测就是这样：蒸馏失败时只看到这四个字，查不出是档位不支持、限流还是别的。
+          const failure = (chunk.reason as { failure?: { code?: string; status?: number; message?: string } })
+            .failure;
+          const detail = [
+            failure?.code,
+            failure?.status === undefined ? '' : `HTTP ${failure.status}`,
+            failure?.message,
+          ]
+            .filter((part): part is string => typeof part === 'string' && part.length > 0)
+            .join(' ');
+          throw new Error(detail.length > 0 ? `模型返回错误：${detail}` : '模型返回错误');
+        }
         if (chunk.reason?.kind === 'max-tokens') hitMaxTokens = true;
       }
     }
@@ -1025,7 +1071,11 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
       purpose,
       promptChars: prompt.length,
       outputChars: text.length,
-      model: `${config.llmProvider ?? ''}:${config.llmModel ?? ''}`,
+      // 用 resolveModel() 解析后的实际值。原来写的是 config.llmProvider ?? ''——
+      // 配置没设时就记成 ":"，等于把「哪个模型跑的」这个信息丢了。
+      model: `${provider}:${model}`,
+      // BUDGET-03：记下这次实际用的档位，否则「有没有按用途分档」无法事后核对。
+      effort: reasoningEffort ?? 'default',
     });
     return text;
   };
@@ -1990,7 +2040,7 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
           transcript,
           ...(cell.topic === undefined ? {} : { topic: cell.topic }),
         }),
-        800,
+        2000,
         'segment',
       );
     } catch (error) {
@@ -3941,7 +3991,7 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
       if (config.sedimentJudge !== 'llm') return undefined;
       const input = { subject, oldText, newText, ...(reason === undefined ? {} : { reason }) };
       try {
-        const raw = await callRealModel(buildJudgePrompt(input), 700, 'judge');
+        const raw = await callRealModel(buildJudgePrompt(input), 2000, 'judge');
         // 记真实 provider:model —— 换模型后判定风格会变，统计必须能分层
         const route = resolveModel();
         const parsed = parseJudgeResponse(raw, `${route.provider}:${route.model}`, input);
@@ -4226,7 +4276,7 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
                     .filter((item): item is { id: string; content: string } => item !== undefined),
                 }),
           }),
-          800,
+          2000,
           'correction',
         );
         reflection = parseCorrectionResult(raw);
@@ -6375,3 +6425,4 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
   );
   return disposeAll;
 }
+

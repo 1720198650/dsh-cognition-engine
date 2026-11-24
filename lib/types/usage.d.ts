@@ -4,6 +4,13 @@ export interface UsageEntry {
     promptChars: number;
     outputChars: number;
     model: string;
+    /**
+     * 这次调用实际用的推理档位（BUDGET-03）。
+     *
+     * 为什么必须记：原来不记，就无法事后核对「判定类到底给了 high 还是还在 off」。
+     * 可选字段——老记录没有它，读的时候按 undefined 处理。
+     */
+    effort?: string;
 }
 export declare function recordUsage(filePath: string, entry: UsageEntry): void;
 export interface UsageSummary {

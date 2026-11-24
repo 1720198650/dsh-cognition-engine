@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+﻿import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 /**
  * src/test.ts — 单元测试（Mock 测试，无网络、无数据库）
@@ -68,6 +68,7 @@ import {
   stampForName,
 } from './backup.ts';
 import { buildSegmentPrompt, parseSegmentDigest, renderSegment } from './segment.ts';
+import { isJudgementPurpose, pickEffort } from './effort.ts';
 import { summarizeUsage } from './usage.ts';
 import { SettingsStore, resolveInjectMode, resolveLearnLevel } from './settings.ts';
 import { runPracticeProbes, overlapOf } from './probes.ts';
@@ -5374,6 +5375,34 @@ async function main(): Promise<void> {
     assert.deepEqual(wrapped.unresolved, [], '缺 unresolved 给空数组，不要 undefined');
   });
 
+  await test('[81] BUDGET-03：判定类给 high，抽取类给 low，都不压 off', () => {
+    const levels = ['off', 'low', 'high', 'max'];
+    // 判定类：要自我验证，给 high
+    assert.equal(pickEffort('judge', levels), 'high', 'judge 要给 high');
+    assert.equal(pickEffort('correction', levels), 'high', 'correction 要给 high');
+    // 抽取类：推理只会让轨迹变长，给 low
+    assert.equal(pickEffort('source', levels), 'low', 'source 要给 low');
+    assert.equal(pickEffort('distill', levels), 'low');
+    assert.equal(pickEffort('deepresearch', levels), 'low');
+    // 关键回归：绝不能选 off
+    for (const purpose of ['judge', 'correction', 'source', 'distill', 'deepresearch', 'other']) {
+      assert.notEqual(pickEffort(purpose, levels), 'off', `${purpose} 不该被压到 off`);
+    }
+  });
+
+  await test('[81] BUDGET-03：档位命名不统一时按退化序列挑，不崩', () => {
+    // 只有 minimal/medium：判定类退到 medium
+    assert.equal(pickEffort('judge', ['minimal', 'medium']), 'medium');
+    // 只有 minimal/max：抽取类没有 low，退到 medium 找不到就用第一个
+    assert.equal(pickEffort('source', ['minimal', 'max']), 'minimal');
+    // 空列表：返回 undefined，交给模型默认
+    assert.equal(pickEffort('judge', []), undefined);
+    assert.equal(pickEffort('source', []), undefined);
+    // 判定类判定函数
+    assert.equal(isJudgementPurpose('judge'), true);
+    assert.equal(isJudgementPurpose('correction'), true);
+    assert.equal(isJudgementPurpose('source'), false);
+  });
   await test('渲染：轮次范围与未决问题必须出现在正文里', () => {
     const text = renderSegment(
       { observation: '整理相片', intent: '出稿', rationale: '要交', outcome: '做到一半', unresolved: ['电压未知', '标题待定'] },
@@ -5403,4 +5432,5 @@ await main();
 
 // 测试产物全部在系统临时目录，跑完即删，不在仓库留垃圾
 rmSync(TEST_TMP, { recursive: true, force: true });
+
 
