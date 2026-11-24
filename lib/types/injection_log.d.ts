@@ -115,6 +115,59 @@ export declare class InjectionLog {
         legacyRows: number;
     };
     get path(): string;
+    /**
+     * 裁剪日志文件（CLN-05）。**只动文件，不动内存快照。**
+     *
+     * ## 为什么需要裁
+     *
+     * 这个文件是 append-only：`record` 追加一行，`markVerdict` 再追加一行（不改原行）。
+     * 2026-11-25 实测：**3498 行 / 603.9 KB，20 天，每天约 175 行 / 30 KB**，
+     * 其中 **pending 占 3089 条（88.3%）**。
+     *
+     * ## 为什么这 3089 条 pending 是死数据
+     *
+     * `markVerdict` 只在 `this.snapshots` 里找目标轮次，而 `snapshots`
+     * 最多 `keepRecent`（默认 200）条、只覆盖约 1.1 天的量。
+     * 找不到就 `return []`，什么也不写。
+     * **所以超出 200 条窗口的 pending 行，永远不会变成 scored/neutral。**
+     *
+     * ## 裁剪规则（按 slackoutbox 的 terminal-row 语义）
+     *
+     * - **终态行全留**（`verdict` 不是 pending）：它们是 MOD-02 归因链的证据，
+     *   删了就断链。不论多旧都留。
+     * - **最近 keepDays 天的行全留**：可能还在判定窗口内。
+     * - **其余**（旧 + pending）删。
+     *
+     * `keepDays` 默认 7：内存窗口约 1.1 天，7 天是它的 6 倍余量。
+     * **这是工程判断（E3），不是论文结论**——论文只说明「终态行可按窗口裁」，
+     * 没说窗口多长。真实分布（每天 175 行）才是这个数字的来源。
+     *
+     * ## 安全性
+     *
+     * 先写临时文件再 rename：中途失败不会把原文件截断成半截。
+     * 同一 `(sessionId, turn)` 只留最后一条——`loadSync` 本来就这么去重（第 191 行），
+     * 所以写回去重后的版本对读取方是等价的。
+     */
+    prune(options?: {
+        keepDays?: number;
+        now?: number;
+        dryRun?: boolean;
+    }): {
+        /** 原始行数（含 v1 旧格式）。 */
+        beforeLines: number;
+        /** 去重后的当前格式记录数。 */
+        beforeRecords: number;
+        /** v1 旧格式行数——这些本来就不被 loadSync 认，裁剪时一并清掉。 */
+        legacyLines: number;
+        /** 写回后的行数。 */
+        afterLines: number;
+        /** 实际删掉的行数（beforeLines - afterLines），这才是文件瘦身量。 */
+        removedLines: number;
+        /** 去重后删掉的记录数（beforeRecords - afterRecords）。 */
+        removedRecords: number;
+        keptTerminal: number;
+        keptRecent: number;
+    };
 }
 /** 当前应该注入的准则（由调用方从准则本现算）。 */
 export interface InjectionBudget {

@@ -1,4 +1,4 @@
-/**
+﻿/**
  * src/backup.ts — 记忆数据的备份与恢复（M0 / OPS-01）。
  *
  * 为什么要有：2026-11-23 实测，`cognition-state.json` 里 174 条记忆、
@@ -47,7 +47,7 @@ export interface BackupPayload {
 /**
  * 哪些文件要备份。
  *
- * **排除**：`cognition-injection.jsonl`（566 KB 注入日志，可由审计重建）、
+ * **排除**：`cognition-injection.jsonl`（注入日志；2026-11-25 实测**不可**由审计重建——cognition-audit.jsonl 里没有任何 injection 记录，而 markVerdict 回写的 verdict 是 MOD-02 归因链的直接证据。所以 /logs/prune 会在裁剪前单独拷一份带 .bak- 的副本）、
  * `cognition-ctx-probe.jsonl`（诊断用）、`cognition-ctx-last.json`（探针）、
  * `*.tmp`、`*.bak-*`、`backups/` 目录本身。
  */
@@ -284,3 +284,4 @@ export function restoreBackup(options: {
 
   return { restored, skipped, safetyBackup, backupAt: payload.at ?? 0 };
 }
+
