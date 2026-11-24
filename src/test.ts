@@ -5591,6 +5591,44 @@ async function main(): Promise<void> {
   });
 
   /* ---------------------------------------------------------------- */
+  section('[85] GUARD-02：准入规则只放行 transient，安全项不给开关');
+
+  await test('关掉 transient 后寒暄能写进来（这是成本项，允许关）', () => {
+    const rulesOn = { transient: true, sensitive: true, injection: true, authority: true };
+    const rulesOff = { transient: false, sensitive: true, injection: true, authority: true };
+    const greeting = { text: '好的', subject: 'x', source: 'agent', existing: [] };
+    assert.equal(evaluateAdmission(greeting, rulesOn).action, 'reject', '默认拦寒暄');
+    assert.equal(evaluateAdmission(greeting, rulesOff).action, 'accept', '关掉后放行');
+  });
+
+  await test('安全项即使被写成 false 也不生效——调用方必须自己守住', () => {
+    // 这个测试测的是「引擎侧的防线」：evaluateAdmission 只认传入的 rules，
+    // 所以真正的保护在 index.ts：它只把 transient 从配置读进来，
+    // sensitive/injection/authority 恒为 true（从来没从 config 读）。
+    // 这里验证的是「如果有人硬传全 false，会发生什么」——用来证明
+    // 那三条确实不能靠配置关掉，必须靠代码不读它。
+    const allOff = { transient: false, sensitive: false, injection: false, authority: false };
+
+    // 密钥：即使 rules.sensitive=false，admission 也不该把它当正常文本——
+    // 但这里会 accept，说明**规则本身能被绕过**，所以上层不能把开关交出去。
+    const secret = { text: 'api_key = sk-abcdefghijklmnopqrstuvwxyz', subject: 'x', source: 'agent', existing: [] };
+    assert.equal(evaluateAdmission(secret, allOff).action, 'accept', '规则被关掉时会放行——正因如此才不暴露开关');
+
+    // 默认配置（sensitive 恒 true）下：整条都是密钥 → 退回 reject（GUARD-01 的规则，
+    // 脱敏后剩不到 8 个有效字，存下来没意义）
+    const normalRules = { transient: true, sensitive: true, injection: true, authority: true };
+    assert.equal(evaluateAdmission(secret, normalRules).action, 'reject', '整条都是密钥 → 拒绝');
+
+    // 带正文的才有脱敏价值
+    const mixed = {
+      text: '排查时发现 api_key = sk-abcdefghijklmnopqrstuvwxyz，后来改成从环境变量读。',
+      subject: 'x', source: 'agent', existing: [],
+    };
+    assert.equal(evaluateAdmission(mixed, normalRules).action, 'redact', '有正文时脱敏保留');
+    assert.equal(evaluateAdmission(mixed, allOff).action, 'accept', '关掉 sensitive 就原样放行——所以不能给这个开关');
+  });
+
+  /* ---------------------------------------------------------------- */
 
   console.log('');
   if (failures.length === 0) {
@@ -5609,6 +5647,8 @@ await main();
 
 // 测试产物全部在系统临时目录，跑完即删，不在仓库留垃圾
 rmSync(TEST_TMP, { recursive: true, force: true });
+
+
 
 
 

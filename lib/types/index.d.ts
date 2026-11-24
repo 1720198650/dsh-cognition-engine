@@ -95,6 +95,30 @@ export interface CognitionConfig {
      */
     toolGate?: 'off' | 'audit' | 'block';
     /**
+     * 记忆准入规则（GUARD-02）。
+     *
+     * **只有 `transient` 在这里。** 其余三条（`sensitive` / `injection` /
+     * `authority`）故意不暴露——它们不是「偏好」，是底线：
+     * - `sensitive`：关了等于把密钥明文写进记忆文件
+     * - `injection`：关了等于让注入句被提炼成「结论」，
+     *   用我们自己的可信度给攻击者背书（docs/l2-security.md 第四节）
+     * - `authority`：语义冲突不可修复，没有关掉的理由
+     *
+     * 依据 SafeHarbor（arXiv:2605.05704）：静态规则会 `over-refusal of benign
+     * user requests`，正解是 `context-aware defense rules` 而不是「给用户一个
+     * 全关的开关」；而 CACM 那篇说 `removing safeguards only creates
+     * hallucinated success`。
+     */
+    admissionRules?: {
+        /**
+         * 寒暄/心跳拦截。默认 true。
+         *
+         * 这条**可以关**：它只是「省 token」，不是安全——关掉的后果是
+         * 「好的」「收到」「ping」也会被写成记忆。影响的是整洁度，不是安全。
+         */
+        transient?: boolean;
+    };
+    /**
      * `block` 模式下的放行名单（按工具名，精确匹配）。
      *
      * 用途：某个工具名字被启发式误判成高危、但实际安全时，加进来跳过拦截。

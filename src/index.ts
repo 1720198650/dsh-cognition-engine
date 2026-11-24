@@ -1,4 +1,4 @@
-﻿/**
+/**
  * src/index.ts — cognition-engine 的 DSH（Cordis）插件总入口
  *
  * 导出形式：`export function apply(ctx, config)` + `export const inject = ['tools']`。
@@ -248,6 +248,30 @@ export interface CognitionConfig {
    * 但完全不判又等于没这道闸。先只留痕，看清真实调用分布再决定拦不拦。
    */
   toolGate?: 'off' | 'audit' | 'block';
+  /**
+   * 记忆准入规则（GUARD-02）。
+   *
+   * **只有 `transient` 在这里。** 其余三条（`sensitive` / `injection` /
+   * `authority`）故意不暴露——它们不是「偏好」，是底线：
+   * - `sensitive`：关了等于把密钥明文写进记忆文件
+   * - `injection`：关了等于让注入句被提炼成「结论」，
+   *   用我们自己的可信度给攻击者背书（docs/l2-security.md 第四节）
+   * - `authority`：语义冲突不可修复，没有关掉的理由
+   *
+   * 依据 SafeHarbor（arXiv:2605.05704）：静态规则会 `over-refusal of benign
+   * user requests`，正解是 `context-aware defense rules` 而不是「给用户一个
+   * 全关的开关」；而 CACM 那篇说 `removing safeguards only creates
+   * hallucinated success`。
+   */
+  admissionRules?: {
+    /**
+     * 寒暄/心跳拦截。默认 true。
+     *
+     * 这条**可以关**：它只是「省 token」，不是安全——关掉的后果是
+     * 「好的」「收到」「ping」也会被写成记忆。影响的是整洁度，不是安全。
+     */
+    transient?: boolean;
+  };
   /**
    * `block` 模式下的放行名单（按工具名，精确匹配）。
    *
@@ -504,6 +528,11 @@ function normalizeConfig(raw: unknown): ResolvedConfig {
           (name): name is string => typeof name === 'string' && name.trim().length > 0,
         )
       : [],
+    // GUARD-02：只放行 transient 这一条。其余三条（sensitive/injection/authority）
+    // 是底线，不读配置——想关也没有入口。这个「不读」是刻意的，不是漏了。
+    admissionRules: {
+      transient: config.admissionRules?.transient !== false,
+    },
     tasksFile:
       typeof config.tasksFile === 'string' && config.tasksFile.trim().length > 0
         ? config.tasksFile
@@ -889,6 +918,18 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
     halfLifeMs: config.decayHalfLifeHours * HOUR_MS,
     onEvent: (event) => audit.append(event),
   });
+  /**
+   * GUARD-02：把 `admissionRules.transient` 落到 memory。
+   *
+   * **只在存档里没有 rules 时用配置当初始值**，不覆盖存档里的值。
+   * 原因：`/cognition-engine/rules` 路由允许运行时改，存档持久化那个结果；
+   * 如果每次启动都用配置覆盖，用户改的东西一重启就没了。
+   * 而配置本身是「初始默认」，不是「强制约束」。
+   *
+   * 先设进去，等存档 restore 时如果带了 rules 会再盖一次（第 942 行），
+   * 于是「存档优先、配置兜底」自然成立。
+   */
+  memory.setRules({ transient: config.admissionRules.transient });
   /**
    * injectionOnly：只注册提示段就返回。
    *
@@ -3053,14 +3094,32 @@ installToolGate();
     route(
       '/cognition-engine/rules/set',
       (url) => {
+        // GUARD-02：只放行 transient。
+        //
+        // 原来这里四个开关都能改——那等于 config 层的限制形同虚设：
+        // 任何人调一次 `/rules/set?sensitive=false` 就把密钥拦截关了。
+        // 现在 sensitive / injection / authority 一律不接受，传了也不改，
+        // 并如实告诉调用方「这几项被拒了」，而不是静默忽略。
         const patch: Record<string, boolean> = {};
-        for (const key of ['transient', 'sensitive', 'injection', 'authority']) {
-          const v = url.searchParams.get(key);
-          if (v !== null) patch[key] = v === 'true';
+        const transientRaw = url.searchParams.get('transient');
+        if (transientRaw !== null) patch.transient = transientRaw === 'true';
+
+        const refused: string[] = [];
+        for (const key of ['sensitive', 'injection', 'authority']) {
+          if (url.searchParams.get(key) !== null) refused.push(key);
         }
+
         memory.setRules(patch as never);
         void stateStore.flush();
-        return { rules: memory.getRules() };
+        return {
+          rules: memory.getRules(),
+          ...(refused.length === 0
+            ? {}
+            : {
+                refused,
+                note: '这几项是安全底线，不提供开关：关了 sensitive 等于密钥明文进记忆文件；关了 injection 等于让注入句被提炼成结论。',
+              }),
+        };
       },
       { method: 'POST', requireAuth: explicitLock },
     );
