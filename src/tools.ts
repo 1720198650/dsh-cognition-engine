@@ -1,4 +1,4 @@
-/**
+﻿/**
  * src/tools.ts — 七个工具的定义
  *
  * 从 index.ts 拆出来的原因：index.ts 只该负责「接线」（建实例、注册、路由、清理），
@@ -53,6 +53,21 @@ export interface ToolDeps {
    * 正文已经存在 state 文件里，日志再抄一份既浪费又扩大隐私面。
    */
   onRecall?: (info: { query: string; mode: string; ids: string[]; scores: number[]; count: number; rendered?: boolean }) => void;
+  /**
+   * CTX-13：模型自己的 context 注记本。
+   *
+   * 不传 = 这个功能关闭（**默认关闭**）。理由见 src/context_note.ts 末尾：
+   * Self-Managed Context 原文 `Self-management delegates a decision, so gains scale
+   * with the model's ability to make it. A smaller model edited less often, skipped
+   * editing entirely on many tasks`——能力弱的模型不会用，那时它就是个空功能。
+   */
+  contextNotes?: {
+    append: (sessionId: string, text: string) => { text: string; dropped: boolean; count: number };
+    list: (sessionId: string) => Array<{ at: number; text: string }>;
+    clear: (sessionId: string) => number;
+  };
+  /** 当前会话 id（注记按会话隔离）。拿不到就退化成「不写」。 */
+  currentSessionId?: () => string | null;
 }
 
 type IngestInputLike = Parameters<TemporalMemoryStore['ingest']>[0];
@@ -472,14 +487,62 @@ export function createTools(deps: ToolDeps) {
 
   const cognitionContext = {
     name: 'cognition_context',
-    description: '新会话开头先调：核心记忆摘要 + 各主题下进行中的事。',
+    description:
+      '新会话开头先调：核心记忆摘要 + 各主题下进行中的事。' +
+      'action=note 时可追加一条「我对上下文的注记」（只追加，不能中间插入或删除单条）；' +
+      'action=clear 清空本会话注记。注记会出现在下一轮的隐藏注记里。',
     parameters: {
       type: 'object',
       additionalProperties: false,
-      properties: {},
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['read', 'note', 'clear'],
+          description: 'read（默认）：读摘要与进行中的事；note：追加一条注记；clear：清空本会话注记。',
+        },
+        note: {
+          type: 'string',
+          description:
+            'action=note 时的注记内容（≤200 字）。写「什么该保留 / 什么可以丢」这类自我提醒，不要写成对用户的承诺。',
+        },
+      },
     },
     output: textOutput,
-    async execute(): Promise<string> {
+    async execute(args: { action?: string; note?: string } = {}): Promise<string> {
+      const action = args.action ?? 'read';
+
+      // CTX-13：写注记。**只追加，不插入**——CLM 原文 `re-prefilling after in-the-middle
+      // edits`，中间编辑会毁前缀缓存，所以这里刻意不提供「按位置编辑」。
+      if (action === 'note' || action === 'clear') {
+        if (deps.contextNotes === undefined) {
+          return JSON.stringify({
+            ok: false,
+            reason: 'context 注记功能未开启（需要在配置里启用 contextNotesEnabled）',
+          });
+        }
+        const sessionId = deps.currentSessionId?.() ?? null;
+        if (sessionId === null) {
+          return JSON.stringify({ ok: false, reason: '拿不到当前会话 id，注记按会话隔离，无法写入' });
+        }
+        if (action === 'clear') {
+          const cleared = deps.contextNotes.clear(sessionId);
+          return JSON.stringify({ ok: true, action: 'clear', cleared });
+        }
+        const text = (args.note ?? '').trim();
+        if (text.length === 0) {
+          return JSON.stringify({ ok: false, reason: 'action=note 时必须给 note' });
+        }
+        const result = deps.contextNotes.append(sessionId, text);
+        return JSON.stringify({
+          ok: true,
+          action: 'note',
+          stored: result.text,
+          count: result.count,
+          ...(result.dropped ? { note: '注记已满，最旧的一条被挤掉' } : {}),
+          effect: '下一轮的隐藏注记里会出现；不进 system prompt（保缓存）。',
+        });
+      }
+
       const digest = buildCoreDigest(memory);
       // 进行中的事按主题归拢：任务不是独立台账，挂在主题下。
       const pending = tasksReady === undefined ? [] : await tasksReady.then(() => taskManager.get_pending_tasks());
@@ -496,12 +559,16 @@ export function createTools(deps: ToolDeps) {
         items,
       }));
       const loose = pending.filter((task) => (task.topicIds ?? []).length === 0).map((task) => task.description);
+      // 顺带把已有注记读回来，模型才知道自己写过什么
+      const sessionId = deps.currentSessionId?.() ?? null;
+      const notes = sessionId === null || deps.contextNotes === undefined ? [] : deps.contextNotes.list(sessionId);
       return JSON.stringify({
         digest,
-        empty: digest.length === 0 && pending.length === 0,
+        empty: digest.length === 0 && pending.length === 0 && notes.length === 0,
         total: memory.stats().total,
         ...(ongoing.length === 0 ? {} : { ongoing }),
         ...(loose.length === 0 ? {} : { unclassifiedTasks: loose }),
+        ...(notes.length === 0 ? {} : { contextNotes: notes.map((item) => item.text) }),
       });
     },
   };

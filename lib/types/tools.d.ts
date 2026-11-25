@@ -67,6 +67,28 @@ export interface ToolDeps {
         count: number;
         rendered?: boolean;
     }) => void;
+    /**
+     * CTX-13：模型自己的 context 注记本。
+     *
+     * 不传 = 这个功能关闭（**默认关闭**）。理由见 src/context_note.ts 末尾：
+     * Self-Managed Context 原文 `Self-management delegates a decision, so gains scale
+     * with the model's ability to make it. A smaller model edited less often, skipped
+     * editing entirely on many tasks`——能力弱的模型不会用，那时它就是个空功能。
+     */
+    contextNotes?: {
+        append: (sessionId: string, text: string) => {
+            text: string;
+            dropped: boolean;
+            count: number;
+        };
+        list: (sessionId: string) => Array<{
+            at: number;
+            text: string;
+        }>;
+        clear: (sessionId: string) => number;
+    };
+    /** 当前会话 id（注记按会话隔离）。拿不到就退化成「不写」。 */
+    currentSessionId?: () => string | null;
 }
 export declare function createTools(deps: ToolDeps): readonly [{
     name: string;
@@ -318,7 +340,17 @@ export declare function createTools(deps: ToolDeps): readonly [{
     parameters: {
         type: string;
         additionalProperties: boolean;
-        properties: {};
+        properties: {
+            action: {
+                type: string;
+                enum: string[];
+                description: string;
+            };
+            note: {
+                type: string;
+                description: string;
+            };
+        };
     };
     output: {
         schema: {
@@ -330,7 +362,10 @@ export declare function createTools(deps: ToolDeps): readonly [{
         }>;
         presentationMeta: (_args: unknown, value: unknown) => Record<string, unknown>;
     };
-    execute(): Promise<string>;
+    execute(args?: {
+        action?: string;
+        note?: string;
+    }): Promise<string>;
 }, {
     name: string;
     description: string;

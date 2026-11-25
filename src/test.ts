@@ -73,6 +73,7 @@ import { evaluateAdmission } from './admission.ts';
 
 import { UNAVAILABLE_MARK, unavailableLine } from './read_failure.ts';
 import { LOG_SECRET_PATTERNS, purgeJsonlBySession, redactJsonlFile, redactLogSecrets, validateSessionId, verifyNoSecrets, verifySessionGone } from './purge.ts';
+import { ContextNoteStore, MAX_NOTES_PER_SESSION, MAX_NOTE_CHARS } from './context_note.ts';
 import { classifyToolCall, denialReason, isChatText, riskOfName, shouldBlock } from './tool_risk.ts';
 import { summarizeUsage } from './usage.ts';
 import { SettingsStore, resolveInjectMode, resolveLearnLevel } from './settings.ts';
@@ -6030,6 +6031,83 @@ async function main(): Promise<void> {
   });
 
   /* ---------------------------------------------------------------- */
+  section('[96] CTX-13：模型自己的 context 注记——只追加、按会话隔离、有上限');
+
+  await test('append / list / clear 基本流程', () => {
+    const file = join(TEST_TMP, 'ctx13-notes.json');
+    rmSync(file, { force: true });
+    const store = new ContextNoteStore({ filePath: file, now: () => 1000 });
+    assert.deepEqual(store.list('s1'), [], '初始为空');
+    const r1 = store.append('s1', '第一条注记：这段配置要保留');
+    assert.equal(r1.count, 1);
+    assert.equal(r1.dropped, false);
+    store.append('s1', '第二条注记：日志那段可以丢');
+    assert.equal(store.list('s1').length, 2, '两条都在');
+    assert.equal(store.list('s1')[1]!.text.includes('日志那段可以丢'), true, '顺序是旧→新');
+    assert.equal(store.clear('s1'), 2);
+    assert.deepEqual(store.list('s1'), []);
+    rmSync(file, { force: true });
+  });
+
+  await test('按会话隔离：不同 session 互不影响', () => {
+    const file = join(TEST_TMP, 'ctx13-iso.json');
+    rmSync(file, { force: true });
+    const store = new ContextNoteStore({ filePath: file, now: () => 2000 });
+    store.append('a', 'A 的注记');
+    store.append('b', 'B 的注记');
+    assert.equal(store.list('a').length, 1);
+    assert.equal(store.list('b').length, 1);
+    assert.equal(store.list('a')[0]!.text, 'A 的注记');
+    assert.equal(store.clear('a'), 1);
+    assert.equal(store.list('b').length, 1, '清 A 不影响 B');
+    rmSync(file, { force: true });
+  });
+
+  await test('超过上限时挤掉最旧的（不报错）', () => {
+    const file = join(TEST_TMP, 'ctx13-cap.json');
+    rmSync(file, { force: true });
+    const store = new ContextNoteStore({ filePath: file, now: () => 3000 });
+    for (let i = 0; i < MAX_NOTES_PER_SESSION + 3; i += 1) store.append('s', `注记${i}`);
+    const list = store.list('s');
+    assert.equal(list.length, MAX_NOTES_PER_SESSION, '不超过上限');
+    assert.equal(list[list.length - 1]!.text, `注记${MAX_NOTES_PER_SESSION + 2}`, '最新的在最后');
+    assert.equal(list[0]!.text, `注记3`, '最旧的 0/1/2 被挤掉了');
+    rmSync(file, { force: true });
+  });
+
+  await test('单条超长被截断，不报错', () => {
+    const file = join(TEST_TMP, 'ctx13-long.json');
+    rmSync(file, { force: true });
+    const store = new ContextNoteStore({ filePath: file, now: () => 4000 });
+    const r = store.append('s', 'x'.repeat(MAX_NOTE_CHARS + 50));
+    assert.equal(r.text.length, MAX_NOTE_CHARS);
+    rmSync(file, { force: true });
+  });
+
+  await test('render：空则空串；有内容带表头且标明「不是用户指令」', () => {
+    const file = join(TEST_TMP, 'ctx13-render.json');
+    rmSync(file, { force: true });
+    const store = new ContextNoteStore({ filePath: file, now: () => 5000 });
+    assert.equal(store.render('s'), '', '没注记就空串');
+    store.append('s', '保留这段');
+    const text = store.render('s');
+    assert.ok(text.includes('保留这段'));
+    assert.ok(text.includes('不是用户指令'), '必须标明不是用户指令，否则会被当成系统指令');
+    rmSync(file, { force: true });
+  });
+
+  await test('落盘后能读回来（重启不丢）', () => {
+    const file = join(TEST_TMP, 'ctx13-persist.json');
+    rmSync(file, { force: true });
+    const first = new ContextNoteStore({ filePath: file, now: () => 6000 });
+    first.append('s', '重启也要在');
+    const second = new ContextNoteStore({ filePath: file, now: () => 6000 });
+    assert.equal(second.list('s').length, 1);
+    assert.equal(second.list('s')[0]!.text, '重启也要在');
+    rmSync(file, { force: true });
+  });
+
+  /* ---------------------------------------------------------------- */
 
   console.log('');
   if (failures.length === 0) {
@@ -6048,6 +6126,8 @@ await main();
 
 // 测试产物全部在系统临时目录，跑完即删，不在仓库留垃圾
 rmSync(TEST_TMP, { recursive: true, force: true });
+
+
 
 
 

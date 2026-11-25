@@ -1,4 +1,4 @@
-﻿/**
+/**
  * src/index.ts — cognition-engine 的 DSH（Cordis）插件总入口
  *
  * 导出形式：`export function apply(ctx, config)` + `export const inject = ['tools']`。
@@ -37,6 +37,7 @@ import { SourceLibrary, type SourceNote } from './source_library.ts';
 import { LearningQueue, candidatesFromPoints, checkAnchor } from './learning.ts';
 import { RevisionLog, markAuto, shouldAutoRevise, unmarkAuto } from './autorevise.ts';
 import { StanceStore } from './stance.ts';
+import { ContextNoteStore } from './context_note.ts';
 import { VoiceStore } from './voice.ts';
 import { fetchComments, resolveAid } from './voice_source.ts';
 import { mergeAnswers, toClaimTable, researchStatus, buildAnswerPrompt, buildTriagePrompt, parseAnswer, parseTriage, SAME_THRESHOLD, type AnswerRecord, type ResearchRecord } from './deepresearch.ts';
@@ -330,6 +331,20 @@ export interface CognitionConfig {
   /** 是否注入人格块（文件存在才生效），默认 true。 */
   personaEnabled?: boolean;
   /**
+   * 是否开启「模型自己的 context 注记」（CTX-13）。**默认关闭**。
+   *
+   * 开了之后模型可以调 `cognition_context action=note` 往自己的 hidden note 里
+   * 追加「这段该保留 / 这段可以丢」这类自我提醒。
+   *
+   * **为什么默认关闭**（Self-Managed Context 的实测提醒）：
+   * `Self-management delegates a decision, so gains scale with the model's ability
+   * to make it. A smaller model edited less often, skipped editing entirely on many
+   * tasks`——能力弱的模型根本不会用这个工具，那时它只是个占位。
+   *
+   * 开了也不增加系统提示长度（注记走 hidden note，见 CTX-02）。
+   */
+  contextNotesEnabled?: boolean;
+  /**
    * 是否开启风格指纹（S4）。
    *
    * 默认开启，但**只落统计量、不落原文**：记录的是平均句长、语气词频率这类数字，
@@ -584,6 +599,8 @@ function normalizeConfig(raw: unknown): ResolvedConfig {
         ? config.personaFile
         : undefined,
     personaEnabled: config.personaEnabled !== false,
+    // CTX-13：默认关闭，见 CognitionConfig.contextNotesEnabled 的注释
+    contextNotesEnabled: config.contextNotesEnabled === true,
     styleEnabled: config.styleEnabled !== false,
     styleMinTurns: Math.max(5, Math.round(numberOr(config.styleMinTurns, 60))),
     styleMinChars: Math.max(200, Math.round(numberOr(config.styleMinChars, 6000))),
@@ -818,6 +835,15 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
    * 注入预算极小（≤120 字），是调味不是主菜。
    */
   const voice = new VoiceStore({ filePath: join(dataDir(), 'cognition-voice.json') });
+  /**
+   * CTX-13：模型自己的 context 注记本。
+   *
+   * 即使配置关闭也创建实例——关掉只是不传给工具层（deps.contextNotes 不传），
+   * 这样已有的注记不会因为关一次就丢，重新打开还能读到。
+   */
+  const contextNotes = new ContextNoteStore({
+    filePath: join(dataDir(), 'cognition-context-notes.json'),
+  });
   if (stance.list().length === 0) {
     try {
       stance.add({ kind: 'goal', text: '让对话和工作更利落：工作→反馈→提升自动完成，人只提需求和反驳', origin: '用户原话 2026-11-19' });
@@ -2128,7 +2154,12 @@ installToolGate();
         ruleIds.length > 0
           ? '（有工作准则通过隐藏注记注入；若没看到，可用 cognition_recall 按主题查。）'
           : '';
-      const playbookAndDynamic = withAssumptions(withWiki + sourceHint + pragmaticHint);
+      // CTX-13：模型自己写的 context 注记，走**动态段**（hidden note），
+      // 不进 system prompt——注记每轮可能变，进 system prompt 会毁前缀缓存
+      // （CTX-02 的账；CLM 原文 `re-prefilling after in-the-middle edits`）。
+      const noteText =
+        config.contextNotesEnabled && lastSessionId !== null ? contextNotes.render(lastSessionId, 300) : '';
+      const playbookAndDynamic = withAssumptions(withWiki + sourceHint + pragmaticHint + noteText);
       const stableOnly = withStance(withGaps(fallback));
       const emittedIds = [...ruleIds];
       return {
@@ -6717,6 +6748,11 @@ const cacheFile = join(dataDir(), 'cognition-cache.jsonl');
     distillPlaybook: runDistill,
     // S8：每次真实召回都记一条（只记 id 与分数，不记正文）
     onRecall: (info) => recallLog.record(info),
+    // CTX-13：只有开启时才把注记本交给工具层。关掉 = 工具报「未开启」，
+    // 但文件里的旧注记不删（重新打开还能读回来）。
+    ...(config.contextNotesEnabled
+      ? { contextNotes, currentSessionId: () => lastSessionId }
+      : {}),
   });
   const [remember, recall, forget, reflect, state, cognitionContext, manageLongTask, clarify] = toolList;
 
@@ -7347,6 +7383,7 @@ const cacheFile = join(dataDir(), 'cognition-cache.jsonl');
   );
   return disposeAll;
 }
+
 
 
 

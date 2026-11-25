@@ -173,6 +173,20 @@ export interface CognitionConfig {
     /** 是否注入人格块（文件存在才生效），默认 true。 */
     personaEnabled?: boolean;
     /**
+     * 是否开启「模型自己的 context 注记」（CTX-13）。**默认关闭**。
+     *
+     * 开了之后模型可以调 `cognition_context action=note` 往自己的 hidden note 里
+     * 追加「这段该保留 / 这段可以丢」这类自我提醒。
+     *
+     * **为什么默认关闭**（Self-Managed Context 的实测提醒）：
+     * `Self-management delegates a decision, so gains scale with the model's ability
+     * to make it. A smaller model edited less often, skipped editing entirely on many
+     * tasks`——能力弱的模型根本不会用这个工具，那时它只是个占位。
+     *
+     * 开了也不增加系统提示长度（注记走 hidden note，见 CTX-02）。
+     */
+    contextNotesEnabled?: boolean;
+    /**
      * 是否开启风格指纹（S4）。
      *
      * 默认开启，但**只落统计量、不落原文**：记录的是平均句长、语气词频率这类数字，
