@@ -42,7 +42,6 @@ export interface MemoryAnchor {
     /** 逐字引文（支撑这条记忆的原文片段）。 */
     readonly quote: string;
 }
-/** 一条不可变记忆事实。内容字段创建后不再改写（闭合区间时整体替换为新对象）。 */
 export interface TemporalFact {
     readonly id: string;
     /** 冲突检测的归一化主题键。 */
@@ -116,6 +115,31 @@ export interface TemporalFact {
     /** 写入通道：agent_tool / ui / import / reflection。 */
     readonly origin?: WriteOrigin;
     readonly lastAccessedAt: number;
+    /**
+     * 关联记忆（MEM-15：A-MEM 的 Zettelkasten 建链）。
+     *
+     * 依据 arXiv:2502.12110（A-MEM，NeurIPS 2025）：
+     * `Zettelkasten-inspired, note-based agent memory that dynamically links notes and
+     * updates historical note attributes ('memory evolution')`。
+     *
+     * **只加链、不改内容**——同一篇明确警告 `don't silently rewrite high-influence
+     * memories`，这也是我们「沉积层绝不回写事实」禁令的来源。建链是纯元数据，
+     * 不参与 hash（改链不该改变记忆的身份）。
+     */
+    readonly links?: readonly MemoryLink[];
+}
+/**
+ * 一条出链。权重给 MEM-17 的检索传播用（简化版 HippoRAG PPR：
+ * `personalized PageRank` 做单步多跳，见 arXiv:2405.14831）。
+ */
+export interface MemoryLink {
+    /** 目标记忆 id。 */
+    readonly to: string;
+    /** 权重 0..1：建链时 = 相似度；共现强化后累加封顶。 */
+    readonly weight: number;
+    /** 建链原因：同主题 / 内容相似。 */
+    readonly kind: 'same-subject' | 'similar';
+    readonly at: number;
 }
 /** 兼容旧命名：外部文档里把这条记录叫 MemoryNode。 */
 export type MemoryNode = TemporalFact;
@@ -174,6 +198,17 @@ export interface RecallOptions {
      * 传 false 可关掉（历史回溯类调用应关掉，它要的正是各版本）。
      */
     dedupeSubject?: boolean;
+    /**
+     * 沿链做一跳传播（MEM-17，默认 true）。
+     *
+     * 依据 HippoRAG（arXiv:2405.14831）：`personalized PageRank` 单步多跳检索。
+     * 这里做的是它的简化版：同一次检索里，互为邻居的命中互相加分，
+     * 邻居没被直接命中的话按传播分拉进来（最多补 limit/2 条）。
+     *
+     * 关掉的办法：传 false。纯精确匹配类调用（比如按 id 查）应该关掉，
+     * 否则会把不相关的邻居也带进来。
+     */
+    propagateLinks?: boolean;
     /**
      * 作用域过滤。
      *   'all'（默认）→ 不过滤，保持旧行为
@@ -399,6 +434,20 @@ export declare class TemporalMemoryStore {
      * 当本次写入通过 `supersedes` 把某条旧事实的 validTo 闭合时，它为 true。
      */
     ingest(input: IngestInput): IngestResult;
+    /**
+     * 写入时建链（MEM-15，A-MEM 的 Zettelkasten 思路）。
+     *
+     * 判据（确定性，不调 LLM——零依赖 + 成本）：
+     * - **同 subject**：直接建链（同类事实天然相关）
+     * - **内容相似度 ≥ LINK_SIMILARITY_THRESHOLD**：建 similar 链
+     *
+     * **双向**：A 链 B 时 B 也链 A，否则传播只能单向，PPR 那套就不成立。
+     * **每条最多 MAX_LINKS_PER_FACT 条**：防止链爆炸（A-MEM 也没让人无限连）。
+     * **只加 links、绝不改 content**——A-MEM 原文警告 `don't silently rewrite
+     * high-influence memories`。
+     * **失败不影响写入**：链是锦上添花，不是写入前提。
+     */
+    buildLinks(fact: TemporalFact): void;
     get(id: string): TemporalFact | undefined;
     /**
      * 写入前的「候选冲突」提示：同主题下语义相近的活事实。

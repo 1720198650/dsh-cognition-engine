@@ -5909,6 +5909,51 @@ async function main(): Promise<void> {
     rmSync(file, { force: true });
   });
   /* ---------------------------------------------------------------- */
+  section('[93] MEM-15/17：记忆建链 + 检索传播');
+
+  await test('同 subject 写入时互建双向链', () => {
+    const store = new TemporalMemoryStore({ now: () => 40_000 });
+    const a = store.ingest({ content: '发版流程：先跑完整测试', subject: '发布' });
+    const b = store.ingest({ content: '发版流程：再打包上传', subject: '发布' });
+    const aAfter = store.get(a.id)!;
+    const bAfter = store.get(b.id)!;
+    assert.ok((aAfter.links ?? []).some((l) => l.to === b.id), 'A 应链到 B');
+    assert.ok((bAfter.links ?? []).some((l) => l.to === a.id), 'B 应链到 A（双向）');
+    const linkAB = (aAfter.links ?? []).find((l) => l.to === b.id)!;
+    assert.equal(linkAB.kind, 'same-subject');
+    assert.ok(linkAB.weight >= 0.5, '同主题权重应 ≥ 0.5');
+  });
+
+  await test('建链只加 links，不改内容（A-MEM 的警告）', () => {
+    const store = new TemporalMemoryStore({ now: () => 41_000 });
+    const a = store.ingest({ content: '相片按站分组命名', subject: '相片' });
+    const before = a.content;
+    store.ingest({ content: '相片一格一图每行标题', subject: '相片' });
+    assert.equal(store.get(a.id)!.content, before, '内容一字不改');
+  });
+
+  await test('links 能序列化并恢复', () => {
+    const store = new TemporalMemoryStore({ now: () => 42_000 });
+    const a = store.ingest({ content: '配置：数据库连接串在环境变量', subject: '配置' });
+    store.ingest({ content: '配置：密钥也从环境变量读', subject: '配置' });
+    const serialized = store.serialize();
+    const restored = new TemporalMemoryStore({ now: () => 42_000 });
+    restored.restore(serialized);
+    const aRestored = restored.get(a.id)!;
+    assert.ok((aRestored.links ?? []).length > 0, '恢复后 links 还在');
+  });
+
+  await test('propagateLinks:false 时不拉邻居；默认会把邻居拉进来', () => {
+    const store = new TemporalMemoryStore({ now: () => 43_000 });
+    const a = store.ingest({ content: '变电站相片 清洗前状态 记录', subject: '相片' });
+    store.ingest({ content: '变电站相片 清洗后状态 记录', subject: '相片' });
+    const withProp = store.recall('清洗前', { limit: 5 });
+    const withoutProp = store.recall('清洗前', { limit: 5, propagateLinks: false });
+    assert.ok(withProp.length >= withoutProp.length, '开启传播不该比关闭更少');
+    assert.ok(withProp.some((h) => h.fact.id === a.id), 'A 应被命中');
+  });
+
+  /* ---------------------------------------------------------------- */
 
   console.log('');
   if (failures.length === 0) {
@@ -5927,6 +5972,7 @@ await main();
 
 // 测试产物全部在系统临时目录，跑完即删，不在仓库留垃圾
 rmSync(TEST_TMP, { recursive: true, force: true });
+
 
 
 

@@ -50,6 +50,13 @@ export interface MemoryAnchor {
 }
 
 /** 一条不可变记忆事实。内容字段创建后不再改写（闭合区间时整体替换为新对象）。 */
+/** MEM-15：建链的相似度门槛。低于这个值不算「相关」。 */
+const LINK_SIMILARITY_THRESHOLD = 0.35;
+/** MEM-15：每条记忆最多保留多少条出链（防止链爆炸）。 */
+const MAX_LINKS_PER_FACT = 8;
+/** MEM-17：检索传播系数——邻居得分 = 命中得分 × 链权重 × 这个系数。 */
+const LINK_PROPAGATION_FACTOR = 0.15;
+
 export interface TemporalFact {
   readonly id: string;
   /** 冲突检测的归一化主题键。 */
@@ -123,6 +130,32 @@ export interface TemporalFact {
   /** 写入通道：agent_tool / ui / import / reflection。 */
   readonly origin?: WriteOrigin;
   readonly lastAccessedAt: number;
+  /**
+   * 关联记忆（MEM-15：A-MEM 的 Zettelkasten 建链）。
+   *
+   * 依据 arXiv:2502.12110（A-MEM，NeurIPS 2025）：
+   * `Zettelkasten-inspired, note-based agent memory that dynamically links notes and
+   * updates historical note attributes ('memory evolution')`。
+   *
+   * **只加链、不改内容**——同一篇明确警告 `don't silently rewrite high-influence
+   * memories`，这也是我们「沉积层绝不回写事实」禁令的来源。建链是纯元数据，
+   * 不参与 hash（改链不该改变记忆的身份）。
+   */
+  readonly links?: readonly MemoryLink[];
+}
+
+/**
+ * 一条出链。权重给 MEM-17 的检索传播用（简化版 HippoRAG PPR：
+ * `personalized PageRank` 做单步多跳，见 arXiv:2405.14831）。
+ */
+export interface MemoryLink {
+  /** 目标记忆 id。 */
+  readonly to: string;
+  /** 权重 0..1：建链时 = 相似度；共现强化后累加封顶。 */
+  readonly weight: number;
+  /** 建链原因：同主题 / 内容相似。 */
+  readonly kind: 'same-subject' | 'similar';
+  readonly at: number;
 }
 
 /** 兼容旧命名：外部文档里把这条记录叫 MemoryNode。 */
@@ -185,6 +218,17 @@ export interface RecallOptions {
    * 传 false 可关掉（历史回溯类调用应关掉，它要的正是各版本）。
    */
   dedupeSubject?: boolean;
+  /**
+   * 沿链做一跳传播（MEM-17，默认 true）。
+   *
+   * 依据 HippoRAG（arXiv:2405.14831）：`personalized PageRank` 单步多跳检索。
+   * 这里做的是它的简化版：同一次检索里，互为邻居的命中互相加分，
+   * 邻居没被直接命中的话按传播分拉进来（最多补 limit/2 条）。
+   *
+   * 关掉的办法：传 false。纯精确匹配类调用（比如按 id 查）应该关掉，
+   * 否则会把不相关的邻居也带进来。
+   */
+  propagateLinks?: boolean;
   /**
    * 作用域过滤。
    *   'all'（默认）→ 不过滤，保持旧行为
@@ -731,6 +775,8 @@ export class TemporalMemoryStore {
     const bucket = this.bySubject.get(fact.subject) ?? new Set<string>();
     bucket.add(fact.id);
     this.bySubject.set(fact.subject, bucket);
+    // MEM-15：写入时建链（只加 links，不改内容）。失败不影响写入。
+    this.buildLinks(fact);
 
     let onConflictTriggered = false;
     if (effectiveSupersedes !== undefined) {
@@ -746,6 +792,65 @@ export class TemporalMemoryStore {
 
     const stored = this.facts.get(fact.id) ?? fact;
     return { ...stored, onConflictTriggered, ...(autoSuperseded === undefined ? {} : { autoSuperseded }) };
+  }
+
+  /**
+   * 写入时建链（MEM-15，A-MEM 的 Zettelkasten 思路）。
+   *
+   * 判据（确定性，不调 LLM——零依赖 + 成本）：
+   * - **同 subject**：直接建链（同类事实天然相关）
+   * - **内容相似度 ≥ LINK_SIMILARITY_THRESHOLD**：建 similar 链
+   *
+   * **双向**：A 链 B 时 B 也链 A，否则传播只能单向，PPR 那套就不成立。
+   * **每条最多 MAX_LINKS_PER_FACT 条**：防止链爆炸（A-MEM 也没让人无限连）。
+   * **只加 links、绝不改 content**——A-MEM 原文警告 `don't silently rewrite
+   * high-influence memories`。
+   * **失败不影响写入**：链是锦上添花，不是写入前提。
+   */
+  buildLinks(fact: TemporalFact): void {
+    try {
+      const candidates: Array<{ id: string; sim: number; kind: 'same-subject' | 'similar' }> = [];
+      for (const other of this.facts.values()) {
+        if (other.id === fact.id) continue;
+        if (other.deletedAt !== undefined || other.supersededAt !== null || other.archived === true) continue;
+        const sameSubject = other.subject === fact.subject;
+        const sim = textSimilarity(fact.content, other.content);
+        if (sameSubject || sim >= LINK_SIMILARITY_THRESHOLD) {
+          candidates.push({
+            id: other.id,
+            sim: sameSubject ? Math.max(sim, 0.5) : sim,
+            kind: sameSubject ? 'same-subject' : 'similar',
+          });
+        }
+      }
+      if (candidates.length === 0) return;
+      candidates.sort((a, b) => b.sim - a.sim);
+      const top = candidates.slice(0, MAX_LINKS_PER_FACT);
+      const at = this.clock();
+      const self = this.facts.get(fact.id);
+      if (self === undefined) return;
+      const outLinks = top.map((c) => ({
+        to: c.id,
+        weight: Math.min(1, Math.max(0, c.sim)),
+        kind: c.kind,
+        at,
+      }));
+      this.facts.set(fact.id, Object.freeze({ ...self, links: Object.freeze(outLinks) }));
+      // 双向：对方也链回来
+      for (const c of top) {
+        const other = this.facts.get(c.id);
+        if (other === undefined) continue;
+        const existing = [...(other.links ?? [])];
+        const back = { to: fact.id, weight: Math.min(1, Math.max(0, c.sim)), kind: c.kind, at };
+        const idx = existing.findIndex((link) => link.to === fact.id);
+        if (idx >= 0) existing[idx] = back;
+        else existing.push(back);
+        const trimmed = existing.sort((a, b) => b.weight - a.weight).slice(0, MAX_LINKS_PER_FACT);
+        this.facts.set(c.id, Object.freeze({ ...other, links: Object.freeze(trimmed) }));
+      }
+    } catch {
+      /* 建链失败不影响写入 */
+    }
   }
 
   get(id: string): TemporalFact | undefined {
@@ -970,6 +1075,46 @@ export class TemporalMemoryStore {
         0.1 * (fact.activation / (1 + fact.activation));
       if (score < minScore) continue;
       hits.push({ fact, score, similarity, decay });
+    }
+
+    // MEM-17：沿链做一跳传播（简化 HippoRAG PPR，arXiv:2405.14831）。
+    //
+    // 为什么只一跳：HippoRAG 原文是 `Static graph at query time`，多跳在纯内存
+    // map 上代价线性增长、收益递减。一跳已能把「同主题/高相似的关联记忆」拉进结果，
+    // 正是 A-MEM（arXiv:2502.12110）建链想要的效果。
+    //
+    // 两个动作：① 已有命中互为邻居 → 互相加分；② 邻居没被直接命中 → 按传播分拉进来。
+    // 都可以用 options.propagateLinks = false 关掉。
+    if (options.propagateLinks !== false && hits.length > 0) {
+      const byId = new Map(hits.map((hit) => [hit.fact.id, hit]));
+      const boosts = new Map<string, number>();
+      for (const hit of hits) {
+        for (const link of hit.fact.links ?? []) {
+          const add = hit.score * link.weight * LINK_PROPAGATION_FACTOR;
+          if (add <= 0) continue;
+          boosts.set(link.to, Math.max(boosts.get(link.to) ?? 0, add));
+        }
+      }
+      let pulled = 0;
+      const pullCap = Math.max(1, Math.floor(limit / 2));
+      for (const [id, add] of boosts) {
+        const existing = byId.get(id);
+        if (existing !== undefined) {
+          existing.score = Math.min(1, existing.score + add);
+          continue;
+        }
+        // 拉入新邻居：要过可见性 + 上限，别喧宾夺主
+        if (pulled >= pullCap) continue;
+        const fact = this.facts.get(id);
+        if (fact === undefined) continue;
+        if (!this.visible(fact, mode, options, now)) continue;
+        if (!this.visibleByScope(fact, options)) continue;
+        if (options.subject !== undefined && fact.subject !== options.subject) continue;
+        const pulledHit: RecallHit = { fact, score: Math.min(1, add), similarity: 0, decay: this.decay(fact, now) };
+        hits.push(pulledHit);
+        byId.set(id, pulledHit);
+        pulled += 1;
+      }
     }
 
     hits.sort((a, b) => b.score - a.score || b.fact.validFrom - a.fact.validFrom);
@@ -1392,6 +1537,10 @@ export class TemporalMemoryStore {
     for (const raw of facts) {
       const fact: TemporalFact = Object.freeze({
         ...raw,
+        // MEM-15：老状态文件没有 links 字段；有就冻结，保持只读语义。
+        ...(Array.isArray(raw.links)
+          ? { links: Object.freeze(raw.links.map((link) => Object.freeze({ ...link }))) }
+          : {}),
         tags: Object.freeze([...(raw.tags ?? [])]),
         // 老状态文件没有 topicIds 字段，补空数组保持向后兼容
         topicIds: Object.freeze([...(raw.topicIds ?? [])]),
@@ -1457,3 +1606,4 @@ export class TemporalMemoryStore {
     return undefined;
   }
 }
+
