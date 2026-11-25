@@ -140,3 +140,6 @@
 | **OPS-03** | **读失败不许报「没有」**：5 处 catch → '' 改成显式标记（固定文本，不毁 cache） | ✅ **不误报已验证** | arXiv:2606.14589（22 起事故元模式=错误信号从未浮出）；futureagi（swallowed tool failure）；CNCF（plausible-looking but subtly wrong） | 正常路径无标记、audit read.failure=0；**真实失败路径未做破坏性注入** |
 | **OPS-04** | **判定没落上要能看见**：markVerdict 返回 {ruleIds, outcome}；新增 pendingReport + /injection/reconcile | ✅ **已验证** | 博客规则 4（maybe posted）；分布式事务「幂等+状态机+对账」；src-53 Claude Code 状态悬挂修复 | 真实数据 448 条：pending 35 / **pendingStale 1** / scored 33 / neutral 380 |
 
+
+| **OPS-05** | **注入记录必须与正文一致**：enderSectionCached 的两次渲染合并成一次；index 模式补上主题过滤 | ✅ **已验证** | 《Context Truncation》observation log ≠ model receives；《Logging requirements》If it is not logged, it did not happen；VERUM 审计要反映实际做的 | index 漏报已实测复现并修复；主路径未复现多报（如实标注） |
+

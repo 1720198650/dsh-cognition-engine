@@ -497,8 +497,9 @@
 |---|---|---|---|---|---|
 | **OPS-03** | **读失败不许报「没有」**：`sourceHint` 的 `catch { return '' }`（index.ts:1991）改成显式标记；全仓 `catch → ''` 排查 | Anthropic 博客规则 2：`If an MCP server is down … reports "nothing new."`——**我们正在犯** | **E1** | 0.5 天 | ✅ **已验证（不误报）** |
 | **OPS-04** | **记账加「尝试→确认」**：`markVerdict` 失败标 `maybe` 不留 `pending`；超窗口未确认的要在面板可见 | 博客规则 4；**实测 3498 行里 3089 条 pending（88.3%）** | **E1** | 1 天 | ✅ **已验证** |
-| **OPS-05** | **注入前复核**：准则必须仍 active 且未被 superseded；顺带加「今天会被用到吗」判据 | 博客规则 3：`One stale "still waiting on you" costs more trust than ten missing items` | **E1** | 0.5 天 | 待做 |
+| **OPS-05** | **注入前复核**：准则必须仍 active 且未被 superseded；顺带加「今天会被用到吗」判据 | 博客规则 3：`One stale "still waiting on you" costs more trust than ten missing items` | **E1** | 0.5 天 | ✅ **已验证** |
 | **OPS-06** | **每轮成本上限**：撞上限 **pause 不 fail**；起始 3~5 倍正常；金额字符串、单位分 | 博客规则 6 三条设计细节 | **E1** | 0.5 天 | 待做 |
 | **PER-22** | **人格偏差审计**：五维度 `punishment/empathy/escalation/instruction/blame`，镜像对照 | **E3（迁移）** GAMA-Bench：10 模型稳定的 `male-disadvantaging asymmetry`；但测的是性别偏差，不是人格设定 | **E3** | 1 天 | 待做 |
 | **PER-23** | **人格效果 A/B**：自己模型上量「加 persona vs 不加」，不信自报 | **E1** Persona effect：GPT-4o **−0.112**、LLaMA-3.2-1B **−0.078**、GPT-5 **+0.065**、Gemini **+0.077**；Personality Illusion：`Dissociation Between Self-Reports & Behavior` | **E1** | 0.5 天 | 待做 |
+
 
