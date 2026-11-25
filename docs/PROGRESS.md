@@ -143,3 +143,6 @@
 
 | **OPS-05** | **注入记录必须与正文一致**：enderSectionCached 的两次渲染合并成一次；index 模式补上主题过滤 | ✅ **已验证** | 《Context Truncation》observation log ≠ model receives；《Logging requirements》If it is not logged, it did not happen；VERUM 审计要反映实际做的 | index 漏报已实测复现并修复；主路径未复现多报（如实标注） |
 
+
+| **CLN-06** | **按会话级联清派生数据**：只删 injection/register/style 三个会话维度文件，不碰记忆/准则/资料/审计 | ✅ **dryRun 已验证** | kandev「purge every attributable category」；crewship「reason 必填、不碰别的 workspace」；right-to-erasure 三步；hermes「active 不删」 | 四条护栏全验证；真实删除只靠单测（不拿真实数据试不可逆） |
+

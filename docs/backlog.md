@@ -436,7 +436,7 @@
 | id | 事项 | 依据 | 等级 | 成本 | 状态 |
 |---|---|---|---|---|---|
 | **CLN-05** | **日志裁剪**：`injection/register/style.jsonl` 按「保留最近 N 天 + 最多 N 条」裁剪。**但还在 `pending` 的注入行不能删**——那会让归因断链 | Dual-Layer 2608.22215：`leading to memory bloat and degraded access`。实测 cognition-injection.jsonl **3476 行 / 599.5 KB，只 append 不裁剪**（`keepRecent` 是内存数，不管磁盘） | **E1** | 0.5 天 | ✅ **已验证** |
-| **CLN-06** | **级联清理**：`/purge/session?sessionId=` 清掉该会话在我们所有文件里的痕迹（注入/register/style 的行 + `scope:'session'` 的段落记忆） | Always-On 2606.30306：`a delete cascades to derived state`；2609.36414 删除定义：`deletion is correct if a message, along with all messages derived from it by the LLM, is removed` | **E1** | 1 天 | 待做 |
+| **CLN-06** | **级联清理**：`/purge/session?sessionId=` 清掉该会话在我们所有文件里的痕迹（注入/register/style 的行 + `scope:'session'` 的段落记忆） | Always-On 2606.30306：`a delete cascades to derived state`；2609.36414 删除定义：`deletion is correct if a message, along with all messages derived from it by the LLM, is removed` | **E1** | 1 天 | ✅ **已验证（dryRun）** |
 | **CLN-07** | **真删记忆**：`purge/memory?id=` 从 state.json 物理移除，不只是打 `deletedAt` 标记。**删前自动备份**（复用 OPS-01） | **2609.36414（E1）**：`current LLMs fail to delete such information — even when they claim to have forgotten it` | **E1** | 1 天 | 待做 |
 | **CLN-08** | **脱敏**：把 jsonl 里密钥形状的字符串替换成 `[REDACTED:…lenNN]`；逐帧处理、写回前备份、写回后全量重读验证、失败回滚 | FSFM 2604.20300 三维度之 security：`active forgetting of malicious inputs, sensitive data, and privacy-compromising content` | **E1** | 1 天 | 待做（预防性，尚无实际密钥入日志） |
 
@@ -501,5 +501,6 @@
 | **OPS-06** | **每轮成本上限**：撞上限 **pause 不 fail**；起始 3~5 倍正常；金额字符串、单位分 | 博客规则 6 三条设计细节 | **E1** | 0.5 天 | 待做 |
 | **PER-22** | **人格偏差审计**：五维度 `punishment/empathy/escalation/instruction/blame`，镜像对照 | **E3（迁移）** GAMA-Bench：10 模型稳定的 `male-disadvantaging asymmetry`；但测的是性别偏差，不是人格设定 | **E3** | 1 天 | 待做 |
 | **PER-23** | **人格效果 A/B**：自己模型上量「加 persona vs 不加」，不信自报 | **E1** Persona effect：GPT-4o **−0.112**、LLaMA-3.2-1B **−0.078**、GPT-5 **+0.065**、Gemini **+0.077**；Personality Illusion：`Dissociation Between Self-Reports & Behavior` | **E1** | 0.5 天 | 待做 |
+
 
 
