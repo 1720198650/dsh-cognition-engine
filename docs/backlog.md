@@ -415,7 +415,7 @@
 |---|---|---|---|---|---|
 | **MOD-11 补充** | **退化防护**：MOD-11 原来只学「出手后」的信号，改用论文的回溯扫描——用户在我没出手之后反复做同一操作/卡住/主动问 AI，就把那次「没出手」标成 `missedOpportunity` 负反馈 | **2611.13457 §3.3 原文**：`relying solely on these signals risks a degenerate policy in which O learns to intervene less frequently and receives fewer signals` | **E1** | +0.5 天 | 待做（并入 MOD-11） |
 | **LRN-10 改造** | **对比证据**：纠正发生时，不只记「这次错」，还要找**时间相邻的、你认可过的那次**，配成对比再提炼规则 | 同上 §3.3：`Incorrectly predicted examples are selected and augmented with temporally adjacent correctly predicted examples to provide contrastive evidence` | **E1** | 1.5→2 天 | 待做（改造 LRN-10） |
-| **MEM-20** | **双检索原语**：注入时同时取「最近 k 条观察（按时间，不看相似度）」+「语义最相关 k 条命题」 | 同上 §3.2：`two logical primitives: temporal retrieval and semantic retrieval … k most recent … together with the k propositions most semantically relevant`。**我们现在只有语义（BM25），最近的反而可能进不来** | **E1** | 0.5 天 | 待做 |
+| **MEM-20** | **双检索原语**：注入时同时取「最近 k 条观察（按时间，不看相似度）」+「语义最相关 k 条命题」 | 同上 §3.2：`two logical primitives: temporal retrieval and semantic retrieval … k most recent … together with the k propositions most semantically relevant`。**我们现在只有语义（BM25），最近的反而可能进不来** | **E1** | 0.5 天 | ✅ **已验证** |
 | **CTX-06 改造** | 段落摘要改**四字段**：observation（本段在做什么）/ user intent（当时想达成什么）/ rationale（为什么这么做）/ outcome | 同上 §3.1：`o_t` 四字段 `observation / user intent / rationale / y_t` | **E1** | 1.5→2 天 | 待做（改造 CTX-06） |
 | **UNIFY-01 补充** | **观察 vs 命题分两层**：observation（时间戳事件，会衰减）+ proposition（由多个观察支撑的规律，不衰减），边表示「这个命题由这些观察支撑」；新命题产生时检索 top-k 相似命题判断「新建 vs 修订」 | 同上 §3.2：`bipartite graph … timestamped Observer outputs` 与 `higher-level user propositions`，`edges connect p_i to the observations that provide evidence for it`。**我们 179 条是扁平的，事件和规律同池抢召回** | **E1** | 含 UNIFY-01 | 待做（并入） |
 
@@ -501,6 +501,7 @@
 | **OPS-06** | **每轮成本上限**：撞上限 **pause 不 fail**；起始 3~5 倍正常；金额字符串、单位分 | 博客规则 6 三条设计细节 | **E1** | 0.5 天 | 待做 |
 | **PER-22** | **人格偏差审计**：五维度 `punishment/empathy/escalation/instruction/blame`，镜像对照 | **E3（迁移）** GAMA-Bench：10 模型稳定的 `male-disadvantaging asymmetry`；但测的是性别偏差，不是人格设定 | **E3** | 1 天 | 待做 |
 | **PER-23** | **人格效果 A/B**：自己模型上量「加 persona vs 不加」，不信自报 | **E1** Persona effect：GPT-4o **−0.112**、LLaMA-3.2-1B **−0.078**、GPT-5 **+0.065**、Gemini **+0.077**；Personality Illusion：`Dissociation Between Self-Reports & Behavior` | **E1** | 0.5 天 | 待做 |
+
 
 
 
