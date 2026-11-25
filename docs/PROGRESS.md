@@ -149,3 +149,6 @@
 
 | **CLN-07** | **真删一条记忆**：物理移除 + 沿 sourceIds 让派生准则 orphaned + 泄漏验证；顺带修 emove() 漏 TMS | ✅ **dryRun 已验证** | 2609.36414「删除=消息+所有派生物都移除」「软删只是 expired」；MemoryOps「承诺不再影响答案，不承诺物理清盘」；ICO 备份 beyond use | TMS 单测；护栏/幂等/dryRun 端到端；真实删除未做（不可逆） |
 
+
+| **CLN-08** | **历史日志脱敏**：字段级替换密钥→占位符；日志专用规则（不认卡号）+ 跳过 url/at 等字段；不含 audit 与资料原文 | ✅ **已验证（已执行）** | CWE-532（Twitter 2018 明文密码进日志）；OWASP Logging Cheat Sheet；safeguard.sh「日志里的秘密活得比秘密长」 | dryRun 抓出 3 个误伤并修规则；执行后 37 行不变、residual=0 |
+
