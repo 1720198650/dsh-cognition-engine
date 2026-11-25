@@ -1,4 +1,4 @@
-/**
+﻿/**
  * src/index.ts — cognition-engine 的 DSH（Cordis）插件总入口
  *
  * 导出形式：`export function apply(ctx, config)` + `export const inject = ['tools']`。
@@ -79,6 +79,7 @@ import { PlaybookStore } from './playbook.ts';
 import { TopicStore } from './topics.ts';
 import { buildDistillPrompt, parseDistillResult } from './distill.ts';
 import { createBackup, listBackups, pruneBackups, restoreBackup } from './backup.ts';
+import { backupFileBeside, purgeJsonlBySession, validateSessionId, verifySessionGone } from './purge.ts';
 import { buildSegmentPrompt, parseSegmentDigest, renderSegment } from './segment.ts';
 import { pickEffort } from './effort.ts';
 import { READ_FAILURE_OP, UNAVAILABLE_MARK, unavailableLine } from './read_failure.ts';
@@ -4204,6 +4205,120 @@ installToolGate();
     { method: 'POST', requireAuth: explicitLock },
   );
 
+  /**
+   * 按会话清掉我们自己的派生数据（CLN-06）。
+   *
+   * 只删三个带 sessionId 的文件；**记忆/准则/资料/审计一律不碰**——
+   * 前三个是跨会话资产，审计是「发生过什么」的账（VERUM：No deletes, no mutations）。
+   * 删除这件事本身会 append 一条 audit，所以「删过」仍有据可查。
+   *
+   * 依据见 src/purge.ts 顶部注释（kandev / crewship / right-to-erasure / hermes）。
+   */
+  route(
+    '/cognition-engine/purge/session',
+    async (url) => {
+      const sessionId = (url.searchParams.get('sessionId') ?? '').trim();
+      const reason = (url.searchParams.get('reason') ?? '').trim();
+      const dryRun = url.searchParams.get('dryRun') === 'true';
+
+      // 护栏 1：sessionId 必须匹配格式（session-purge 的第一条护栏）
+      const valid = validateSessionId(sessionId);
+      if (!valid.ok) throw new Error(valid.reason);
+      // 护栏 2：reason 必填（crewship：空理由要 400，删数据要留为什么删）
+      if (reason.length < 4) throw new Error('必须给 reason（≥4 字）：删数据要留下为什么删');
+      // 护栏 3：当前活跃会话拒绝（hermes：active 的 never a candidate）
+      if (sessionId === lastSessionId) throw new Error('拒绝：这是当前活跃会话，不能删它自己的派生数据');
+
+      const root = dataDir();
+      const targets = [
+        join(root, 'cognition-injection.jsonl'),
+        join(root, 'cognition-register.jsonl'),
+        join(root, 'cognition-style.jsonl'),
+      ];
+
+      // dryRun：只算不写
+      if (dryRun) {
+        const preview = targets.map((file) => purgeJsonlBySession(file, sessionId, { dryRun: true }));
+        const total = preview.reduce((sum, item) => sum + item.removed, 0);
+        return {
+          ok: true,
+          dryRun: true,
+          sessionId,
+          reason,
+          totalRemoved: total,
+          files: preview,
+          note: total === 0 ? '这个会话在我们这里没有派生数据' : `会删 ${total} 行`,
+        };
+      }
+
+      // 先落盘，再备份（跟 OPS-01 同一个坑：先备份会漏掉内存态）
+      await Promise.all([
+        stateStore.flush().catch(() => undefined),
+        playbook.flush().catch(() => undefined),
+        topics.flush().catch(() => undefined),
+      ]);
+      try {
+        gaps.flush();
+      } catch {
+        /* 单个 store 落盘失败不该挡住备份 */
+      }
+      let wholeBackup = '';
+      try {
+        wholeBackup = createBackup({ dataDir: root, backupDir: backupDir() }).entry.name;
+      } catch {
+        /* 整库备份失败要继续报，不能假装成功 */
+      }
+      const fileBackups: string[] = [];
+      for (const file of targets) {
+        const made = backupFileBeside(file);
+        if (made !== null) fileBackups.push(made);
+      }
+
+      const results = targets.map((file) => purgeJsonlBySession(file, sessionId));
+      // right-to-erasure 第 3 步：删完要重读验证没有残留
+      const verification = targets.map((file) => ({ file, ...verifySessionGone(file, sessionId) }));
+      const totalRemoved = results.reduce((sum, item) => sum + item.removed, 0);
+      const residual = verification.reduce((sum, item) => sum + (item.residual === -1 ? 1 : Math.max(0, item.residual)), 0);
+      const errors = results.filter((item) => item.error !== undefined);
+
+      // 审计：删过这件事本身要留痕（但不记录被删内容的任何细节）
+      try {
+        audit.append({
+          op: 'purge.session',
+          id: sessionId,
+          subject: 'session-purge',
+          origin: 'user',
+          detail: `reason=${reason} removed=${totalRemoved} residual=${residual} errors=${errors.length}`,
+        });
+        audit.flush();
+      } catch {
+        /* 留痕失败不挡删除结果返回 */
+      }
+
+      return {
+        ok: errors.length === 0 && residual === 0,
+        dryRun: false,
+        sessionId,
+        reason,
+        totalRemoved,
+        files: results,
+        verification,
+        residual,
+        backup: {
+          whole: wholeBackup === '' ? '整库备份失败' : wholeBackup,
+          perFile: fileBackups,
+        },
+        note:
+          residual > 0
+            ? `有 ${residual} 行没删干净，检查上面 verification`
+            : totalRemoved === 0
+              ? '这个会话在我们这里没有派生数据（幂等：删不存在的会话不算失败）'
+              : `已删 ${totalRemoved} 行，重读确认无残留`,
+      };
+    },
+    { method: 'POST', requireAuth: explicitLock },
+  );
+
   route('/cognition-engine/backup/list', () => ({
     dir: backupDir(),
     keep: backupKeep,
@@ -6807,6 +6922,7 @@ installToolGate();
   );
   return disposeAll;
 }
+
 
 
 
