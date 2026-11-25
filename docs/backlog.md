@@ -463,3 +463,26 @@
 
 
 
+
+## 三十、人格与立场可自定义（2026-11-25）
+
+> 用户要求：「宿主立场和 persona 改成能自定义的，合并进升级计划人格部分」。
+>
+> **先说现状**（查了代码，不是猜的）：
+> - **persona 已经能改**：面板「人格」页签 → `propose(by=user)` → `confirm` 两步；
+>   `cognition-persona.json` 里 `blocks.persona.value` / `blocks.human.value` 都是可编辑正文。
+> - **stance 已经能加能删**：`/stance/list` `/stance/add` `/stance/remove`，面板也调了这三个接口。
+> - **但有四处硬伤，让「自定义」名不副实**，见下。
+>
+> **关键分歧（按立场必须先说明）**：`lockedPhrases` 里有
+> 「不编造事实，不替你臆测需求」和「发版、推送、删数据这类不可逆的事，先问再做」——
+> **后者是我的安全底线**。把它开放给用户改，等于允许关掉「不可逆操作先问」这条。
+> 处理方式不是拒绝，是**默认锁 + 显式解锁 + 留审计 + 可回滚**：
+> 用户有控制权，但每一层都可追溯、可撤回。这一条如果用户不接受「默认锁」，需要他明确说要「默认不锁」。
+
+| id | 事项 | 依据 | 等级 | 成本 | 状态 |
+|---|---|---|---|---|---|
+| **PER-18** | **`lockedPhrases` 从「硬编码不可破」改成「默认锁 + 显式解锁」**：现状是删改命中 lockedPhrases 就拒绝保存（`persona.ts` 第 15 行）。改成：`/persona/propose?unlockLocked=1` 显式解锁后允许改，改动带 `origin=user` 进 history，可用 `/persona/undo` 回滚；解锁动作本身写 audit | **Prompt Security Boundary（runcore）**：`The system prompt has two layers: a core prompt controlled by the runtime, and a personality layer controlled by the user. The boundary between them is a security surface.` 且核心层明确含 `Rules — Don't invent information`（**不可编辑**）。→ 所以边界要显式化、可追溯，而不是简单拆掉 | **E1** | 1 天 | 待做 |
+| **PER-19** | **stance 种子改成可配置 + 删光后不复活**：现状 `if (stance.list().length === 0) { stance.add(...5 条硬编码) }` 每次启动都执行——**用户把 5 条全删了，重启又长回来**。改成：落盘一个 `stanceSeeded` 标记，只在首次种；种子内容可由 `config.stanceSeed` 覆盖 | **这是 bug 不是论文**：用户主动删除的内容不该被程序复活。`prompt-security-boundary` 的同一原则——用户控制的人格层，运行时不该偷偷覆盖 | **A（审计）** | 0.5 天 | 待做 |
+| **PER-20** | **stance 加编辑（update）**：现状只有 `add`/`remove`，改一条得删了重加，id 会变、origin 会丢。`StanceStore.update(id, patch)` + `/stance/update` 路由 + 面板每行加编辑 | 工程必需：`render(maxChars=320)` 是**前 320 字截断**，删了重加会改变顺序、把别的条目挤出注入范围 | **A（审计）** | 0.5 天 | 待做 |
+| **PER-21** | **说明「宿主核心层」改不了**：DSH 自己的 identity / date / capability boundaries 由宿主控制，插件无权改（也不该改）。在 README 和设置页写清这条边界，免得用户以为「自定义人格 = 能改 DSH 的身份和能力声明」 | **Prompt Security Boundary**：核心层 `not user-editable`，理由包括 `Prevents identity spoofing`、`Prevents agents from offering actions they can't execute` | **E1** | 0.25 天 | 待做 |

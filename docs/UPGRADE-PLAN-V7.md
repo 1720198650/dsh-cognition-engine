@@ -1,4 +1,4 @@
-# 升级计划 v7（从 v6 到本轮的全面重排）
+﻿# 升级计划 v7（从 v6 到本轮的全面重排）
 
 > 2026-11-24。**本文取代 v6。**
 >
@@ -133,13 +133,29 @@
 | 31 | **OPS-02** | 变更日志 | 0.5 |
 | 32 | **UNIFY-01** | 统一实体 + **观察/命题二分图层** | 5 |
 
-## M11 · 人格（2.5 天）
+## M11 · 人格与立场可自定义（4.75 天）
 
-| 顺序 | id | 事项 | 成本 |
-|---|---|---|---|
-| 33 | **UNIFY-02** | 人格接双时态 + `origin` → `links` | 1 |
-| 34 | **PER-16** | 人格 snapshot / restore / drift | 1 |
-| 35 | **LRN-09 修正** | pattern 改存人格层 | 0.5 |
+> **用户 2026-11-25 要求**：「宿主立场和 persona 改成能自定义的，合并进升级计划人格部分」。
+>
+> **先说清现状**（查代码得出的，不是猜）：persona 已经有「人格」页签 + `propose→confirm` 两步编辑；
+> stance 已经有 `list/add/remove` 三个接口且面板在用。**所以不是「从零做」，是补四处硬伤。**
+>
+> **一个必须先说的分歧**：`lockedPhrases` 里的「发版、推送、删数据这类不可逆的事，先问再做」
+> 是我的安全底线。开放它 = 允许关掉「不可逆先问」。**我的方案是「默认锁 + 显式解锁 + 留审计 +
+> 可回滚」，不是直接拆。** 如果用户要「默认不锁」，需要他明确说。
+
+| 顺序 | id | 事项 | 成本 | 依据 |
+|---|---|---|---|---|
+| 33 | **UNIFY-02** | 人格接双时态 + `origin` → `links` | 1 | 现有计划 |
+| 34 | **PER-18** | **`lockedPhrases` 默认锁 + 显式解锁**：`?unlockLocked=1` 才允许改，改动进 history 可 undo，解锁动作写 audit | 1 | **E1** Prompt Security Boundary：核心层/人格层边界是 `security surface`，核心层含 `Rules — Don't invent information` 且 `not user-editable` → 边界要显式化、可追溯 |
+| 35 | **PER-19** | **stance 种子可配置 + 删光不复活**：加 `stanceSeeded` 落盘标记，只种一次；种子内容可由 `config.stanceSeed` 覆盖 | 0.5 | **A（审计）**：现状 `if (stance.list().length === 0)` 每次启动都种——用户删光后重启又长回来，这是 bug |
+| 36 | **PER-20** | **stance 加 `update`**：`StanceStore.update(id, patch)` + `/stance/update` + 面板行内编辑 | 0.5 | **A（审计）**：现在只能删了重加，会改 id、丢 origin、打乱 `render(320)` 的截断顺序 |
+| 37 | **PER-16** | 人格 snapshot / restore / drift | 1 | **E1** BRIDGE（ICML 2026）：`latent state drift … can diverge silently across turns`；PNS：`drifting out of character` 与 `reverting to a generic "helpful assistant" register` |
+| 38 | **LRN-09 修正** | pattern 改存人格层 | 0.5 | 现有计划 |
+| 39 | **PER-21** | **写明「宿主核心层改不了」**：DSH 的 identity / date / capability boundaries 由宿主控制，README 与设置页写清，免得用户以为「自定义人格 = 能改 DSH 的身份声明」 | 0.25 | **E1** Prompt Security Boundary：核心层 `not user-editable`，理由含 `Prevents identity spoofing`、`Prevents agents from offering actions they can't execute` |
+
+**为什么 PER-18 排在最前**：它是用户这次要求的核心，而且它牵涉安全边界，必须先定清楚规则再动别的。
+**为什么 PER-16 排在 PER-18 之后**：解锁锁定短语之后，drift 的风险才真正变大——先有回滚能力再加自由度，顺序不能反。
 
 ---
 
@@ -158,9 +174,9 @@
 | **M8** | 能学进去 | 8 | 20.5 |
 | **M9** | 联动闭环 | 3 | 23.5 |
 | **M10** | 统一与留痕 | 6.5 | 30 |
-| **M11** | 人格 | 2.5 | **32.5** |
+| **M11** | 人格与立场可自定义 | 4.75 | **34.75** |
 
-**剩余 32.5 天**（v6 是 36.7 天，减了 4.2 天——因为 CTX-08/02 已并入已验证的 CTX-02，MEM-12/CTX-12 已完成）。
+**剩余 34.75 天**（v6 是 36.7 天，减了 4.2 天——因为 CTX-08/02 已并入已验证的 CTX-02，MEM-12/CTX-12 已完成）。
 
 ---
 
@@ -197,3 +213,4 @@
 | 3 | **CLN-05 日志裁剪** | 0.5 | 磁盘不再无限涨 |
 
 **合计 2 天。**
+
