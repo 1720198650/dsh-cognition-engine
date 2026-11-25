@@ -1,4 +1,4 @@
-﻿# 升级计划 v7（从 v6 到本轮的全面重排）
+# 升级计划 v7（从 v6 到本轮的全面重排）
 
 > 2026-11-24。**本文取代 v6。**
 >
@@ -186,6 +186,30 @@
 > **每次改动都要问一句「失败了会不会静默」**。
 
 ---
+## M13 · 上下文自管（CLM 借鉴，2.5 天）
+
+> 来源：arXiv:2609.37725《Context Language Models》（Rulin Shao 等，2026-09-29）。
+> 全文分析见 `docs/evidence-clm-paper.md`。
+>
+> **这篇直接挑战我们的架构假设**：我们是「外部 harness 算好注什么」，它说
+> `giving LMs unrestricted access to manage their own context outperforms human-designed
+> baselines`（The Bitter Lesson）。**CTX-02/06/10/11 全在它批评的名单里。**
+>
+> **但核心论证我们复现不了**——不能训练模型、零依赖、没有 Bash 通道。
+> 能吸收的是三个更小的东西，**不声称达到它的 11.4%/21.5%**。
+
+| 顺序 | id | 事项 | 成本 | 依据 |
+|---|---|---|---|---|
+| 46 | **CTX-14** | **prefix-reuse 成本核算**：用 usage 里的 `cacheReadTokens`/`cacheWriteTokens` 算出注入导致的 re-prefill 占比，把 CTX-02 的直觉变成可核对的数 | 0.5 | CLM `prefix-reuse FLOPs`：`trajectory-wide inference costs of decoding, prefilling, and re-prefilling` |
+| 47 | **CTX-15** | **CPE 加「归属」维度**：区分「模型没看到」（context 管理问题）与「看到了但推理错」（推理问题） | 0.5 | CLM `ContextBench decouples context management from reasoning and knowledge` |
+| 48 | **CTX-13** | **`cognition_context` 工具**：模型可读自己的 context 注记、尾部追加「保留/可丢」标记、显式重写注记段。**只允许尾部追加，禁止中间编辑** | 1.5 | CLM `context as file` + `re-prefilling after in-the-middle edits`（中间编辑毁缓存） |
+
+**排序理由**：CTX-14（纯测量、零风险）→ CTX-15（评估）→ CTX-13（工具，改动最大）。
+**为什么单开 M13**：这是唯一一组「挑战架构假设」的改动，性质跟能力增强不同——
+其他里程碑是「加功能」，这个是「重新分配控制权」。
+
+---
+
 # 四、总表
 
 | 里程碑 | 内容 | 天数 | 状态 |
@@ -195,15 +219,16 @@
 | **M5** | 分级机制（`GUARD-03` `GUARD-02` `GUARD-04`） | 2 | ✅ **已完成** |
 | — | `OPS-03` 读失败不许报「没有」 | 0.5 | ✅ 已完成 |
 | — | `OPS-04` 判定悬挂可见 | 1 | ✅ 已完成 |
-| **M6** | 数据与注入卫生（`OPS-05` `CLN-06` `CLN-07` `CLN-08`） | 3.5 | ⬜ 剩余 |
-| **M7** | 能查准 | 5.5 | ⬜ 剩余 |
+| **M6** | 数据与注入卫生（`OPS-05` `CLN-06` `CLN-07` `CLN-08`） | 3.5 | ✅ **已完成** |
+| **M7** | 能查准 | 5.5 | 🔄 **进行中**（`MEM-15/17` `MEM-20` 已完成，剩 3.5） |
 | **M8** | 能学进去 | 8 | ⬜ 剩余 |
 | **M9** | 联动闭环 | 3 | ⬜ 剩余 |
 | **M10** | 统一、留痕与运行保障（`MEM-19` `OPS-02` `OPS-06` `UNIFY-01`） | 7 | ⬜ 剩余 |
 | **M11** | 人格与立场可自定义 | 7 | ⬜ 剩余 |
+| **M13** | 上下文自管（CLM 借鉴：`CTX-14` `CTX-15` `CTX-13`） | 2.5 | ⬜ 新增 |
 | **M12** | 自动化可靠性 | — | **已关闭**（`OPS-03/04` 已完成；`OPS-05` 并入 M6；`OPS-06` 并入 M10） |
 
-**已完成 5.5 天；剩余 34 天；v7 总计 39.5 天。**
+**已完成 11 天；剩余 31 天；v7 总计 42 天。**
 
 ---
 # 五、v6 → v7 的四个排序变化

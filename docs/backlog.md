@@ -508,3 +508,17 @@
 
 
 
+
+## 三十二、上下文自管（CLM 论文借鉴，2026-11-25）
+
+> 来源：arXiv:2609.37725《Context Language Models》（Rulin Shao 等）。
+> 全文分析见 `docs/evidence-clm-paper.md`。
+> **核心冲突**：该文说「让模型自己管 context」优于「人类设计的 compaction/offloading/retrieval」（The Bitter Lesson），
+> 而我们的 CTX-02/06/10/11 全在它批评的名单里。但它的核心论证要训练模型，我们复现不了。
+> **能吸收三个更小的东西，不声称达到它的 11.4%/21.5%。**
+
+| id | 事项 | 依据 | 等级 | 成本 | 状态 |
+|---|---|---|---|---|---|
+| **CTX-14** | **prefix-reuse 成本核算**：用 usage 的 `cacheReadTokens`/`cacheWriteTokens` 算注入导致的 re-prefill 占比，把 CTX-02 的直觉变成数 | CLM `prefix-reuse FLOPs`：`trajectory-wide inference costs of decoding, prefilling, and re-prefilling` | **E2** | 0.5 天 | 待做 |
+| **CTX-15** | **CPE 加「归属」维度**：区分「模型没看到」（context 管理）与「看到了但推理错」（推理） | CLM `ContextBench decouples context management from reasoning and knowledge` | **E2** | 0.5 天 | 待做 |
+| **CTX-13** | **`cognition_context` 工具**：模型可读 context 注记、尾部追加「保留/可丢」标记、显式重写注记段。**只允许尾部追加，禁止中间编辑** | CLM `context as file` + `re-prefilling after in-the-middle edits`（中间编辑毁缓存） | **E2** | 1.5 天 | 待做 |
