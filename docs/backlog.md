@@ -152,7 +152,7 @@
 
 | **LRN-08** | **纠正记录加「原输出 / 修订输出」** | **LiveAsset 2611.11560 全文**：读懂意图必须 `interpreting each correction against the agent's preceding and revised outcomes`；其效果优于 **memory / skill / rule-based** 三类基线（我们正是后两类） | **E1** | 1 天 | 待做 |
 | **LRN-09** | **语用资产**：从纠正学「场景 → 该怎么改」的对照模式，替代「存一条规则」 | 同上；且 LiveAsset 强调增量更新时**保留仍适用的早期要求** | **E1** | 1.5 天 | 待做 |
-| **MEM-15** | **写入时建链**：同 subject 或相似度≥0.55，最多 3 条出边，双向，带 `why` + **`linkedAt`/`staleAt`/`staleReason`** | A-MEM 2502.12110 **摘要确认（未读全文）**：`analyzes historical memories to identify relevant connections, establishing links where meaningful similarities exist`；HippoRAG 的 PageRank 为多跳设计，我们只需一跳。**链接也带双时态**——关系是事实，也该有时态 | **E1** | 1 天 | 待做 |
+| **MEM-15** | **写入时建链**：同 subject 或相似度≥0.55，最多 3 条出边，双向，带 `why` + **`linkedAt`/`staleAt`/`staleReason`** | A-MEM 2502.12110 **摘要确认（未读全文）**：`analyzes historical memories to identify relevant connections, establishing links where meaningful similarities exist`；HippoRAG 的 PageRank 为多跳设计，我们只需一跳。**链接也带双时态**——关系是事实，也该有时态 | **E1** | 1 天 | ✅ **已验证** |
 ## 三、准则（RUL）
 
 | id | 事项 | 依据 | 级 | 成本 | 状态 |
@@ -329,7 +329,7 @@
 | id | 事项 | 依据 | 等级 | 成本 | 状态 |
 |---|---|---|---|---|---|
 | **MEM-16** | **gist / detail 分离**：记忆存两个字段，召回按**用途**取（判断给 gist、核对给 detail），**不搞自动降级** | **PMC8457468 全文**：gist 与 detail 是**可分离表征**，但「细节是否比要点忘得快」学界有争议（该实验发现描述任务后细节忘得更慢）→ 所以按用途取而非按衰减切 | **E1（修正版）** | 1 天 | 待做 |
-| **MEM-17** | **links 权重累加**：同一对反复连接 → weight 累加（上限 3），召回按权重放大扩散 | **HippoRAG 2405.14831 **摘要确认（未读全文）**：`Personalized PageRank … by up to 20%`；另有 `10-30 times cheaper and 6-13 times faster`**：Personalized PageRank（本质就是边权重累加+沿边扩散），多跳 QA **超 SOTA 达 20%** | **E1** | 含 MEM-15（+0.5 天） | 待做 |
+| **MEM-17** | **links 权重累加**：同一对反复连接 → weight 累加（上限 3），召回按权重放大扩散 | **HippoRAG 2405.14831 **摘要确认（未读全文）**：`Personalized PageRank … by up to 20%`；另有 `10-30 times cheaper and 6-13 times faster`**：Personalized PageRank（本质就是边权重累加+沿边扩散），多跳 QA **超 SOTA 达 20%** | **E1** | 含 MEM-15（+0.5 天） | ✅ **已验证** |
 | **REF-08** | **引擎级「AI 不能压过用户」**：`source=user` 立即取代，`source=agent` 只进待审——不靠 prompt 靠规则 | 谄媚研究 2608.28623（裸断言 57.91%）；**「策略学到的不是真话，是退让」**——谄媚是训练倾向，prompt 压不住，必须引擎级；Instruction Hierarchy 同思路 | **E1** | 0.5 天 | 待做 |
 | **PER-16** | **人格 snapshot / restore / drift 检测**：重要节点快照，drift 偏大时告警 | persona drift 现象已被记录（Model Behavior: `gradually slides off its defined tone, role, or rules`）；跨会话一致性另有专门讨论；**但没找到量化 drift 阈值的论文** | **E2** | 1 天 | 待做 |
 | **LRN-10** | **成功经验也沉淀**：任务完成/用户明确认可时也提炼「这次为什么对」 | **ExpeL 2308.10144**：经验含成功与失败；只给 insights 或只给 retrieval 时两环境表现相反（36%/31% vs 50%/55%）。**PATH-Bench**：强迁移不保证保留 | **E1** | 1.5 天 | 待做 |
@@ -501,6 +501,7 @@
 | **OPS-06** | **每轮成本上限**：撞上限 **pause 不 fail**；起始 3~5 倍正常；金额字符串、单位分 | 博客规则 6 三条设计细节 | **E1** | 0.5 天 | 待做 |
 | **PER-22** | **人格偏差审计**：五维度 `punishment/empathy/escalation/instruction/blame`，镜像对照 | **E3（迁移）** GAMA-Bench：10 模型稳定的 `male-disadvantaging asymmetry`；但测的是性别偏差，不是人格设定 | **E3** | 1 天 | 待做 |
 | **PER-23** | **人格效果 A/B**：自己模型上量「加 persona vs 不加」，不信自报 | **E1** Persona effect：GPT-4o **−0.112**、LLaMA-3.2-1B **−0.078**、GPT-5 **+0.065**、Gemini **+0.077**；Personality Illusion：`Dissociation Between Self-Reports & Behavior` | **E1** | 0.5 天 | 待做 |
+
 
 
 
