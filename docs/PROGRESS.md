@@ -152,3 +152,6 @@
 
 | **CLN-08** | **历史日志脱敏**：字段级替换密钥→占位符；日志专用规则（不认卡号）+ 跳过 url/at 等字段；不含 audit 与资料原文 | ✅ **已验证（已执行）** | CWE-532（Twitter 2018 明文密码进日志）；OWASP Logging Cheat Sheet；safeguard.sh「日志里的秘密活得比秘密长」 | dryRun 抓出 3 个误伤并修规则；执行后 37 行不变、residual=0 |
 
+
+| **MEM-20** | **时间检索原语**：ecallByTime 按事件时间/事务时间范围查，不算相似度；与语义检索是两个入口 | ✅ **已验证** | Hindsight TEMPR「不同查询需要不同策略」；Episodic Memory「语义/事件混用导致自相矛盾」；Zep 双时态 | 332 测试；端到端 from/to/field/order 全通 |
+
