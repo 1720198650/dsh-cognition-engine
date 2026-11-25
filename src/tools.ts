@@ -68,6 +68,22 @@ export interface ToolDeps {
   };
   /** 当前会话 id（注记按会话隔离）。拿不到就退化成「不写」。 */
   currentSessionId?: () => string | null;
+  /**
+   * LINK-05：校验一条记忆的出处锚现在还有没有效。
+   *
+   * 依据 memcite：`Before an agent uses a memory, the citation is automatically
+   * re-validated. Stale memories get flagged, not silently served.`
+   * 以及 CIMA：`Every published answer either cites markers that resolve to
+   * specific source spans, or declares a traceable abstention`。
+   *
+   * 返回：
+   * - `ok`：锚指向的原文还在
+   * - `gone`：原文已不存在（来源被删/块没了）——要标出来，不能当没事
+   * - `unverified`：查不了（比如 turn 锚需要读会话日志，这里不查）
+   *
+   * 不传 = 不校验，`anchorStatus` 一律给 `unverified`（诚实：没查就说没查）。
+   */
+  verifyAnchor?: (anchor: { type: string; ref: string; quote: string }) => 'ok' | 'gone' | 'unverified';
 }
 
 type IngestInputLike = Parameters<TemporalMemoryStore['ingest']>[0];
@@ -297,6 +313,30 @@ export function createTools(deps: ToolDeps) {
             validTo: hit.fact.validTo,
             supersededBy: hit.fact.supersededBy,
             confidence: memoryConfidence(hit.fact),
+            // LINK-05：把出处锚一起带出来（原来召回不返回 anchor，是「功能断连」）。
+            //
+            // MEM-09 写入时存了 anchor（含 quote 逐字引文），MEM-10 有 /memory/source
+            // 能反查原文——但召回时不返回，模型看到一条记忆却不知道它凭什么这么说。
+            //
+            // 依据：CIMA（Zenodo 20146160）Every published answer either cites markers
+            // that resolve to specific source spans；memcite No evidence, no memory …
+            // the citation is automatically re-validated. Stale memories get flagged, not
+            // silently served；EvidenT（EMNLP 2026）preserve source-span traceability。
+            //
+            // 没有锚就明说 no-anchor，不假装有依据。
+            anchor:
+              hit.fact.anchor === undefined
+                ? { status: 'no-anchor' as const, note: '这条记忆没有出处（写入时没带锚）' }
+                : {
+                    type: hit.fact.anchor.type,
+                    ref: hit.fact.anchor.ref,
+                    quote: hit.fact.anchor.quote,
+                    // ok / gone / unverified。gone 要让人看见，不能当没事。
+                    status: deps.verifyAnchor?.(hit.fact.anchor) ?? ('unverified' as const),
+                    ...(deps.verifyAnchor === undefined
+                      ? { note: '未配置锚校验，无法确认原文是否还在' }
+                      : {}),
+                  },
           })),
         });
     },
