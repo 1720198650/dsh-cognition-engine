@@ -566,7 +566,47 @@ export declare class PlaybookStore {
      * （Claude Code 只加载 MEMORY.md 前 200 行 / 25 KB），正文放在下层按需读。
      * 好处是注入 token 大幅下降；代价是多一步工具调用，所以默认关闭，等实测再定。
      */
+    /**
+     * 索引模式：只给 id + 标题，正文靠 `cognition_recall` 取。
+     *
+     * OPS-05：同时返回**实际列入**的 id。原来这里有两个不一致：
+     * - 正文（本方法）过滤了 `orphaned`，但 `renderSectionCached` 算 ruleIds 用的
+     *   `active` **只过滤了 input.filter**，没过滤 orphaned/tentative → **记录多报**；
+     * - 正文**不接受 filter**，所以主题隔离在索引模式下失效，而 ruleIds 又应用了 filter
+     *   → 两边描述的不是同一批。
+     * 现在正文和 id 出自同一个 `active` 过滤链，原子一致。
+     */
+    private renderIndexOnlyWithIds;
     renderIndexOnly(now?: number, topicName?: (id: string) => string | undefined): string;
+    /**
+     * 同时返回渲染文本和**实际展开**的准则 id（OPS-05）。
+     *
+     * 为什么要拆出来：原来 `renderSectionCached` 是这么算的——
+     *
+     * ```ts
+     * const detailed = this.renderDetailed(now, undefined, ...);  // budget=undefined，不截断
+     * const section  = this.renderSection(now, ...);              // 内部有 maxChars 预算，会截断
+     * const ruleIds  = [...detailed.ruleIds];                     // ← 用的是不截断那次
+     * ```
+     *
+     * 两次渲染的预算不一样：`renderDetailed` 不截断时 `ruleIds` 是**全部 active**，
+     * 而 `section` 里因为 `maxChars` 只放得下一部分，其余进了 `omitted`。
+     * 于是**记进 injectionLog 的 ruleIds 包含根本没进正文的准则**——
+     * 归因链从源头就错了：某条准则被记成「注入过」，实际模型从没看见。
+     *
+     * 依据：
+     * - 《Context Truncation — Wire-Level Debrief》：`the steps[] observation log —
+     *   which is NOT what the model receives`，`the observation preview is a different
+     *   record`——同构问题，它用 wire proxy 抓真实 payload 才定位到。
+     * - 《Logging requirements — the audit-trail minimum》：`If it is not logged, it did
+     *   not happen`；`Every decision and every action leaves exactly one record ...
+     *   never reconstructed after the fact`。
+     * - VERUM（Governance Tuple）：审计轨迹必须反映 `what the system actually did
+     *   rather than what it claims to have done`。
+     *
+     * 所以这里让**文本和 id 出自同一次渲染**，两者原子一致。
+     */
+    private renderSectionWithIds;
     renderSection(now?: number, topicName?: (id: string) => string | undefined, filter?: (entry: PlaybookEntry) => boolean): string;
     /**
      * 带指纹缓存的渲染（P2）。

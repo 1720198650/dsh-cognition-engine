@@ -1586,25 +1586,78 @@ export class PlaybookStore {
    * （Claude Code 只加载 MEMORY.md 前 200 行 / 25 KB），正文放在下层按需读。
    * 好处是注入 token 大幅下降；代价是多一步工具调用，所以默认关闭，等实测再定。
    */
-  renderIndexOnly(now: number = this.clock(), topicName?: (id: string) => string | undefined): string {
-    const active = this.active(now).filter((entry) => entry.evidence?.status !== 'orphaned');
-    if (active.length === 0) return '';
-    const header = '【工作准则·索引】（正文用 cognition_recall 按 id 取；这里只给标题）';
-    const lines = active
-      .map((entry) => ({ entry, score: this.effectiveScore(entry) }))
-      .sort((a, b) => b.score - a.score)
-      .map(({ entry }) => {
-        const topic = entry.topicIds[0] === undefined ? '' : topicName?.(entry.topicIds[0]);
-        const label = entry.content.replace(/\s+/g, ' ').slice(0, 46);
-        return `- [${entry.id}] ${label}${topic === undefined ? '' : `（${topic}）`}`;
-      });
-    return `${header}\n${lines.join('\n')}`;
-  }
-  renderSection(
+  /**
+   * 索引模式：只给 id + 标题，正文靠 `cognition_recall` 取。
+   *
+   * OPS-05：同时返回**实际列入**的 id。原来这里有两个不一致：
+   * - 正文（本方法）过滤了 `orphaned`，但 `renderSectionCached` 算 ruleIds 用的
+   *   `active` **只过滤了 input.filter**，没过滤 orphaned/tentative → **记录多报**；
+   * - 正文**不接受 filter**，所以主题隔离在索引模式下失效，而 ruleIds 又应用了 filter
+   *   → 两边描述的不是同一批。
+   * 现在正文和 id 出自同一个 `active` 过滤链，原子一致。
+   */
+  private renderIndexOnlyWithIds(
     now: number = this.clock(),
     topicName?: (id: string) => string | undefined,
     filter?: (entry: PlaybookEntry) => boolean,
-  ): string {
+  ): { section: string; ruleIds: string[] } {
+    const active = this.active(now)
+      .filter((entry) => entry.evidence?.status !== 'orphaned')
+      .filter((entry) => entry.tentative !== true)
+      .filter((entry) => (filter === undefined ? true : filter(entry)));
+    if (active.length === 0) return { section: '', ruleIds: [] };
+    const header = '【工作准则·索引】（正文用 cognition_recall 按 id 取；这里只给标题）';
+    const ordered = active
+      .map((entry) => ({ entry, score: this.effectiveScore(entry) }))
+      .sort((a, b) => b.score - a.score)
+      .map(({ entry }) => entry);
+    const lines = ordered.map((entry) => {
+      const topic = entry.topicIds[0] === undefined ? '' : topicName?.(entry.topicIds[0]);
+      const label = entry.content.replace(/\s+/g, ' ').slice(0, 46);
+      return `- [${entry.id}] ${label}${topic === undefined ? '' : `（${topic}）`}`;
+    });
+    return {
+      section: `${header}\n${lines.join('\n')}`,
+      ruleIds: ordered.map((entry) => entry.id),
+    };
+  }
+
+  renderIndexOnly(now: number = this.clock(), topicName?: (id: string) => string | undefined): string {
+    return this.renderIndexOnlyWithIds(now, topicName, undefined).section;
+  }
+  /**
+   * 同时返回渲染文本和**实际展开**的准则 id（OPS-05）。
+   *
+   * 为什么要拆出来：原来 `renderSectionCached` 是这么算的——
+   *
+   * ```ts
+   * const detailed = this.renderDetailed(now, undefined, ...);  // budget=undefined，不截断
+   * const section  = this.renderSection(now, ...);              // 内部有 maxChars 预算，会截断
+   * const ruleIds  = [...detailed.ruleIds];                     // ← 用的是不截断那次
+   * ```
+   *
+   * 两次渲染的预算不一样：`renderDetailed` 不截断时 `ruleIds` 是**全部 active**，
+   * 而 `section` 里因为 `maxChars` 只放得下一部分，其余进了 `omitted`。
+   * 于是**记进 injectionLog 的 ruleIds 包含根本没进正文的准则**——
+   * 归因链从源头就错了：某条准则被记成「注入过」，实际模型从没看见。
+   *
+   * 依据：
+   * - 《Context Truncation — Wire-Level Debrief》：`the steps[] observation log —
+   *   which is NOT what the model receives`，`the observation preview is a different
+   *   record`——同构问题，它用 wire proxy 抓真实 payload 才定位到。
+   * - 《Logging requirements — the audit-trail minimum》：`If it is not logged, it did
+   *   not happen`；`Every decision and every action leaves exactly one record ...
+   *   never reconstructed after the fact`。
+   * - VERUM（Governance Tuple）：审计轨迹必须反映 `what the system actually did
+   *   rather than what it claims to have done`。
+   *
+   * 所以这里让**文本和 id 出自同一次渲染**，两者原子一致。
+   */
+  private renderSectionWithIds(
+    now: number = this.clock(),
+    topicName?: (id: string) => string | undefined,
+    filter?: (entry: PlaybookEntry) => boolean,
+  ): { section: string; ruleIds: string[] } {
     const selfCheck = this.renderSelfCheck(now);
     const header = '【工作准则】（由记忆蒸馏，累计 helpful/harmful）';
     // 尾注顺带告诉模型怎么回写使用效果——不写这句，分项计数永远是 0。
@@ -1621,16 +1674,24 @@ export class PlaybookStore {
     const hintReserve = 32;
     const detail = hasBody
       ? this.renderDetailed(now, this.maxChars - overhead - hintReserve, topicName, filter)
-      : { text: '', omitted: 0 };
+      : { text: '', omitted: 0, ruleIds: [] as string[] };
     const body = detail.text;
     const omittedHint = detail.omitted > 0 ? `（另有 ${detail.omitted} 条准则因预算省略）` : '';
-    if (body.length === 0 && selfCheck.length === 0) return '';
+    if (body.length === 0 && selfCheck.length === 0) return { section: '', ruleIds: [] };
 
     const parts: string[] = [];
     if (selfCheck.length > 0) parts.push(selfCheck);
     if (body.length > 0) parts.push(`${header}\n${body}${omittedHint === '' ? '' : `\n${omittedHint}`}`);
     parts.push(footer);
-    return parts.join('\n\n');
+    return { section: parts.join('\n\n'), ruleIds: [...detail.ruleIds] };
+  }
+
+  renderSection(
+    now: number = this.clock(),
+    topicName?: (id: string) => string | undefined,
+    filter?: (entry: PlaybookEntry) => boolean,
+  ): string {
+    return this.renderSectionWithIds(now, topicName, filter).section;
   }
 
   /**
@@ -1678,11 +1739,15 @@ export class PlaybookStore {
       return { section: hit.section, ruleIds: [...hit.ruleIds], cached: true };
     }
 
-    const detailed = this.renderDetailed(input.now, undefined, input.topicName, input.filter);
-    const section = input.indexOnly === true
-      ? this.renderIndexOnly(input.now, input.topicName)
-      : this.renderSection(input.now, input.topicName, input.filter);
-    const ruleIds = input.indexOnly === true ? active.map((entry) => entry.id) : [...detailed.ruleIds];
+    // OPS-05：section 和 ruleIds 必须出自**同一次渲染**。
+    // 原来这里是 `renderDetailed(now, undefined, ...)` 算 id、`renderSection` 算正文，
+    // 前者不截断、后者按 maxChars 截断，导致 ruleIds 多报没进正文的准则。
+    const rendered =
+      input.indexOnly === true
+        ? this.renderIndexOnlyWithIds(input.now, input.topicName, input.filter)
+        : this.renderSectionWithIds(input.now, input.topicName, input.filter);
+    const section = rendered.section;
+    const ruleIds = [...rendered.ruleIds];
 
     this.renderCache.set(input.cacheKey, { fp, section, ruleIds: [...ruleIds] });
     return { section, ruleIds, cached: false };
