@@ -161,3 +161,6 @@
 
 | **CTX-13** | **模型自己的 context 注记**：cognition_context action=note/clear，只追加不插入，走 hidden note 不进 system prompt | ✅ **已验证** | CLM context as file；CTXAgent curate_context (drop=[{id,note}])；AtomMem「human-crafted → learnable」 | 340 测试；端到端写入/注入/clear 全通，systemText 保持 200 字 |
 
+
+| **CTX-14** | **prefix-reuse 成本核算**：ssistant/message 读 usage，	urn/end 写 cognition-cache.jsonl；/cache/stats 按有/无注入分组算 hit rate | ⚠️ **统计已验证（真实数据待积累）** | CLM prefix-reuse FLOPs；prefixcash「DeepSeek ~96% 缓存折扣」+「多数平台不知道自己的命中率」；Compact Debt 成本恒等式 | 模拟数据核对 0.80/0.95 正确；真实 sampled=0，需几轮对话 |
+
