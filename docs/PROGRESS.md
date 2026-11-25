@@ -158,3 +158,6 @@
 
 | **CTX-15** | **CPE 失败归属**：把 passRate 拆成 context-missing / context-partial / context-ignored（检索侧口径） | ✅ **已验证** | ContextBench（2602.05892）「检索到≠用上」；futureagi「Attribution un-flattens the score」；Retrieval vs Generation（2610.33605）；**Attribution Blind Spot（2605.26778）说明只做检索侧** | 334 测试；端到端 attribution 字段 + attributionScope |
 
+
+| **CTX-13** | **模型自己的 context 注记**：cognition_context action=note/clear，只追加不插入，走 hidden note 不进 system prompt | ✅ **已验证** | CLM context as file；CTXAgent curate_context (drop=[{id,note}])；AtomMem「human-crafted → learnable」 | 340 测试；端到端写入/注入/clear 全通，systemText 保持 200 字 |
+
