@@ -1,4 +1,4 @@
-/**
+﻿/**
  * src/index.ts — cognition-engine 的 DSH（Cordis）插件总入口
  *
  * 导出形式：`export function apply(ctx, config)` + `export const inject = ['tools']`。
@@ -4067,6 +4067,9 @@ const cacheFile = join(dataDir(), 'cognition-cache.jsonl');
         },
         baseline: doc.baseline,
         lastCheck: doc.lastCheck,
+        /** CTX-15：失败归属分布（检索侧口径）—— context-missing 是检索/注入的锅，context-partial 同理；context-ignored 留给未来。只答「准则有没有进 top-K」，不答「模型是否真用了」（Attribution Blind Spot 2605.26778 说这做不到）。 */
+        attribution: doc.lastCheck?.attributionSummary ?? { 'context-missing': 0, 'context-partial': 0, 'context-ignored': 0 },
+        attributionScope: '检索侧（context 有没有到 top-K），不含「模型用了没有」',
         incidents: doc.incidents.slice(-5),
         /** 实时算一遍，不写盘：看一眼当前回归通过率 */
         live: cpe.evaluate(ruleRankResolver),

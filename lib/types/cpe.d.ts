@@ -62,11 +62,35 @@ export interface CpeIncident {
     rolledBack: boolean;
     detail?: string;
 }
+/**
+ * 一次失败归谁（CTX-15）。
+ *
+ * 依据：
+ * - ContextBench（arXiv:2602.05892）：`Agents often inspect gold-relevant code but
+ *   **fail to retain or use it**`——「检索到」和「用上」是两件事，要分开测。
+ * - 《Your LLM Eval Failed. Which Input Broke It?》：一个失败分数把
+ *   「context 错 / 问题错 / 回答错」压成一个数字，`Attribution un-flattens it
+ *   and names the field`。
+ * - 《Retrieval Failure Versus Generation Failure》（arXiv:2610.33605）：
+ *   检索失败和生成失败要分两类。
+ *
+ * **诚实边界**：《The Attribution Blind Spot》（arXiv:2605.26778）明确说
+ * `尚无可靠方法验证检索到的上下文是否真正支配生成`。所以这里只做**检索侧**归属——
+ * 判断「该有的准则有没有进 top-K」，**不判断「模型是否真用了」**。
+ * 后者需要 model internals 或因果干预，我们没有。
+ *
+ * - `context-missing`：期望的准则一个都没检索到 → **检索/注入侧的问题**
+ * - `context-partial`：只检索到一部分 → 检索侧，但至少没全错
+ * - `context-ignored`：全检索到了却仍失败 → 留给未来「模型用了没有」的扩展；CPE 目前不会产生这个值
+ */
+export type CpeAttribution = 'context-missing' | 'context-partial' | 'context-ignored';
 export interface CpeFailure {
     caseId: string;
     question: string;
     expected: string[];
     got: string[];
+    /** CTX-15：这次失败归谁（检索侧口径，不含「模型用了没有」）。 */
+    attribution: CpeAttribution;
 }
 export type CpeStatus = 'insufficient' | 'green' | 'yellow' | 'red';
 /**
@@ -96,6 +120,13 @@ export interface CpeCheck {
     cases: number;
     /** 反作弊标记；非空表示这次结果不可信（详见 CpeAntiCheat）。 */
     antiCheat?: CpeAntiCheat;
+    /**
+     * CTX-15：失败归属分布。
+     *
+     * 用途：把「回归掉了」拆成「检索侧掉了多少条」。如果全是 context-missing，
+     * 该修检索/注入；如果出现 context-ignored（未来扩展），才轮到怀疑推理。
+     */
+    attributionSummary?: Record<CpeAttribution, number>;
 }
 export interface CpeDoc {
     schema: 'cognition.cpe';
@@ -186,6 +217,8 @@ export declare class CpeStore {
         failures: CpeFailure[];
         /** 反作弊判定：null = 正常；'constant-ranking' = 疑似被恒定输出刷分。 */
         antiCheat: CpeAntiCheat | null;
+        /** CTX-15：失败归属分布。 */
+        attributionSummary: Record<CpeAttribution, number>;
     };
     /** 测一次并写入基线。基线只能在「当前状态被认为正确」时打。 */
     measureBaseline(resolver: (question: string) => string[]): {

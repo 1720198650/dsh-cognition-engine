@@ -5993,6 +5993,43 @@ async function main(): Promise<void> {
   });
 
   /* ---------------------------------------------------------------- */
+  section('[95] CTX-15：CPE 失败归属——检索侧三档');
+
+  await test('全没命中 → context-missing；部分命中 → context-partial', () => {
+    const file = join(TEST_TMP, 'ctx15-cpe.json');
+    rmSync(file, { force: true });
+    const store = new CpeStore({ filePath: file, now: () => 10_000 });
+    store.addCase({ question: 'A', expectedRuleIds: ['r1', 'r2', 'r3'] });
+    store.addCase({ question: 'B', expectedRuleIds: ['r4', 'r5'] });
+    const result = store.evaluate((q) => {
+      if (q === 'A') return ['x1', 'x2']; // 期望的一个都没有 → missing
+      if (q === 'B') return ['r4', 'x2']; // 只有 r4 → partial
+      return [];
+    });
+    assert.equal(result.failures.length, 2);
+    const a = result.failures.find((f) => f.question === 'A')!;
+    const b = result.failures.find((f) => f.question === 'B')!;
+    assert.equal(a.attribution, 'context-missing');
+    assert.equal(b.attribution, 'context-partial');
+    assert.equal(result.attributionSummary['context-missing'], 1);
+    assert.equal(result.attributionSummary['context-partial'], 1);
+    assert.equal(result.attributionSummary['context-ignored'], 0);
+    rmSync(file, { force: true });
+  });
+
+  await test('全部命中 → 通过，不进 failures，归属分布全 0', () => {
+    const file = join(TEST_TMP, 'ctx15-cpe2.json');
+    rmSync(file, { force: true });
+    const store = new CpeStore({ filePath: file, now: () => 11_000 });
+    store.addCase({ question: 'A', expectedRuleIds: ['r1'] });
+    const result = store.evaluate(() => ['r1', 'r2', 'r3']);
+    assert.equal(result.failures.length, 0, '全命中应通过');
+    assert.equal(result.passed, 1);
+    assert.deepEqual(result.attributionSummary, { 'context-missing': 0, 'context-partial': 0, 'context-ignored': 0 });
+    rmSync(file, { force: true });
+  });
+
+  /* ---------------------------------------------------------------- */
 
   console.log('');
   if (failures.length === 0) {
@@ -6011,6 +6048,7 @@ await main();
 
 // 测试产物全部在系统临时目录，跑完即删，不在仓库留垃圾
 rmSync(TEST_TMP, { recursive: true, force: true });
+
 
 
 

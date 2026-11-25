@@ -1,4 +1,4 @@
-/**
+﻿/**
  * src/cpe.ts — CPE 回归闸门（S5）
  *
  * ## 为什么这是整个计划里唯一的「差异化」
@@ -72,11 +72,36 @@ export interface CpeIncident {
   detail?: string;
 }
 
+/**
+ * 一次失败归谁（CTX-15）。
+ *
+ * 依据：
+ * - ContextBench（arXiv:2602.05892）：`Agents often inspect gold-relevant code but
+ *   **fail to retain or use it**`——「检索到」和「用上」是两件事，要分开测。
+ * - 《Your LLM Eval Failed. Which Input Broke It?》：一个失败分数把
+ *   「context 错 / 问题错 / 回答错」压成一个数字，`Attribution un-flattens it
+ *   and names the field`。
+ * - 《Retrieval Failure Versus Generation Failure》（arXiv:2610.33605）：
+ *   检索失败和生成失败要分两类。
+ *
+ * **诚实边界**：《The Attribution Blind Spot》（arXiv:2605.26778）明确说
+ * `尚无可靠方法验证检索到的上下文是否真正支配生成`。所以这里只做**检索侧**归属——
+ * 判断「该有的准则有没有进 top-K」，**不判断「模型是否真用了」**。
+ * 后者需要 model internals 或因果干预，我们没有。
+ *
+ * - `context-missing`：期望的准则一个都没检索到 → **检索/注入侧的问题**
+ * - `context-partial`：只检索到一部分 → 检索侧，但至少没全错
+ * - `context-ignored`：全检索到了却仍失败 → 留给未来「模型用了没有」的扩展；CPE 目前不会产生这个值
+ */
+export type CpeAttribution = 'context-missing' | 'context-partial' | 'context-ignored';
+
 export interface CpeFailure {
   caseId: string;
   question: string;
   expected: string[];
   got: string[];
+  /** CTX-15：这次失败归谁（检索侧口径，不含「模型用了没有」）。 */
+  attribution: CpeAttribution;
 }
 
 export type CpeStatus = 'insufficient' | 'green' | 'yellow' | 'red';
@@ -114,6 +139,13 @@ export interface CpeCheck {
   cases: number;
   /** 反作弊标记；非空表示这次结果不可信（详见 CpeAntiCheat）。 */
   antiCheat?: CpeAntiCheat;
+  /**
+   * CTX-15：失败归属分布。
+   *
+   * 用途：把「回归掉了」拆成「检索侧掉了多少条」。如果全是 context-missing，
+   * 该修检索/注入；如果出现 context-ignored（未来扩展），才轮到怀疑推理。
+   */
+  attributionSummary?: Record<CpeAttribution, number>;
 }
 
 export interface CpeDoc {
@@ -320,21 +352,32 @@ export class CpeStore {
     failures: CpeFailure[];
     /** 反作弊判定：null = 正常；'constant-ranking' = 疑似被恒定输出刷分。 */
     antiCheat: CpeAntiCheat | null;
+    /** CTX-15：失败归属分布。 */
+    attributionSummary: Record<CpeAttribution, number>;
   } {
     this.loadSync();
     const cases = this.doc.holdout.cases;
-    if (cases.length === 0) return { passRate: null, total: 0, passed: 0, failures: [], antiCheat: null };
+    const emptySummary: Record<CpeAttribution, number> = { 'context-missing': 0, 'context-partial': 0, 'context-ignored': 0 };
+    if (cases.length === 0) return { passRate: null, total: 0, passed: 0, failures: [], antiCheat: null, attributionSummary: emptySummary };
     const topK = Math.max(1, this.doc.thresholds.topK);
     let passed = 0;
     const failures: CpeFailure[] = [];
     const top1s: string[] = [];
+    const attributionSummary: Record<CpeAttribution, number> = { 'context-missing': 0, 'context-partial': 0, 'context-ignored': 0 };
     for (const item of cases) {
       const ranked = resolver(item.question);
       const top = ranked.slice(0, topK);
       if (top.length > 0 && top[0] !== undefined) top1s.push(top[0]);
       const ok = item.expectedRuleIds.every((id) => top.includes(id));
       if (ok) passed += 1;
-      else failures.push({ caseId: item.id, question: item.question, expected: [...item.expectedRuleIds], got: top });
+      else {
+        // CTX-15：把「失败」拆成检索侧的三档，不混成一句「回归掉了」。
+        const hit = item.expectedRuleIds.filter((id) => top.includes(id)).length;
+        const attribution: CpeAttribution =
+          hit === 0 ? 'context-missing' : hit < item.expectedRuleIds.length ? 'context-partial' : 'context-ignored';
+        attributionSummary[attribution] += 1;
+        failures.push({ caseId: item.id, question: item.question, expected: [...item.expectedRuleIds], got: top, attribution });
+      }
     }
     return {
       passRate: Number((passed / cases.length).toFixed(4)),
@@ -342,6 +385,7 @@ export class CpeStore {
       passed,
       failures,
       antiCheat: detectsConstantRanking(top1s) ? 'constant-ranking' : null,
+      attributionSummary,
     };
   }
 
@@ -383,7 +427,7 @@ export class CpeStore {
         result.total === 0
           ? '回归集为空：先在 S5 页面/接口加用例，或从现有准则派生起步集'
           : `用例不足（${result.total}/${minCases}），不做判断`;
-      const check: CpeCheck = { at: this.clock(), passRate: result.passRate, status: 'insufficient', delta: null, failures: result.failures, note, cases: result.total };
+      const check: CpeCheck = { at: this.clock(), passRate: result.passRate, status: 'insufficient', delta: null, failures: result.failures, attributionSummary: result.attributionSummary, note, cases: result.total };
       this.doc.lastCheck = check;
       this.#save();
       return check;
@@ -398,6 +442,7 @@ export class CpeStore {
         status: 'red',
         delta: null,
         failures: result.failures,
+        attributionSummary: result.attributionSummary,
         note: '评测疑似被恒定输出刷分：所有用例的 top-1 完全相同，这次分数不可信，已判红',
         cases: result.total,
         antiCheat: result.antiCheat,
@@ -414,6 +459,7 @@ export class CpeStore {
         status: 'green',
         delta: null,
         failures: result.failures,
+        attributionSummary: result.attributionSummary,
         note: '还没有基线：当前值仅供参考，确认状态正确后请 measureBaseline',
         cases: result.total,
       };
@@ -439,7 +485,8 @@ export class CpeStore {
       status,
       delta,
       failures: result.failures,
-      note: derivedCount > 0 ? `${note}；注意有 ${derivedCount} 条用例是自动派生的，建议换成手标用例` : note,
+      attributionSummary: result.attributionSummary,
+note: derivedCount > 0 ? `${note}；注意有 ${derivedCount} 条用例是自动派生的，建议换成手标用例` : note,
       cases: result.total,
     };
     this.doc.lastCheck = check;
@@ -520,3 +567,5 @@ export class CpeStore {
     }
   }
 }
+
+
