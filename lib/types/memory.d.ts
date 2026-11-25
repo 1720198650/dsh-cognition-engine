@@ -180,6 +180,36 @@ export interface IngestInput {
      */
     anchor?: MemoryAnchor;
 }
+/**
+ * 时间检索选项（MEM-20）。
+ *
+ * 为什么要有独立的时间检索入口，而不是给语义 recall 加参数：
+ * Hindsight 的 TEMPR 说得很清楚——不同查询需要不同策略，
+ * `"Where does Alice work?" → semantic understanding`，
+ * `"What did Alice do last spring?" → temporal reasoning`，
+ * 而 `No single search method handles all these well`。
+ *
+ * 更直接的一点（Episodic Memory）：`Semantic memory ("facts") tells you what is
+ * true. Episodic memory tells you what occurred and when. Mixing the two is the
+ * most common reason an agent gives a confident answer that contradicts its own
+ * history.` —— 语义分数会污染「按时间找」的意图。
+ *
+ * 双时态依据 Zep/Graphiti（arXiv:2501.13956）：`event time`（validFrom）与
+ * `transaction time`（recordedAt）要分开查。
+ */
+export interface TimeRecallOptions {
+    /** 起始时间（含），按 field 比较。不传 = 不限。 */
+    from?: number;
+    /** 结束时间（含）。不传 = 不限。 */
+    to?: number;
+    /** 按哪个时间字段：validFrom（事件时间，默认）或 recordedAt（事务时间）。 */
+    field?: 'validFrom' | 'recordedAt';
+    /** 排序：desc（最近在前，默认）/ asc（最早在前）。 */
+    order?: 'desc' | 'asc';
+    /** 只要当前有效的（默认 true）。传 false 会把被取代/软删/归档的也算进来。 */
+    currentOnly?: boolean;
+    limit?: number;
+}
 export interface RecallOptions {
     mode?: RecallMode;
     /** historical 模式下「那时」的世界时间。 */
@@ -517,6 +547,16 @@ export declare class TemporalMemoryStore {
      * 需要情绪聚合时用 `recallWithMeta()`。
      */
     recall(query: string, options?: RecallOptions): RecallHit[];
+    /**
+     * 按时间范围检索（MEM-20 双检索原语的时间侧）。
+     *
+     * **不计算相似度**——这是「按时间找」，不是「按意思找」。两者混用会互相干扰：
+     * 语义分数会把不相关但「看起来沾边」的旧记忆排到前面，答「上周做了什么」时
+     * 反而漏掉真正的时间窗内的事（依据见 TimeRecallOptions 注释）。
+     *
+     * 双时态：`field` 可切 validFrom（事件时间）/ recordedAt（事务时间）。
+     */
+    recallByTime(options?: TimeRecallOptions): RecallHit[];
     /**
      * 按时间口径召回，并计算本批结果的情绪聚合。
      *

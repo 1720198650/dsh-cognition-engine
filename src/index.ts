@@ -1,4 +1,4 @@
-﻿/**
+/**
  * src/index.ts — cognition-engine 的 DSH（Cordis）插件总入口
  *
  * 导出形式：`export function apply(ctx, config)` + `export const inject = ['tools']`。
@@ -4303,6 +4303,52 @@ installToolGate();
       };
     });
     route('/cognition-engine/memory/orphans', () => ({ orphans: memory.orphans() }));
+
+    /**
+     * 时间检索（MEM-20 双检索原语的时间侧）。
+     *
+     * 跟 `cognition_recall`（语义检索）是两个入口，不是一个入口加参数——
+     * 依据 Hindsight TEMPR：不同查询需要不同策略，`No single search method
+     * handles all these well`；Episodic Memory：语义/事件混用是「自相矛盾回答」
+     * 的最常见原因。
+     *
+     * 参数：from / to / field(validFrom|recordedAt) / order(desc|asc) / limit / currentOnly
+     */
+    route('/cognition-engine/recall/by-time', (url) => {
+      const numOr = (key: string): number | undefined => {
+        const raw = url.searchParams.get(key);
+        if (raw === null) return undefined;
+        const value = Number(raw);
+        return Number.isFinite(value) ? value : undefined;
+      };
+      const rawField = url.searchParams.get('field');
+      const field = rawField === 'recordedAt' ? 'recordedAt' : 'validFrom';
+      const rawOrder = url.searchParams.get('order');
+      const order = rawOrder === 'asc' ? 'asc' : 'desc';
+      const limitRaw = numOr('limit');
+      const hits = memory.recallByTime({
+        ...(numOr('from') === undefined ? {} : { from: numOr('from') as number }),
+        ...(numOr('to') === undefined ? {} : { to: numOr('to') as number }),
+        field,
+        order,
+        currentOnly: url.searchParams.get('currentOnly') !== 'false',
+        ...(limitRaw === undefined ? {} : { limit: Math.max(1, Math.min(200, limitRaw)) }),
+      });
+      return {
+        field,
+        order,
+        count: hits.length,
+        hits: hits.map((hit) => ({
+          id: hit.fact.id,
+          subject: hit.fact.subject,
+          content: hit.fact.content,
+          [field]: hit.fact[field],
+          validFrom: hit.fact.validFrom,
+          recordedAt: hit.fact.recordedAt,
+        })),
+      };
+    });
+
 
   /* ── OPS-01：备份 / 恢复 ─────────────────────────────────────────────
    *
