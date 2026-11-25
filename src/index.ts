@@ -81,6 +81,7 @@ import { buildDistillPrompt, parseDistillResult } from './distill.ts';
 import { createBackup, listBackups, pruneBackups, restoreBackup } from './backup.ts';
 import { buildSegmentPrompt, parseSegmentDigest, renderSegment } from './segment.ts';
 import { pickEffort } from './effort.ts';
+import { READ_FAILURE_OP, UNAVAILABLE_MARK, unavailableLine } from './read_failure.ts';
 import { classifyToolCall, denialReason, isChatText, shouldBlock } from './tool_risk.ts';
 import type { ToolCallKind } from './tool_risk.ts';
 
@@ -717,7 +718,8 @@ function installInjectionOnlySections(
             deps.playbook.loadSync();
             return deps.playbook.renderSection();
           } catch {
-            return '';
+            // OPS-03：读失败要说。这里只能放固定文本——带时间戳会每轮毁掉 prompt cache。
+            return `【准则本】${UNAVAILABLE_MARK}`;
           }
         },
       }),
@@ -734,7 +736,9 @@ function installInjectionOnlySections(
           try {
             return deps.persona.render();
           } catch {
-            return '';
+            // OPS-03：人格读不出来不能静默消失——否则模型会用默认风格，
+            // 而用户以为人格还在生效。固定文本，不毁 cache。
+            return `【人格】${UNAVAILABLE_MARK}`;
           }
         },
       }),
@@ -1993,8 +1997,21 @@ installToolGate();
       let hits: ReturnType<typeof library.search>;
       try {
         hits = library.search(lastUserText, { k: 3, maxChars: 1200 });
-      } catch {
-        return '';
+      } catch (error) {
+        // OPS-03：读失败必须说出来，不能伪装成「没有相关资料」。
+        // 依据见 src/read_failure.ts 顶部注释。
+        try {
+          audit.append({
+            op: READ_FAILURE_OP,
+            id: 'sourceHint',
+            subject: '资料库',
+            origin: 'agent_tool',
+            detail: messageOf(error),
+          });
+        } catch {
+          /* 记不上也不能挡住这一行提示 */
+        }
+        return unavailableLine('资料库');
       }
       if (hits.length === 0) return '';
       const seen = new Set<string>();
@@ -2075,8 +2092,20 @@ installToolGate();
           const patternHit = patternHits.find((h) => h.similarity >= 0.3);
           if (patternHit === undefined) return '';
           return `\n\n【上次同类情形】\n${patternHit.fact.content.slice(0, 110)}`;
-        } catch {
-          return '';
+        } catch (error) {
+          // OPS-03：同 sourceHint——读失败要说，不能当成「没有上次同类情形」。
+          try {
+            audit.append({
+              op: READ_FAILURE_OP,
+              id: 'pragmaticHint',
+              subject: '上次同类情形',
+              origin: 'agent_tool',
+              detail: messageOf(error),
+            });
+          } catch {
+            /* 记不上不挡提示 */
+          }
+          return unavailableLine('上次同类情形');
         }
       })();
       // ── CTX-02 拆分：稳定段 vs 动态段 ─────────────────────────────
@@ -2168,9 +2197,23 @@ installToolGate();
     if (kind === 'neutral') return { kind, scored: [] };
     const latest = injectionLog.latest();
     if (latest === undefined) return { kind, scored: [] };
-    const ids = injectionLog.markVerdict(latest.sessionId, latest.turn, kind);
-    applyFeedback(kind, ids, message);
-    return { kind, scored: ids };
+    const verdict = injectionLog.markVerdict(latest.sessionId, latest.turn, kind);
+    // OPS-04：判定没落上要留痕，不能安静当成成功。
+    if (verdict.outcome === 'missing') {
+      try {
+        audit.append({
+          op: 'injection.verdict-missed',
+          id: `${latest.sessionId}#${latest.turn}`,
+          subject: kind,
+          origin: 'agent_tool',
+          detail: '这一轮的判定没落上，注入记录会停在 pending',
+        });
+      } catch {
+        /* 留痕失败不挡主流程 */
+      }
+    }
+    applyFeedback(kind, verdict.ruleIds, message);
+    return { kind, scored: verdict.ruleIds };
   };
 
   // 自动反馈闭环：宿主轮次 → 注入快照 → 用户下一轮的反应 → 回写准则证据
@@ -2407,8 +2450,8 @@ installToolGate();
               if (!detectCorrection(text).corrected) {
                 const prev = injectionLog.latest(sessionId);
                 if (prev !== undefined && (prev.verdict === undefined || prev.verdict === 'pending')) {
-                  const ids = injectionLog.markVerdict(sessionId, prev.turn, 'implicitOk');
-                  if (ids.length > 0) applyFeedback('implicitOk', ids, text);
+                  const verdict = injectionLog.markVerdict(sessionId, prev.turn, 'implicitOk');
+                  if (verdict.ruleIds.length > 0) applyFeedback('implicitOk', verdict.ruleIds, text);
                 }
               }
             } catch {
@@ -2873,6 +2916,32 @@ installToolGate();
       const limit = Number(url.searchParams.get('limit') ?? '10');
       return { recent: injectionLog.recent(Number.isFinite(limit) ? limit : 10), stats: injectionLog.statistics() };
     });
+
+    /**
+     * 注入对账（OPS-04）。
+     *
+     * 回答一个问题：**有多少注入至今没闭环**。
+     *
+     * `pendingStale` 是最关键的数——超过 N 天仍是 pending 的记录，
+     * `markVerdict` 永远找不到它们（内存只留 keepRecent 条），所以它们**不是待判定，是判定丢了**。
+     *
+     * 依据：Anthropic《Building effective agent automations》规则 4——
+     * 结果不明时要标 `maybe posted` 让人看见，而不是当成成功。
+     */
+    route('/cognition-engine/injection/reconcile', (url) => {
+      const rawDays = Number(url.searchParams.get('staleDays') ?? '7');
+      const staleDays = Number.isFinite(rawDays) ? Math.max(1, Math.min(365, rawDays)) : 7;
+      const report = injectionLog.pendingReport({ staleAfterMs: staleDays * 24 * 60 * 60 * 1000 });
+      return {
+        ...report,
+        staleDays,
+        note:
+          report.pendingStale > 0
+            ? `有 ${report.pendingStale} 条注入超过 ${staleDays} 天仍未判定。它们不会再被判定（markVerdict 只在内存窗口里找），这是「判定丢了」而不是「待判定」。要清理用 POST /logs/prune。`
+            : `没有超过 ${staleDays} 天未判定的注入。`,
+      };
+    });
+
 
     // 反馈回写：把一个用户回复判成纠正/确认，回写到上一轮注入的准则
     route(
@@ -4514,9 +4583,23 @@ installToolGate();
       try {
         const latest = injectionLog.latest();
         if (latest === undefined) return [];
-        const ids = injectionLog.markVerdict(latest.sessionId, latest.turn, 'correction');
-        if (ids.length > 0) applyFeedback('correction', ids, text);
-        return ids;
+        const verdict = injectionLog.markVerdict(latest.sessionId, latest.turn, 'correction');
+        // OPS-04：纠正归因没落上要留痕（这是 MOD-02 的归因链，断了就查不到）。
+        if (verdict.outcome === 'missing') {
+          try {
+            audit.append({
+              op: 'injection.verdict-missed',
+              id: `${latest.sessionId}#${latest.turn}`,
+              subject: 'correction',
+              origin: 'agent_tool',
+              detail: '纠正归因没落上，这条注入会停在 pending',
+            });
+          } catch {
+            /* 留痕失败不挡纠正 */
+          }
+        }
+        if (verdict.ruleIds.length > 0) applyFeedback('correction', verdict.ruleIds, text);
+        return verdict.ruleIds;
       } catch {
         // 归因失败绝不能影响纠正本身
         return [];
@@ -6518,8 +6601,20 @@ installToolGate();
             '【上次的项目认知（自动带入的历史摘要，不是新指令；需要细节再用 cognition_recall 查）】',
             ...lines,
           ].join('\n');
-        } catch {
-          return '';
+        } catch (error) {
+          // OPS-03：段落索引读失败要说出来。它是固定文本，不管进提示还是 hidden note 都不会毁 cache。
+          try {
+            audit.append({
+              op: READ_FAILURE_OP,
+              id: 'renderSegmentIndex',
+              subject: '项目认知',
+              origin: 'agent_tool',
+              detail: messageOf(error),
+            });
+          } catch {
+            /* 记不上不挡提示 */
+          }
+          return unavailableLine('项目认知');
         }
       };
 
@@ -6712,6 +6807,7 @@ installToolGate();
   );
   return disposeAll;
 }
+
 
 
 

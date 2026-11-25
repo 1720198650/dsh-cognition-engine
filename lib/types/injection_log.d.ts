@@ -53,6 +53,19 @@ export interface InjectionSnapshot {
 /** 用户反应的判定结果。 */
 export type FeedbackKind = 'correction' | 'confirmation' | 'neutral' | 'implicitOk';
 /**
+ * `markVerdict` 的结果（OPS-04）。
+ *
+ * 三种 outcome 必须分开，不能都塌成「空数组」：
+ * - `applied`：判定成功写回
+ * - `already-judged`：之前已判定过（幂等），**正常**
+ * - `missing`：内存窗口里找不到这轮，**说明判定丢了**——这条会永远停在 pending
+ */
+export interface VerdictResult {
+    /** 命中并生效时这轮的准则 id；其余情况为空数组。 */
+    ruleIds: string[];
+    outcome: 'applied' | 'already-judged' | 'missing';
+}
+/**
  * 判定用户这句话是「纠正」「确认」还是「中性」。
  *
  * 只取消息**开头**前 30 字判断——用户的反应通常在句首。
@@ -95,11 +108,46 @@ export declare class InjectionLog {
     /** 记录一轮注入。 */
     record(sessionId: string, turn: number, ruleIds: string[], chars: number): void;
     /**
-     * 给某一轮打反馈判定。返回该轮注入的准则 id（供调用方批量 markUsage）。
+     * 给某一轮打反馈判定。返回命中的准则 id（供调用方批量 markUsage）。
      *
-     * 找不到该轮返回空数组。
+     * **OPS-04：不能再用「返回空数组」表示两种不同的事。**
+     *
+     * 原来签名是 `string[]`，`return []` 同时表示三种情况：
+     * ① 这一轮根本没有注入记录 ② 已经判定过（幂等）③ 成功但 feedback 是 neutral。
+     * 调用方无法区分，于是 ②③ 正常、① 却意味着「判定丢了」——而丢了的那条
+     * 会永远停在 `pending`，没人知道。
+     *
+     * 依据：Anthropic《Building effective agent automations》规则 4——
+     * `the post counts as sent only if Slack returns "ok": true` /
+     * `If the result is unclear, it marks the run "maybe posted"`。
+     * 判定失败要留痕，不能安静地当成成功。
+     *
+     * 实测证据：CLN-05 裁剪时 `injection.jsonl` 3498 行里 3089 条 pending（88.3%），
+     * 其中多数不是「还没判定」，是判定没落上或超出 keepRecent 窗口后悬挂。
      */
-    markVerdict(sessionId: string, turn: number, feedback: FeedbackKind): string[];
+    markVerdict(sessionId: string, turn: number, feedback: FeedbackKind): VerdictResult;
+    /**
+     * 对账报告（OPS-04）：把「有多少注入没闭环」变成一个能查的数。
+     *
+     * 读**文件**而不是内存快照——因为悬挂的那些恰恰是已经被挤出内存窗口的，
+     * 只看内存永远看不到它们。
+     *
+     * `stale` 的定义：超过 `staleAfterMs`（默认 7 天，与 CLN-05 的 keepDays 对齐）
+     * 仍是 pending 的记录。**这些永远不会再被判定**（markVerdict 找不到它们），
+     * 所以它们不是「待判定」，是「判定丢了」。
+     */
+    pendingReport(options?: {
+        staleAfterMs?: number;
+        now?: number;
+    }): {
+        totalRecords: number;
+        pending: number;
+        pendingStale: number;
+        scored: number;
+        neutral: number;
+        oldestPendingAt: number | null;
+        staleAfterMs: number;
+    };
     /** 最近 N 条快照（新的在前）。 */
     recent(limit?: number): InjectionSnapshot[];
     /** 找最近一轮（用于手动 `/feedback` 与排查）。 */

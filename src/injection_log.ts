@@ -1,4 +1,4 @@
-﻿/**
+/**
  * src/injection_log.ts — 注入快照 + 反馈识别 + 轮次跟踪
  *
  * 解决的问题：整个「学习」链条是断的——
@@ -59,6 +59,20 @@ export interface InjectionSnapshot {
 
 /** 用户反应的判定结果。 */
 export type FeedbackKind = 'correction' | 'confirmation' | 'neutral' | 'implicitOk';
+
+/**
+ * `markVerdict` 的结果（OPS-04）。
+ *
+ * 三种 outcome 必须分开，不能都塌成「空数组」：
+ * - `applied`：判定成功写回
+ * - `already-judged`：之前已判定过（幂等），**正常**
+ * - `missing`：内存窗口里找不到这轮，**说明判定丢了**——这条会永远停在 pending
+ */
+export interface VerdictResult {
+  /** 命中并生效时这轮的准则 id；其余情况为空数组。 */
+  ruleIds: string[];
+  outcome: 'applied' | 'already-judged' | 'missing';
+}
 
 /**
  * 纠正信号。
@@ -213,19 +227,105 @@ export class InjectionLog {
   }
 
   /**
-   * 给某一轮打反馈判定。返回该轮注入的准则 id（供调用方批量 markUsage）。
+   * 给某一轮打反馈判定。返回命中的准则 id（供调用方批量 markUsage）。
    *
-   * 找不到该轮返回空数组。
+   * **OPS-04：不能再用「返回空数组」表示两种不同的事。**
+   *
+   * 原来签名是 `string[]`，`return []` 同时表示三种情况：
+   * ① 这一轮根本没有注入记录 ② 已经判定过（幂等）③ 成功但 feedback 是 neutral。
+   * 调用方无法区分，于是 ②③ 正常、① 却意味着「判定丢了」——而丢了的那条
+   * 会永远停在 `pending`，没人知道。
+   *
+   * 依据：Anthropic《Building effective agent automations》规则 4——
+   * `the post counts as sent only if Slack returns "ok": true` /
+   * `If the result is unclear, it marks the run "maybe posted"`。
+   * 判定失败要留痕，不能安静地当成成功。
+   *
+   * 实测证据：CLN-05 裁剪时 `injection.jsonl` 3498 行里 3089 条 pending（88.3%），
+   * 其中多数不是「还没判定」，是判定没落上或超出 keepRecent 窗口后悬挂。
    */
-  markVerdict(sessionId: string, turn: number, feedback: FeedbackKind): string[] {
+  markVerdict(sessionId: string, turn: number, feedback: FeedbackKind): VerdictResult {
     this.loadSync();
     const snap = this.snapshots.find((s) => s.sessionId === sessionId && s.turn === turn);
-    if (snap === undefined) return [];
-    if (snap.verdict === 'scored' || snap.verdict === 'neutral') return []; // 已判定过，幂等
+    if (snap === undefined) return { ruleIds: [], outcome: 'missing' };
+    if (snap.verdict === 'scored' || snap.verdict === 'neutral') {
+      return { ruleIds: [], outcome: 'already-judged' }; // 已判定过，幂等
+    }
     snap.verdict = feedback === 'neutral' ? 'neutral' : 'scored';
     snap.feedback = feedback;
     this.#append(snap);
-    return feedback === 'neutral' ? [] : [...snap.ruleIds];
+    return {
+      ruleIds: feedback === 'neutral' ? [] : [...snap.ruleIds],
+      outcome: 'applied',
+    };
+  }
+
+  /**
+   * 对账报告（OPS-04）：把「有多少注入没闭环」变成一个能查的数。
+   *
+   * 读**文件**而不是内存快照——因为悬挂的那些恰恰是已经被挤出内存窗口的，
+   * 只看内存永远看不到它们。
+   *
+   * `stale` 的定义：超过 `staleAfterMs`（默认 7 天，与 CLN-05 的 keepDays 对齐）
+   * 仍是 pending 的记录。**这些永远不会再被判定**（markVerdict 找不到它们），
+   * 所以它们不是「待判定」，是「判定丢了」。
+   */
+  pendingReport(options: { staleAfterMs?: number; now?: number } = {}): {
+    totalRecords: number;
+    pending: number;
+    pendingStale: number;
+    scored: number;
+    neutral: number;
+    oldestPendingAt: number | null;
+    staleAfterMs: number;
+  } {
+    const now = options.now ?? this.clock();
+    const staleAfterMs = options.staleAfterMs ?? 7 * 24 * 60 * 60 * 1000;
+    const cutoff = now - staleAfterMs;
+
+    const merged = new Map<string, InjectionSnapshot>();
+    try {
+      if (existsSync(this.filePath)) {
+        for (const line of readFileSync(this.filePath, 'utf8').split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (trimmed.length === 0) continue;
+          try {
+            const row = JSON.parse(trimmed) as InjectionSnapshot;
+            if (row.v !== INJECTION_LOG_VERSION) continue;
+            if (typeof row.sessionId !== 'string') continue;
+            merged.set(`${row.sessionId}#${row.turn}`, row);
+          } catch {
+            /* 坏行跳过 */
+          }
+        }
+      }
+    } catch {
+      /* 读不到就给全零，调用方会看到「没法对账」而不是假的好消息 */
+    }
+
+    let pending = 0;
+    let pendingStale = 0;
+    let scored = 0;
+    let neutral = 0;
+    let oldestPendingAt: number | null = null;
+    for (const row of merged.values()) {
+      if (row.verdict === 'pending' || row.verdict === undefined) {
+        pending += 1;
+        if (row.at < cutoff) pendingStale += 1;
+        if (oldestPendingAt === null || row.at < oldestPendingAt) oldestPendingAt = row.at;
+      } else if (row.verdict === 'scored') scored += 1;
+      else if (row.verdict === 'neutral') neutral += 1;
+    }
+
+    return {
+      totalRecords: merged.size,
+      pending,
+      pendingStale,
+      scored,
+      neutral,
+      oldestPendingAt,
+      staleAfterMs,
+    };
   }
 
   /** 最近 N 条快照（新的在前）。 */
@@ -544,8 +644,8 @@ export class TurnFeedbackTracker {
         prev.recorded = true;
       }
       const kind = classifyFeedback(reaction);
-      const scored = this.log.markVerdict(sessionId, prev.turn, kind);
-      if (scored.length > 0) this.hooks.onFeedback(kind, scored, reaction.slice(0, 60));
+      const verdict = this.log.markVerdict(sessionId, prev.turn, kind);
+      if (verdict.ruleIds.length > 0) this.hooks.onFeedback(kind, verdict.ruleIds, reaction.slice(0, 60));
     }
 
     // 本轮注入也落一行：万一下一轮永远不来（关窗/断电），数据不至于丢。
