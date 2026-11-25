@@ -136,3 +136,7 @@
 | **GUARD-03** | **工具调用按动作性质分级**：safe/write/destructive/unknown，走官方 tools.guard，unknown 按高危（fail-closed） | ✅ **audit 已验证** | Docker 三分法；agent-action-gateway「Unknown means destructive」；awesome-agent-architecture「Approval fatigue」 | audit 里 id=pwsh risk=destructive；block 未端到端测（自锁风险） |
 | **GUARD-04** | **按场合限制工具**：闲聊时拒写类工具（remember/web/reflect/manage_long_task），读类保留 | ⚠️ **仅单测** | Unique AI 27 分损失（overlapped 才算）；NeurIPS《Route, Don't Overload》成本问题 | chat 模式未端到端测（当前会话是干活场景） |
 
+
+| **OPS-03** | **读失败不许报「没有」**：5 处 catch → '' 改成显式标记（固定文本，不毁 cache） | ✅ **不误报已验证** | arXiv:2606.14589（22 起事故元模式=错误信号从未浮出）；futureagi（swallowed tool failure）；CNCF（plausible-looking but subtly wrong） | 正常路径无标记、audit read.failure=0；**真实失败路径未做破坏性注入** |
+| **OPS-04** | **判定没落上要能看见**：markVerdict 返回 {ruleIds, outcome}；新增 pendingReport + /injection/reconcile | ✅ **已验证** | 博客规则 4（maybe posted）；分布式事务「幂等+状态机+对账」；src-53 Claude Code 状态悬挂修复 | 真实数据 448 条：pending 35 / **pendingStale 1** / scored 33 / neutral 380 |
+
