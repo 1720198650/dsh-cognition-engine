@@ -133,7 +133,7 @@
 | 31 | **OPS-02** | 变更日志 | 0.5 |
 | 32 | **UNIFY-01** | 统一实体 + **观察/命题二分图层** | 5 |
 
-## M11 · 人格与立场可自定义（4.75 天）
+## M11 · 人格与立场可自定义（7.0 天）
 
 > **用户 2026-11-25 要求**：「宿主立场和 persona 改成能自定义的，合并进升级计划人格部分」。
 >
@@ -147,18 +147,37 @@
 | 顺序 | id | 事项 | 成本 | 依据 |
 |---|---|---|---|---|
 | 33 | **UNIFY-02** | 人格接双时态 + `origin` → `links` | 1 | 现有计划 |
-| 34 | **PER-18** | **`lockedPhrases` 默认锁 + 显式解锁**：`?unlockLocked=1` 才允许改，改动进 history 可 undo，解锁动作写 audit | 1 | **E1** Prompt Security Boundary：核心层/人格层边界是 `security surface`，核心层含 `Rules — Don't invent information` 且 `not user-editable` → 边界要显式化、可追溯 |
+| 34 | **PER-18** | **`lockedPhrases` 默认锁 + 显式解锁**：`?unlockLocked=1` 才允许改，改动进 history 可 undo，解锁动作写 audit。**解锁后要有 boundary maintenance 检查**（人格是否还守得住自己声明的范围） | 1.25 | **E1** Prompt Security Boundary：核心层/人格层边界是 `security surface`，核心层含 `Rules — Don't invent information` 且 `not user-editable` → 边界要显式化、可追溯 |
 | 35 | **PER-19** | **stance 种子可配置 + 删光不复活**：加 `stanceSeeded` 落盘标记，只种一次；种子内容可由 `config.stanceSeed` 覆盖 | 0.5 | **A（审计）**：现状 `if (stance.list().length === 0)` 每次启动都种——用户删光后重启又长回来，这是 bug |
 | 36 | **PER-20** | **stance 加 `update`**：`StanceStore.update(id, patch)` + `/stance/update` + 面板行内编辑 | 0.5 | **A（审计）**：现在只能删了重加，会改 id、丢 origin、打乱 `render(320)` 的截断顺序 |
-| 37 | **PER-16** | 人格 snapshot / restore / drift | 1 | **E1** BRIDGE（ICML 2026）：`latent state drift … can diverge silently across turns`；PNS：`drifting out of character` 与 `reverting to a generic "helpful assistant" register` |
+| 37 | **PER-16**（升级） | 人格 snapshot / restore / drift。**drift 分两类**：global（人格/立场/边界偏移，靠 snapshot 比对）与 local（任务内累积误差，靠 anchor/verdict 链）；一致性检查要**链式连续问**，不能只比一对 | 1.5 | **E1** Runtime Priors：`two separable modes` / `System prompts eliminate global drift … They do not eliminate local drift`；**E2** PICON：`pairwise comparisons can miss contradictions`；BRIDGE：`latent state drift … diverge silently across turns` |
 | 38 | **LRN-09 修正** | pattern 改存人格层 | 0.5 | 现有计划 |
 | 39 | **PER-21** | **写明「宿主核心层改不了」**：DSH 的 identity / date / capability boundaries 由宿主控制，README 与设置页写清，免得用户以为「自定义人格 = 能改 DSH 的身份声明」 | 0.25 | **E1** Prompt Security Boundary：核心层 `not user-editable`，理由含 `Prevents identity spoofing`、`Prevents agents from offering actions they can't execute` |
+| 40 | **PER-22**（新） | **人格偏差审计**：同一类对象用同一套框架。五维度 `punishment / empathy / escalation / instruction / blame`，镜像对照 | 1 | **E3（迁移借用）** GAMA-Bench（arXiv:2606.14068）：10 个模型一致的 `male-disadvantaging asymmetry`，跨模型家族/规模稳定；但**它测的是性别偏差，不是人格设定**，五维度是迁移 |
+| 41 | **PER-23**（新） | **人格效果 A/B**：在自己模型上量「加 persona vs 不加」的准确率差，**不信自报** | 0.5 | **E1** Persona effect（EMNLP 2025）：**GPT-4o −0.112、LLaMA-3.2-1B −0.078、GPT-5 +0.065、Gemini +0.077**；Personality Illusion（ICML 2026）：`Dissociation Between Self-Reports & Behavior` |
 
 **为什么 PER-18 排在最前**：它是用户这次要求的核心，而且它牵涉安全边界，必须先定清楚规则再动别的。
 **为什么 PER-16 排在 PER-18 之后**：解锁锁定短语之后，drift 的风险才真正变大——先有回滚能力再加自由度，顺序不能反。
 
 ---
 
+## M12 · 自动化可靠性（2.5 天，依据 Anthropic 博客）
+
+> 来源：Lance Martin & CJ Avilla, *Building effective agent automations*, claude.dev, 2026-10-08。
+> 该文 6 条规则逐条对表（见 `docs/evidence-anthropic-automations-and-gama.md`）：
+> 我们**中了 2 个真 bug**（读失败报「没有」、记账无「确认」状态），缺 2 项，已满足 2 项。
+
+| 顺序 | id | 事项 | 成本 | 依据 |
+|---|---|---|---|---|
+| 42 | **OPS-03** | **读失败不许报「没有」**：`sourceHint` 的 `catch { return '' }`（src/index.ts:1991）改成显式标记「资料库本轮不可读」；全仓 `catch → ''` 一并排查 | 0.5 | 博客规则 2：`If an MCP server is down … reports "nothing new."`——**这正是我们在犯的错** |
+| 43 | **OPS-04** | **记账加「尝试→确认」**：`markVerdict` 失败标 `maybe` 不留 `pending`；超窗口未确认的要在面板可见 | 1 | 博客规则 4；**实测 3498 行里 3089 条 pending（88.3%）** |
+| 44 | **OPS-05** | **注入前复核**：准则必须仍 `active` 且未被 superseded，失效则不注入并记原因；顺带加「今天会被用到吗」判据 | 0.5 | 博客规则 3：`One stale "still waiting on you" costs more trust than ten missing items` |
+| 45 | **OPS-06** | **每轮成本上限**：撞上限 **pause 不 fail**；起始 = 3~5 倍正常轮次；金额用字符串、单位分 | 0.5 | 博客规则 6：`Start at three to five times the cost of a normal run` / `A run that hits its cap pauses instead of failing` / `amount: "500" # 单位是分` |
+
+**排序理由**：OPS-03 和 OPS-04 是 bug（病是现存的），排前面；OPS-05/06 是补能力，排后面。
+**为什么单开 M12 而不是塞进 M6**：M6 是「删数据/脱敏」这类数据生命周期，M12 是「自动化跑起来别骗人」，两回事。
+
+---
 # 四、总表
 
 | 里程碑 | 内容 | 天数 | 累计 |
@@ -174,9 +193,10 @@
 | **M8** | 能学进去 | 8 | 20.5 |
 | **M9** | 联动闭环 | 3 | 23.5 |
 | **M10** | 统一与留痕 | 6.5 | 30 |
-| **M11** | 人格与立场可自定义 | 4.75 | **34.75** |
+| **M11** | 人格与立场可自定义 | 7.0 | 36.75 |
+| **M12** | 自动化可靠性 | 2.5 | **39.25** |
 
-**剩余 34.75 天**（v6 是 36.7 天，减了 4.2 天——因为 CTX-08/02 已并入已验证的 CTX-02，MEM-12/CTX-12 已完成）。
+**剩余 39.25 天**（v6 是 36.7 天，减了 4.2 天——因为 CTX-08/02 已并入已验证的 CTX-02，MEM-12/CTX-12 已完成）。
 
 ---
 
@@ -213,4 +233,7 @@
 | 3 | **CLN-05 日志裁剪** | 0.5 | 磁盘不再无限涨 |
 
 **合计 2 天。**
+
+
+
 

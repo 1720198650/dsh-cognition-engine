@@ -486,3 +486,18 @@
 | **PER-19** | **stance 种子改成可配置 + 删光后不复活**：现状 `if (stance.list().length === 0) { stance.add(...5 条硬编码) }` 每次启动都执行——**用户把 5 条全删了，重启又长回来**。改成：落盘一个 `stanceSeeded` 标记，只在首次种；种子内容可由 `config.stanceSeed` 覆盖 | **这是 bug 不是论文**：用户主动删除的内容不该被程序复活。`prompt-security-boundary` 的同一原则——用户控制的人格层，运行时不该偷偷覆盖 | **A（审计）** | 0.5 天 | 待做 |
 | **PER-20** | **stance 加编辑（update）**：现状只有 `add`/`remove`，改一条得删了重加，id 会变、origin 会丢。`StanceStore.update(id, patch)` + `/stance/update` 路由 + 面板每行加编辑 | 工程必需：`render(maxChars=320)` 是**前 320 字截断**，删了重加会改变顺序、把别的条目挤出注入范围 | **A（审计）** | 0.5 天 | 待做 |
 | **PER-21** | **说明「宿主核心层」改不了**：DSH 自己的 identity / date / capability boundaries 由宿主控制，插件无权改（也不该改）。在 README 和设置页写清这条边界，免得用户以为「自定义人格 = 能改 DSH 的身份和能力声明」 | **Prompt Security Boundary**：核心层 `not user-editable`，理由包括 `Prevents identity spoofing`、`Prevents agents from offering actions they can't execute` | **E1** | 0.25 天 | 待做 |
+
+## 三十一、自动化可靠性 + 人格偏差（2026-11-25，外部资料调研）
+
+> 来源：① Anthropic《Building effective agent automations》（claude.dev, 2026-10-08）
+> ② arXiv:2606.14068 GAMA-Bench 及其引出的 PICON / Runtime Priors / Persona effect / Cross-Model Fidelity。
+> 全文对表见 `docs/evidence-anthropic-automations-and-gama.md`。
+
+| id | 事项 | 依据 | 等级 | 成本 | 状态 |
+|---|---|---|---|---|---|
+| **OPS-03** | **读失败不许报「没有」**：`sourceHint` 的 `catch { return '' }`（index.ts:1991）改成显式标记；全仓 `catch → ''` 排查 | Anthropic 博客规则 2：`If an MCP server is down … reports "nothing new."`——**我们正在犯** | **E1** | 0.5 天 | 待做 |
+| **OPS-04** | **记账加「尝试→确认」**：`markVerdict` 失败标 `maybe` 不留 `pending`；超窗口未确认的要在面板可见 | 博客规则 4；**实测 3498 行里 3089 条 pending（88.3%）** | **E1** | 1 天 | 待做 |
+| **OPS-05** | **注入前复核**：准则必须仍 active 且未被 superseded；顺带加「今天会被用到吗」判据 | 博客规则 3：`One stale "still waiting on you" costs more trust than ten missing items` | **E1** | 0.5 天 | 待做 |
+| **OPS-06** | **每轮成本上限**：撞上限 **pause 不 fail**；起始 3~5 倍正常；金额字符串、单位分 | 博客规则 6 三条设计细节 | **E1** | 0.5 天 | 待做 |
+| **PER-22** | **人格偏差审计**：五维度 `punishment/empathy/escalation/instruction/blame`，镜像对照 | **E3（迁移）** GAMA-Bench：10 模型稳定的 `male-disadvantaging asymmetry`；但测的是性别偏差，不是人格设定 | **E3** | 1 天 | 待做 |
+| **PER-23** | **人格效果 A/B**：自己模型上量「加 persona vs 不加」，不信自报 | **E1** Persona effect：GPT-4o **−0.112**、LLaMA-3.2-1B **−0.078**、GPT-5 **+0.065**、Gemini **+0.077**；Personality Illusion：`Dissociation Between Self-Reports & Behavior` | **E1** | 0.5 天 | 待做 |
