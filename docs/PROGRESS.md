@@ -155,3 +155,6 @@
 
 | **MEM-20** | **时间检索原语**：ecallByTime 按事件时间/事务时间范围查，不算相似度；与语义检索是两个入口 | ✅ **已验证** | Hindsight TEMPR「不同查询需要不同策略」；Episodic Memory「语义/事件混用导致自相矛盾」；Zep 双时态 | 332 测试；端到端 from/to/field/order 全通 |
 
+
+| **CTX-15** | **CPE 失败归属**：把 passRate 拆成 context-missing / context-partial / context-ignored（检索侧口径） | ✅ **已验证** | ContextBench（2602.05892）「检索到≠用上」；futureagi「Attribution un-flattens the score」；Retrieval vs Generation（2610.33605）；**Attribution Blind Spot（2605.26778）说明只做检索侧** | 334 测试；端到端 attribution 字段 + attributionScope |
+
