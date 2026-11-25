@@ -146,3 +146,6 @@
 
 | **CLN-06** | **按会话级联清派生数据**：只删 injection/register/style 三个会话维度文件，不碰记忆/准则/资料/审计 | ✅ **dryRun 已验证** | kandev「purge every attributable category」；crewship「reason 必填、不碰别的 workspace」；right-to-erasure 三步；hermes「active 不删」 | 四条护栏全验证；真实删除只靠单测（不拿真实数据试不可逆） |
 
+
+| **CLN-07** | **真删一条记忆**：物理移除 + 沿 sourceIds 让派生准则 orphaned + 泄漏验证；顺带修 emove() 漏 TMS | ✅ **dryRun 已验证** | 2609.36414「删除=消息+所有派生物都移除」「软删只是 expired」；MemoryOps「承诺不再影响答案，不承诺物理清盘」；ICO 备份 beyond use | TMS 单测；护栏/幂等/dryRun 端到端；真实删除未做（不可逆） |
+
