@@ -73,3 +73,50 @@ export declare function verifySessionGone(filePath: string, sessionId: string): 
 };
 /** 给一个文件做单文件备份（带 `.bak-`，会被 backup.ts 的 shouldBackupFile 排除）。 */
 export declare function backupFileBeside(filePath: string): string | null;
+/**
+ * 日志脱敏专用规则：**只认「密钥形状」，不认信用卡号**。
+ *
+ * 为什么不直接用 admission 的 `SENSITIVE_PATTERNS`：那里有一条
+ * `/\b(?:\d[ -]*?){13,19}\b/`（信用卡号）。用在「记忆写入」时是对的——
+ * 用户可能真贴卡号；但用在「日志脱敏」上误伤率极高：13 位时间戳、
+ * URL 里的 17/19 位数字 ID 全被当成卡号替换掉。
+ *
+ * 实测（2026-11-25 dryRun）就撞到了：4 个"命中"里只有 1 个是真密钥
+ * （`api_key = sk-test...`），另外 3 个是 corrections 的时间戳字段和
+ * autolearn 的 url 字段。**照原规则执行会把数据改坏。**
+ *
+ * 所以这里只留「明确是密钥/口令」的三类，并把纯数字模式彻底拿掉。
+ */
+export declare const LOG_SECRET_PATTERNS: readonly RegExp[];
+/** 用日志专用规则脱敏一段文本。 */
+export declare function redactLogSecrets(text: string): string;
+export interface RedactFileResult {
+    file: string;
+    /** 可解析的行数。 */
+    lines: number;
+    /** 被改写过的行数。 */
+    changedLines: number;
+    error?: string;
+}
+/**
+ * 对一个 jsonl 文件做字段级脱敏。
+ *
+ * - **只改能解析的 JSON 行**；坏行原样保留（不该因为脱敏把坏数据也动了）。
+ * - **原子写**：临时文件 + rename。
+ * - **dryRun**：只算不写。
+ *
+ * @param redact 脱敏函数（默认用 admission 的 redactSensitive）
+ */
+export declare function redactJsonlFile(filePath: string, options?: {
+    dryRun?: boolean;
+    redact?: (text: string) => string;
+}): RedactFileResult;
+/**
+ * 脱敏后重读验证：还有没有密钥形状的残留。
+ *
+ * 先把 `[REDACTED:…]` 占位符剥掉再检查——否则占位符里的前后缀可能被规则误判成新密钥。
+ */
+export declare function verifyNoSecrets(filePath: string, patterns: readonly RegExp[]): {
+    clean: boolean;
+    hits: number;
+};

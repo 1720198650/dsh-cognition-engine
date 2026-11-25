@@ -29,6 +29,17 @@ export declare function trustOf(source: string, origin: WriteOrigin): TrustLevel
 export declare function trustFromSource(source: string): TrustLevel;
 export type AdmissionAction = 'accept' | 'redact' | 'strip' | 'reject';
 export type AdmissionReason = 'transient' | 'sensitive_data' | 'instruction_injection' | 'lower_authority_conflict' | 'duplicate' | 'accepted';
+/**
+ * 把敏感值替换成占位符，**保留其余内容**（GUARD-01）。
+ *
+ * 依据 arcjet 的判据：`Redact the classes where the model needs the sentence but
+ * not the value`。密钥就是这样——「这里配置过一个 API key」这个信息有用，
+ * 密钥值本身没用且危险。
+ *
+ * 占位符带长度：`[REDACTED:sk-abc…len40]`。带长度是因为有些场景要判断
+ * 「这个值的长度合理吗」，而值本身不该留。
+ */
+export declare function redactSensitive(text: string): string;
 export interface AdmissionDecision {
     action: AdmissionAction;
     reasons: AdmissionReason[];
@@ -58,6 +69,8 @@ export interface AdmissionDecision {
     /** 被更高权威记忆挡住时，指向那条记忆的 id。 */
     conflictWith?: string;
 }
+/** 密钥、密码、卡号、私钥——绝不该进记忆库。 */
+export declare const SENSITIVE_PATTERNS: readonly RegExp[];
 export interface ExistingFact {
     id: string;
     subject: string;

@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+﻿import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 /**
  * src/test.ts — 单元测试（Mock 测试，无网络、无数据库）
@@ -70,8 +70,9 @@ import {
 import { buildSegmentPrompt, parseSegmentDigest, renderSegment } from './segment.ts';
 import { isJudgementPurpose, pickEffort } from './effort.ts';
 import { evaluateAdmission } from './admission.ts';
+
 import { UNAVAILABLE_MARK, unavailableLine } from './read_failure.ts';
-import { purgeJsonlBySession, validateSessionId, verifySessionGone } from './purge.ts';
+import { LOG_SECRET_PATTERNS, purgeJsonlBySession, redactJsonlFile, redactLogSecrets, validateSessionId, verifyNoSecrets, verifySessionGone } from './purge.ts';
 import { classifyToolCall, denialReason, isChatText, riskOfName, shouldBlock } from './tool_risk.ts';
 import { summarizeUsage } from './usage.ts';
 import { SettingsStore, resolveInjectMode, resolveLearnLevel } from './settings.ts';
@@ -5838,6 +5839,76 @@ async function main(): Promise<void> {
   });
 
   /* ---------------------------------------------------------------- */
+  section('[92] CLN-08：历史日志脱敏——密钥替换、结构保留、坏行不动、可验证');
+
+  await test('字段级脱敏：密钥变占位符，结构仍是合法 JSON', () => {
+    const file = join(TEST_TMP, 'redact-a.jsonl');
+    rmSync(file, { force: true });
+    const rows = [
+      JSON.stringify({ op: 'x', detail: '排查时 api_key = sk-abcdefghijklmnopqrstuvwxyz123456 泄露了' }),
+      JSON.stringify({ op: 'y', nested: { text: '密码是 hunter2secret 这样' } }),
+      '{这行不是合法 JSON',
+    ];
+    writeFileSync(file, rows.join('\n') + '\n', 'utf8');
+    const r = redactJsonlFile(file, { redact: redactLogSecrets });
+    assert.equal(r.changedLines, 2, '两行含密钥的被改');
+    const after = readFileSync(file, 'utf8');
+    assert.ok(!after.includes('sk-abcdefghijklmnopqrstuvwxyz123456'), '原始密钥必须没了');
+    assert.ok(after.includes('[REDACTED'), '要有占位符');
+    assert.ok(after.includes('不是合法 JSON'), '坏行必须原样保留');
+    // 可解析的行仍能解析
+    for (const line of after.trim().split('\n')) {
+      if (line.startsWith('{这行')) continue;
+      try {
+        JSON.parse(line);
+      } catch {
+        assert.fail('脱敏后出现了非法 JSON：' + line.slice(0, 60));
+      }
+    }
+    rmSync(file, { force: true });
+  });
+
+  await test('dryRun 只算不写', () => {
+    const file = join(TEST_TMP, 'redact-b.jsonl');
+    rmSync(file, { force: true });
+    const body = JSON.stringify({ detail: 'token = sk-abcdefghijklmnopqrstuvwxyz123456' }) + '\n';
+    writeFileSync(file, body, 'utf8');
+    const r = redactJsonlFile(file, { dryRun: true, redact: redactLogSecrets });
+    assert.equal(r.changedLines, 1, 'dryRun 也报会改几行');
+    assert.equal(readFileSync(file, 'utf8'), body, '文件必须原样');
+    rmSync(file, { force: true });
+  });
+
+  await test('verifyNoSecrets：脱敏前有残留、脱敏后干净', () => {
+    const file = join(TEST_TMP, 'redact-c.jsonl');
+    rmSync(file, { force: true });
+    const body = JSON.stringify({ detail: 'api_key = sk-abcdefghijklmnopqrstuvwxyz123456' }) + '\n';
+    writeFileSync(file, body, 'utf8');
+    assert.equal(verifyNoSecrets(file, LOG_SECRET_PATTERNS).clean, false, '脱敏前应该有残留');
+    redactJsonlFile(file, { redact: redactLogSecrets });
+    const v = verifyNoSecrets(file, LOG_SECRET_PATTERNS);
+    assert.equal(v.clean, true, '脱敏后应该干净');
+    assert.equal(v.hits, 0);
+    rmSync(file, { force: true });
+  });
+
+  await test('不误伤时间戳和 URL 里的长数字（这是 dryRun 抓出来的误伤）', () => {
+    const file = join(TEST_TMP, 'redact-d.jsonl');
+    rmSync(file, { force: true });
+    const row = {
+      at: 1795018529391,
+      url: 'https://example.com/item/1234567890123456789',
+      imported: '1234567890123456',
+      detail: '这条没有密钥',
+    };
+    const body = JSON.stringify(row) + '\n';
+    writeFileSync(file, body, 'utf8');
+    const r = redactJsonlFile(file, { redact: redactLogSecrets });
+    assert.equal(r.changedLines, 0, '时间戳 / URL / imported 里的长数字不是秘密，不该改');
+    assert.equal(readFileSync(file, 'utf8'), body, '文件一字未动');
+    rmSync(file, { force: true });
+  });
+  /* ---------------------------------------------------------------- */
 
   console.log('');
   if (failures.length === 0) {
@@ -5856,6 +5927,10 @@ await main();
 
 // 测试产物全部在系统临时目录，跑完即删，不在仓库留垃圾
 rmSync(TEST_TMP, { recursive: true, force: true });
+
+
+
+
 
 
 

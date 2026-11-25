@@ -1,4 +1,4 @@
-/**
+﻿/**
  * src/admission.ts — 记忆准入策略
  *
  * 移植自 memoripy 的 `memoripy/admission.py`（MIT，★693）：
@@ -85,7 +85,7 @@ export type AdmissionReason =
  * 占位符带长度：`[REDACTED:sk-abc…len40]`。带长度是因为有些场景要判断
  * 「这个值的长度合理吗」，而值本身不该留。
  */
-function redactSensitive(text: string): string {
+export function redactSensitive(text: string): string {
   let out = text;
   for (const pattern of SENSITIVE_PATTERNS) {
     out = out.replace(pattern, (match) => {
@@ -186,7 +186,7 @@ const TRANSIENT_PATTERNS: readonly RegExp[] = Object.freeze([
 ]);
 
 /** 密钥、密码、卡号、私钥——绝不该进记忆库。 */
-const SENSITIVE_PATTERNS: readonly RegExp[] = Object.freeze([
+export const SENSITIVE_PATTERNS: readonly RegExp[] = Object.freeze([
   // 末尾用 `[^\s，。；、,;]{4,}` 而不是 `\S+`：
   // `\S+` 会把值后面紧跟的中文一起吞掉（中文逗号不是空白字符），
   // 结果 redact 时连「已改成从环境变量读」这种正文也一起替换掉了——
@@ -354,3 +354,4 @@ export function describeRejection(decision: AdmissionDecision): string {
       return '未通过准入';
   }
 }
+
