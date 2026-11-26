@@ -214,6 +214,23 @@ export interface CognitionConfig {
      */
     conditionalTools?: boolean;
     /**
+     * BUDGET-02：「Wait」复查段的 A/B 实验开关。**默认 false（不启用）**。
+     *
+     * 开了之后，纠正反思按时间戳奇偶 50/50 分成 wait / control 两组：
+     * wait 组在 prompt 末尾多一段「输出前把这三件事各查一遍」，control 组不加。
+     * 分组记进 usage 的 abGroup 字段，用 GET /cognition-engine/usage/ab 对比。
+     *
+     * **为什么默认关**：证据是对撞的，自己不定。
+     * - 正面 s1（arXiv:2501.19393）：appending "Wait" … leads the model to double-check，
+     *   AIME24 50%→57%
+     * - 反面 Mirage（arXiv:2506.04210, NeurIPS 2025）：GSM8K accuracy drops sharply from
+     *   87.3% to 70.3% as thinking tokens increase from 1,100 to 15,980
+     *
+     * ⚠️ 这个 A/B 只测「输出有没有变化」（长度、分组分布），
+     * **测不了「质量是否更好」**——质量要靠 CPE 回归或人工判断，别拿它冒充结论。
+     */
+    reflectWaitAb?: boolean;
+    /**
      * 是否开启风格指纹（S4）。
      *
      * 默认开启，但**只落统计量、不落原文**：记录的是平均句长、语气词频率这类数字，

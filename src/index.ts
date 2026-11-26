@@ -371,6 +371,23 @@ export interface CognitionConfig {
    */
   conditionalTools?: boolean;
   /**
+   * BUDGET-02：「Wait」复查段的 A/B 实验开关。**默认 false（不启用）**。
+   *
+   * 开了之后，纠正反思按时间戳奇偶 50/50 分成 wait / control 两组：
+   * wait 组在 prompt 末尾多一段「输出前把这三件事各查一遍」，control 组不加。
+   * 分组记进 usage 的 abGroup 字段，用 GET /cognition-engine/usage/ab 对比。
+   *
+   * **为什么默认关**：证据是对撞的，自己不定。
+   * - 正面 s1（arXiv:2501.19393）：appending "Wait" … leads the model to double-check，
+   *   AIME24 50%→57%
+   * - 反面 Mirage（arXiv:2506.04210, NeurIPS 2025）：GSM8K accuracy drops sharply from
+   *   87.3% to 70.3% as thinking tokens increase from 1,100 to 15,980
+   *
+   * ⚠️ 这个 A/B 只测「输出有没有变化」（长度、分组分布），
+   * **测不了「质量是否更好」**——质量要靠 CPE 回归或人工判断，别拿它冒充结论。
+   */
+  reflectWaitAb?: boolean;
+  /**
    * 是否开启风格指纹（S4）。
    *
    * 默认开启，但**只落统计量、不落原文**：记录的是平均句长、语气词频率这类数字，
@@ -629,6 +646,8 @@ function normalizeConfig(raw: unknown): ResolvedConfig {
     contextNotesEnabled: config.contextNotesEnabled === true,
     // TOOLS-01：默认开
     conditionalTools: config.conditionalTools !== false,
+    // BUDGET-02：默认关
+    reflectWaitAb: config.reflectWaitAb === true,
     styleEnabled: config.styleEnabled !== false,
     styleMinTurns: Math.max(5, Math.round(numberOr(config.styleMinTurns, 60))),
     styleMinChars: Math.max(200, Math.round(numberOr(config.styleMinChars, 6000))),
@@ -1163,7 +1182,13 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
 
   const usageFile = join(dataDir(), 'cognition-usage.jsonl');
 
-  const callRealModel = async (prompt: string, maxTokens = 4000, purpose = 'other'): Promise<string> => {
+  const callRealModel = async (
+    prompt: string,
+    maxTokens = 4000,
+    purpose = 'other',
+    // BUDGET-02：A/B 分组标记。只有 correction 用途会传，其余 undefined。
+    abGroup?: 'wait' | 'control',
+  ): Promise<string> => {
     const llm = ctx.get?.('llm') as LlmService | undefined;
     if (llm === undefined || typeof llm.stream !== 'function') throw new Error('llm 服务不可用');
     const { provider, model } = resolveModel();
@@ -1249,6 +1274,7 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
       // **所以不是「预算越大越好」，而是「刚好够用」——必须先能量出来。**
       maxTokens,
       hitMaxTokens,
+      ...(abGroup === undefined ? {} : { abGroup }),
     });
     return text;
   };
@@ -5331,6 +5357,17 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
     };
     if (toggles.autoLearn || toggles.autoRevise) {
       try {
+        // BUDGET-02：A/B 分流。
+        //
+        // 用时间戳奇偶做确定性分流：无状态、可复现、两轮之间样本自然均衡。
+        // 不用 Math.random 是为了让「同一毫秒的调用」不会同时进两组，
+        // 也让事后能按时间戳复算分组。
+        const reflectWaitAb = config.reflectWaitAb === true;
+        const abGroup: 'wait' | 'control' | undefined = reflectWaitAb
+          ? Date.now() % 2 === 0
+            ? 'wait'
+            : 'control'
+          : undefined;
         const raw = await callRealModel(
           buildCorrectionPrompt({
             correction: signal.quote,
@@ -5350,9 +5387,12 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
                     })
                     .filter((item): item is { id: string; content: string } => item !== undefined),
                 }),
+            // BUDGET-02：只有 wait 组才加复查段
+            ...(abGroup === 'wait' ? { waitPrompt: true } : {}),
           }),
           2000,
           'correction',
+          abGroup,
         );
         reflection = parseCorrectionResult(raw);
       } catch (error) {
@@ -6504,6 +6544,70 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
           'legacyCount 是 BUDGET-01 之前的老记录，没有 maxTokens 字段，不参与判断。',
       };
     });
+    /**
+     * BUDGET-02：看「Wait」A/B 两组的结果差异。
+     *
+     * ⚠️ **这个接口只回答「两组输出有没有差别」，不回答「哪组更好」。**
+     * 质量判据要靠 CPE 回归或人工；拿输出长度推质量是伪科学。
+     *
+     * 它能回答的：
+     * - 两组样本量是否均衡（不均衡说明分流有问题或样本太少）
+     * - wait 组输出是否明显更长（长多少）
+     * - 两组触顶率（wait 组经常触顶 = Wait 段把预算吃光了，是硬伤）
+     */
+    route('/cognition-engine/usage/ab', () => {
+      const rows: Array<Record<string, unknown>> = [];
+      try {
+        const file = join(dataDir(), 'cognition-usage.jsonl');
+        if (existsSync(file)) {
+          for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+            const trimmed = line.trim();
+            if (trimmed.length === 0) continue;
+            try {
+              rows.push(JSON.parse(trimmed) as Record<string, unknown>);
+            } catch {
+              /* 坏行跳过 */
+            }
+          }
+        }
+      } catch {
+        /* 读不到就当空 */
+      }
+      const grouped = new Map<'wait' | 'control', Array<Record<string, unknown>>>();
+      for (const row of rows) {
+        const g = row.abGroup;
+        if (g !== 'wait' && g !== 'control') continue;
+        const list = grouped.get(g) ?? [];
+        list.push(row);
+        grouped.set(g, list);
+      }
+      const summarize = (list: Array<Record<string, unknown>>) => {
+        if (list.length === 0) return { turns: 0, avgOutputChars: 0, maxOutputChars: 0, hitRate: 0 };
+        const outs = list.map((r) => (typeof r.outputChars === 'number' ? r.outputChars : 0));
+        const hits = list.filter((r) => r.hitMaxTokens === true).length;
+        return {
+          turns: list.length,
+          avgOutputChars: Math.round(outs.reduce((a, b) => a + b, 0) / outs.length),
+          maxOutputChars: Math.max(...outs),
+          hitRate: Number((hits / list.length).toFixed(4)),
+        };
+      };
+      const wait = summarize(grouped.get('wait') ?? []);
+      const control = summarize(grouped.get('control') ?? []);
+      const enough = wait.turns >= 10 && control.turns >= 10;
+      return {
+        enabled: config.reflectWaitAb,
+        wait,
+        control,
+        outputLengthDelta:
+          control.turns > 0 && wait.turns > 0 ? wait.avgOutputChars - control.avgOutputChars : null,
+        enoughSamples: enough,
+        note: enough
+          ? '样本够了，可以看 outputLengthDelta。但记住：这只说「输出变长了」，不说明「质量变好了」——质量要用 CPE 回归。'
+          : '每组至少 10 条才有参考意义。当前样本不足，不要据此下任何结论。' +
+            (config.reflectWaitAb ? '' : ' A/B 开关未开（config.reflectWaitAb），所以一条 wait/control 记录都不会有。'),
+      };
+    });
     route('/cognition-engine/wiki/list', () => ({
       dir: wiki.dir,
       pages: wiki.list().map((page) => ({
@@ -7640,6 +7744,8 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
   );
   return disposeAll;
 }
+
+
 
 
 

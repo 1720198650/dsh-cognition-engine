@@ -6708,6 +6708,40 @@ async function main(): Promise<void> {
   });
 
   /* ---------------------------------------------------------------- */
+  section('[105] BUDGET-02：「Wait」复查段 A/B——默认关，只在实验里分流');
+
+  await test('不传 waitPrompt → prompt 里没有 Wait 段', () => {
+    const prompt = buildCorrectionPrompt({ correction: '你这里写错了' });
+    assert.equal(prompt.includes('Wait —'), false, '默认不能带 Wait 段');
+    assert.ok(prompt.includes('用户原话'), '基础结构还在');
+  });
+
+  await test('waitPrompt:true → 带 Wait 段，且指向可核对的三件事', () => {
+    const prompt = buildCorrectionPrompt({ correction: '你这里写错了', waitPrompt: true });
+    assert.ok(prompt.includes('Wait —'), '要有 Wait 段');
+    assert.ok(prompt.includes('verdict 的依据真的成立吗'), '第 1 条要问依据');
+    assert.ok(prompt.includes('理由能被第三人核对'), '理由一定要可核对');
+    assert.ok(prompt.includes('pattern.trigger 会不会写太宽'), '第 3 条要问触发条件');
+    // 原结构不能被破坏
+    assert.ok(prompt.includes('用户原话'), '原结构还在');
+    assert.ok(prompt.includes('accept|partial|reject'), 'JSON 契约还在');
+  });
+
+  await test('Wait 段只影响末尾，不改变前面的判定规则', () => {
+    const plain = buildCorrectionPrompt({ correction: '你这里写错了' });
+    const waited = buildCorrectionPrompt({ correction: '你这里写错了', waitPrompt: true });
+    assert.ok(waited.length > plain.length, 'wait 组更长');
+    // 前面部分应完全一致
+    assert.equal(waited.startsWith(plain.slice(0, plain.length - 10)), true, '前 90% 内容相同，只在末尾追加');
+  });
+
+  await test('Wait 段措辞指向「改字段」而不是「再想想」（避免空转）', () => {
+    const prompt = buildCorrectionPrompt({ correction: 'x', waitPrompt: true });
+    assert.ok(prompt.includes('改对应字段'), '要让它改字段，不是重新说一遍');
+    assert.equal(prompt.includes('再想想'), false, '不能出现笼统的「再想想」');
+  });
+
+  /* ---------------------------------------------------------------- */
 
   console.log('');
 
@@ -6727,6 +6761,7 @@ await main();
 
 // 测试产物全部在系统临时目录，跑完即删，不在仓库留垃圾
 rmSync(TEST_TMP, { recursive: true, force: true });
+
 
 
 

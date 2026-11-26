@@ -48,6 +48,20 @@ export declare function buildCorrectionPrompt(input: {
         id: string;
         content: string;
     }>;
+    /**
+     * BUDGET-02：A/B 的「Wait」段，默认关闭。
+     *
+     * **正面** s1（arXiv:2501.19393）：`appending "Wait" multiple times … leads the model
+     * to double-check`，AIME24 50%→57%——在模型想结束时追加 Wait 能让它复查。
+     *
+     * **反证** Mirage（arXiv:2506.04210, NeurIPS 2025）：`accuracy on GSM8K drops sharply
+     * from 87.3% to 70.3% as thinking tokens increase from 1,100 to 15,980`——想太多
+     * 会显著变差，且早期提升 `often illusory, stemming from increased response variance`。
+     *
+     * 两边都有硬数据，所以**不默认开**：只在 A/B 实验里按 50/50 分流，
+     * 用我们自己的数据看有没有用（见 /usage/ab）。
+     */
+    waitPrompt?: boolean;
 }): string;
 /** 纠正的三种判决。默认 accept —— 解析不出来时绝不能当成「拒绝用户」。 */
 export type CorrectionVerdict = 'accept' | 'partial' | 'reject';

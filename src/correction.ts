@@ -79,6 +79,20 @@ export function buildCorrectionPrompt(input: {
    * 否则「哪条规则不可靠」这个信息就浪费了。
    */
   causedByRules?: Array<{ id: string; content: string }>;
+  /**
+   * BUDGET-02：A/B 的「Wait」段，默认关闭。
+   *
+   * **正面** s1（arXiv:2501.19393）：`appending "Wait" multiple times … leads the model
+   * to double-check`，AIME24 50%→57%——在模型想结束时追加 Wait 能让它复查。
+   *
+   * **反证** Mirage（arXiv:2506.04210, NeurIPS 2025）：`accuracy on GSM8K drops sharply
+   * from 87.3% to 70.3% as thinking tokens increase from 1,100 to 15,980`——想太多
+   * 会显著变差，且早期提升 `often illusory, stemming from increased response variance`。
+   *
+   * 两边都有硬数据，所以**不默认开**：只在 A/B 实验里按 50/50 分流，
+   * 用我们自己的数据看有没有用（见 /usage/ab）。
+   */
+  waitPrompt?: boolean;
 }): string {
   // 归因段：只在真的归到具体准则时才加，避免每轮都塞一段没用的
   const causedByBlock =
@@ -136,7 +150,19 @@ export function buildCorrectionPrompt(input: {
       ? []
       : ['我上一段的输出（供对照）：', input.originalOutput, '']),
     '用户原话：',
-    input.correction
+    input.correction,
+    // BUDGET-02：A/B 实验组才加这一段。措辞刻意指向「可核对」的三件事，
+    // 而不是笼统的「再想想」——后者只会让它把同一段话重说一遍。
+    ...(input.waitPrompt === true
+      ? [
+          '',
+          'Wait — 输出前把这三件事各查一遍，任何一件不成立就改对应字段：',
+          '1. verdict 的依据真的成立吗？有没有把「用户不喜欢的说法」当成「错误」？',
+          '2. 如果写了 reject：理由能被第三人核对吗（具体事实 / 我上一段的原话 / 用户自己说过的话）？',
+          '   只是「我觉得没错」不算理由，那就改回 accept。',
+          '3. pattern.trigger 会不会写太宽？能不能再收窄一层（限定到某类任务/某个场景）？',
+        ]
+      : []),
   ]
     .filter((line) => line.length > 0)
     .join('\n');
