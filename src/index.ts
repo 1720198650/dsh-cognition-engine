@@ -57,7 +57,7 @@ import {
   type FetchPolicy,
   type RobotsRules,
 } from './web_fetch.ts';
-import { recordUsage, summarizeUsage } from './usage.ts';
+import { judgeBudget, recordUsage, summarizeUsage } from './usage.ts';
 import { SettingsStore, resolveInjectMode, isInjectMode, resolveLearnLevel, type InjectMode, type LearnLevel } from './settings.ts';
 import { runPracticeProbes, type ProbeTurn } from './probes.ts';
 import { extractText, scanFlags, wrapAsData } from './extract.ts';
@@ -1235,6 +1235,20 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
       model: `${provider}:${model}`,
       // BUDGET-03：记下这次实际用的档位，否则「有没有按用途分档」无法事后核对。
       effort: reasoningEffort ?? 'default',
+      // BUDGET-01：记下本次预算和是否触顶。
+      //
+      // 为什么必须记这个：判断「某用途的 maxTokens 够不够」只有两种可靠办法——
+      // ① 看输出是否触顶（hitMaxTokens）；② 看输出长度分布离上限多远。
+      // 没有这个字段，讨论「judge 该给 700 还是 3000」就只能靠猜。
+      //
+      // 依据 Mirage（arXiv:2506.04210, NeurIPS 2025）：
+      // `while extended thinking initially improves accuracy, continued reasoning beyond
+      // a threshold degrades performance—a phenomenon we term overthinking`；
+      // `these early gains are often illusory, stemming from increased response variance
+      // rather than genuine reasoning improvements`。
+      // **所以不是「预算越大越好」，而是「刚好够用」——必须先能量出来。**
+      maxTokens,
+      hitMaxTokens,
     });
     return text;
   };
@@ -1529,7 +1543,9 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
           }
           const record = sources.append({ kind: 'web', title: source.title ?? source.url, content: extracted.text, locator: source.url });
           indexSourceNow(record);
-          const raw = await callRealModel(buildAnswerPrompt({ question, title: source.title ?? source.url, text: extracted.text }), 1000, 'deepresearch');
+          // BUDGET-01：1000 → 2500。实测这条路径 outputChars 最大 948 字（约 630 token），
+          // 已经贴近 1000 预算，有触顶风险。深研要读完长文再下判断，属于「多因素权衡」。
+          const raw = await callRealModel(buildAnswerPrompt({ question, title: source.title ?? source.url, text: extracted.text }), 2500, 'deepresearch');
           const answer = { ...parseAnswer(raw), source: record.id };
           // 引文必须在这篇原文的某一块里，否则这条回答不算
           const lookup = {
@@ -1550,7 +1566,8 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
     // 灰区一次性三分类（封顶 7 对、一次模型调用）；判 same 的并进去后重算
     if (merged.greyPairs.length > 0) {
       try {
-        const raw = await callRealModel(buildTriagePrompt(merged.greyPairs), 600, 'deepresearch');
+        // BUDGET-01：600 → 2500。实测同一 purpose 的 max outputChars 948 字，600 明显偏紧。
+      const raw = await callRealModel(buildTriagePrompt(merged.greyPairs), 2500, 'deepresearch');
         const verdicts = parseTriage(raw, merged.greyPairs.length);
         const sameCount = verdicts.filter((value) => value === 'same').length;
         if (sameCount > 0) {
@@ -6406,6 +6423,87 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
         pricePerMTokens: config.pricePerMTokens,
       }),
     );
+    /**
+     * BUDGET-01：按用途看「token 预算够不够」。
+     *
+     * 回答一个问题：**某个 purpose 的 maxTokens 该不该调**。
+     *
+     * 判据（不靠猜）：
+     * - `hitMaxTokensCount > 0` → **确实被卡住了**，该加
+     * - `maxOutputChars` 逼近预算（约 outputChars/3 ≈ tokens）→ 有触顶风险
+     * - 两者都没有 → **不该加**。加了只是让它多想，而
+     *   Mirage（arXiv:2506.04210, NeurIPS 2025）说 `continued reasoning beyond a
+     *   threshold degrades performance`，且早期提升 `often illusory, stemming from
+     *   increased response variance`。
+     *
+     * ⚠️ 老记录没有 maxTokens/hitMaxTokens 字段（BUDGET-01 之前写的），
+     * 所以 `hitMaxTokensCount` 只统计「有该字段」的记录，`legacyCount` 单独给出来，
+     * 不假装那些记录也检查过。
+     */
+    route('/cognition-engine/usage/budget', (url) => {
+      const limitRaw = Number(url.searchParams.get('limit') ?? '2000');
+      const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(20000, limitRaw)) : 2000;
+      const rows: Array<Record<string, unknown>> = [];
+      try {
+        const file = join(dataDir(), 'cognition-usage.jsonl');
+        if (existsSync(file)) {
+          for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+            const trimmed = line.trim();
+            if (trimmed.length === 0) continue;
+            try {
+              rows.push(JSON.parse(trimmed) as Record<string, unknown>);
+            } catch {
+              /* 坏行跳过 */
+            }
+          }
+        }
+      } catch {
+        /* 读不到就当空 */
+      }
+      const recent = rows.slice(-limit);
+      const byPurpose = new Map<string, Array<Record<string, unknown>>>();
+      for (const row of recent) {
+        const purpose = typeof row.purpose === 'string' ? row.purpose : 'unknown';
+        const list = byPurpose.get(purpose) ?? [];
+        list.push(row);
+        byPurpose.set(purpose, list);
+      }
+      const stats = [...byPurpose.entries()]
+        .map(([purpose, list]) => {
+          const outs = list
+            .map((r) => (typeof r.outputChars === 'number' ? r.outputChars : 0))
+            .filter((n) => n > 0);
+          const budgets = list
+            .map((r) => (typeof r.maxTokens === 'number' ? r.maxTokens : undefined))
+            .filter((n): n is number => n !== undefined);
+          const hit = list.filter((r) => r.hitMaxTokens === true).length;
+          const legacy = list.filter((r) => typeof r.maxTokens !== 'number').length;
+          const maxOut = outs.length === 0 ? 0 : Math.max(...outs);
+          const avgOut = outs.length === 0 ? 0 : Math.round(outs.reduce((a, b) => a + b, 0) / outs.length);
+          const currentBudget = budgets.length === 0 ? null : budgets[budgets.length - 1]!;
+          const judged = judgeBudget({ currentBudget, maxOutputChars: maxOut, hitMaxTokensCount: hit });
+          return {
+            purpose,
+            calls: list.length,
+            avgOutputChars: avgOut,
+            maxOutputChars: maxOut,
+            currentBudget,
+            hitMaxTokensCount: hit,
+            legacyCount: legacy,
+            verdict: judged.verdict,
+            advice: judged.advice,
+          };
+        })
+        .sort((a, b) => b.calls - a.calls);
+      return {
+        sampled: recent.length,
+        total: rows.length,
+        byPurpose: stats,
+        note:
+          'verdict=under-budget 才该加预算；enough 说明当前预算够，加只会让它多想（Mirage 说超过阈值退化）。' +
+          'legacyCount 是 BUDGET-01 之前的老记录，没有 maxTokens 字段，不参与判断。',
+      };
+    });
     route('/cognition-engine/wiki/list', () => ({
       dir: wiki.dir,
       pages: wiki.list().map((page) => ({
@@ -7542,6 +7640,9 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
   );
   return disposeAll;
 }
+
+
+
 
 
 
