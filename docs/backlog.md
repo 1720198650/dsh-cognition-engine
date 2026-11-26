@@ -222,7 +222,7 @@
 | RET-06 | 关键词 + 6 个同义/翻译变体 + RRF（解决中文问英文论文） | Linger 工程实践 | B | 半天 | 待做 |
 | RET-07 | 多系统路由（每次选事实/准则/语感/原文） | Routed CL：全局 ICL gain **+0.015** vs 路由 **+0.222**；但同篇自承 ReasoningBank 路由**无收益、成本 +8~29%** | ✗ | 2 天 | **暂缓**（缺路由判据） |
 | RET-08 | 跨轮重复注入率度量 | KVCOMM reuse rate 口径 | C | 2 小时 | 待做 |
-| **RET-10** | **检索一跳扩展**：命中 A 后带出邻居，最多 2 条、≤60 字摘要、**只走 `staleAt===null` 的链** | 同上；CMI 约束使扩展必须极小；**死链不参与扩展**（不检查目标存活会把过时信息带进来） | **E3** | 半天 | 待做（依赖 MEM-15） || RET-09 | 被剪块标 `parked` 可复活 | Foresight：去掉远到近反馈 **−8.42**、去掉记忆子图 **−1.09 Hit@1** | C | 2 小时 | 待做 |
+| **RET-10** | **检索一跳扩展**：命中 A 后带出邻居，最多 2 条、≤60 字摘要、**只走 `staleAt===null` 的链** | 同上；CMI 约束使扩展必须极小；**死链不参与扩展**（不检查目标存活会把过时信息带进来） | **E3** | 半天 | 待做（依赖 MEM-15） || RET-09 | 被剪块标 `parked` 可复活 | Foresight：去掉远到近反馈 **−8.42**、去掉记忆子图 **−1.09 Hit@1** | C | 2 小时 | ✅ **已验证** |
 
 ## 五、结构与界面（UX）——**全部延后，等其他模块升级完成后统一审视**
 
@@ -522,6 +522,7 @@
 | **CTX-14** | **prefix-reuse 成本核算**：用 usage 的 `cacheReadTokens`/`cacheWriteTokens` 算注入导致的 re-prefill 占比，把 CTX-02 的直觉变成数 | CLM `prefix-reuse FLOPs`：`trajectory-wide inference costs of decoding, prefilling, and re-prefilling` | **E2** | 0.5 天 | ✅ **统计已验证（真实数据待积累）** |
 | **CTX-15** | **CPE 加「归属」维度**：区分「模型没看到」（context 管理）与「看到了但推理错」（推理） | CLM `ContextBench decouples context management from reasoning and knowledge` | **E2** | 0.5 天 | ✅ **已验证** |
 | **CTX-13** | **`cognition_context` 工具**：模型可读 context 注记、尾部追加「保留/可丢」标记、显式重写注记段。**只允许尾部追加，禁止中间编辑** | CLM `context as file` + `re-prefilling after in-the-middle edits`（中间编辑毁缓存） | **E2** | 1.5 天 | ✅ **已验证** |
+
 
 
 
