@@ -13,6 +13,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { TemporalMemoryStore, bm25Score, buildBm25Stats, clampDecayScale, contentHash, cosine, isCurrent, lcsSimilarity, textSimilarity, tokenize } from './memory.ts';
+import { shouldDeferToUser } from './memory.ts';
 import { GapStore } from './gaps.ts';
 import { PlaybookEventLog } from './events.ts';
 import { InjectionLog, TurnFeedbackTracker, classifyFeedback, extractUserText } from './injection_log.ts';
@@ -6554,6 +6555,109 @@ async function main(): Promise<void> {
     assert.ok(LOCAL_ENOUGH_SCORE > 7.81, '分数门槛必须高于无关查询实测最高值');
     // 实测无关查询覆盖率最高 14%，30% 有余量
     assert.ok(LOCAL_ENOUGH_COVERAGE > 0.14, '覆盖率门槛必须高于无关查询实测最高值');
+  });
+
+  /* ---------------------------------------------------------------- */
+  section('[103] REF-08：agent 不能压过用户——引擎级规则，不靠 prompt');
+
+  await test('shouldDeferToUser：四种来源组合', () => {
+    // user → agent：拦下
+    const a = shouldDeferToUser('user', 'agent');
+    assert.equal(a.defer, true, 'agent 不能盖掉用户的话');
+    assert.ok(a.reason.includes('用户亲口说的'));
+    // user → user：放行
+    assert.equal(shouldDeferToUser('user', 'user').defer, false, '用户自己改自己');
+    // agent → user：放行
+    assert.equal(shouldDeferToUser('agent', 'user').defer, false, '用户说了算');
+    // agent → agent：放行
+    assert.equal(shouldDeferToUser('agent', 'agent').defer, false, '同级正常取代');
+  });
+
+  await test('engine 级：agent 显式 supersedes 用户记忆 → 被拦下，两条并存', () => {
+    const store = new TemporalMemoryStore({ now: () => 0 });
+    const userFact = store.ingest({ content: '用户说：文档用仿宋四号加粗', subject: '格式', source: 'user' });
+    const agentTry = store.ingest({
+      content: '改成用黑体五号更清楚',
+      subject: '格式',
+      source: 'agent',
+      supersedes: userFact.id,
+      supersedeReason: '觉得黑体更好',
+    });
+    assert.ok(agentTry.reviewRequired !== undefined, '应该被拦下');
+    assert.equal(agentTry.reviewRequired!.targetId, userFact.id);
+    // 关键：用户那条没有被取代
+    const after = store.get(userFact.id)!;
+    assert.equal(after.supersededAt, null, '用户的记忆必须还在生效');
+    assert.equal(after.validTo, null, '有效区间不能被闭合');
+  });
+
+  await test('engine 级：用户取代 agent → 正常生效', () => {
+    const store = new TemporalMemoryStore({ now: () => 0 });
+    const agentFact = store.ingest({ content: 'agent 猜的：文档用黑体', subject: '格式', source: 'agent' });
+    const userFix = store.ingest({
+      content: '用户纠正：用仿宋',
+      subject: '格式',
+      source: 'user',
+      supersedes: agentFact.id,
+      supersedeReason: '用户明确要求',
+    });
+    assert.equal(userFix.reviewRequired, undefined, '用户改 agent 不该被拦');
+    const after = store.get(agentFact.id)!;
+    assert.ok(after.supersededAt !== null, 'agent 那条应被取代');
+  });
+
+  await test('engine 级：agent 取代 agent → 正常生效', () => {
+    const store = new TemporalMemoryStore({ now: () => 0 });
+    const a1 = store.ingest({ content: 'agent 第一条：用黑体', subject: '格式', source: 'agent' });
+    const a2 = store.ingest({
+      content: 'agent 第二条：改用宋体',
+      subject: '格式',
+      source: 'agent',
+      supersedes: a1.id,
+      supersedeReason: '更新判断',
+    });
+    assert.equal(a2.reviewRequired, undefined);
+    assert.ok(store.get(a1.id)!.supersededAt !== null, '同级取代应生效');
+  });
+
+  await test('自动取代路径：高相似先被准入层拦住（两层防护叠加，如实记录）', () => {
+    // 这个测试原本想验证「自动取代也被 REF-08 拦」，实测发现**走不到那一层**：
+    // 自动取代要求内容高度相似，而高度相似 + 用户权威更高 会先触发准入层的
+    // authority 规则（GUARD-02），直接拒绝写入。
+    //
+    // 结论：**对 user 源记忆，自动取代实际上不会发生**——准入层先挡住了。
+    // REF-08 的 supersede 层主要对「显式 supersedes + 内容差异较大」生效。
+    // 这不是 bug，是两层防护叠加；如实记录，免得以后误以为 REF-08 覆盖了自动取代。
+    const store = new TemporalMemoryStore({ now: () => 0, autoSupersedeThreshold: 0.4 });
+    store.ingest({ content: '用户说相片配对要同机位拍摄', subject: '相片', source: 'user' });
+    let rejected = false;
+    let review = false;
+    try {
+      const r = store.ingest({
+        content: '用户说相片配对要同机位拍摄才行',
+        subject: '相片',
+        source: 'agent',
+      });
+      review = r.reviewRequired !== undefined;
+    } catch (error) {
+      rejected = String(error).includes('权威');
+    }
+    assert.ok(rejected || review, '要么准入层拒，要么 REF-08 拦，不能无声通过');
+  });
+
+  await test('reviewRequired 带可读原因（人能看懂，不是黑盒）', () => {
+    const store = new TemporalMemoryStore({ now: () => 0 });
+    // 用低相似内容 + 显式 supersedes，避开准入层的权威冲突检查
+    const u = store.ingest({ content: '用户原话：发布前必须先跑测试', subject: '发布', source: 'user' });
+    const r = store.ingest({
+      content: '关于打包步骤的一点补充说明',
+      subject: '发布',
+      source: 'agent',
+      supersedes: u.id,
+    });
+    assert.ok(r.reviewRequired !== undefined);
+    assert.ok(r.reviewRequired!.reason.length > 10, '原因要够具体');
+    assert.ok(r.reviewRequired!.reason.includes('source=user'), '要指明是哪条规则触发');
   });
 
   /* ---------------------------------------------------------------- */

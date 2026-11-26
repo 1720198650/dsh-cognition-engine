@@ -1,4 +1,4 @@
-﻿/**
+/**
  * src/tools.ts — 七个工具的定义
  *
  * 从 index.ts 拆出来的原因：index.ts 只该负责「接线」（建实例、注册、路由、清理），
@@ -193,6 +193,17 @@ export function createTools(deps: ToolDeps) {
           recordedAt: fact.recordedAt,
         },
         superseded: supersedes ?? null,
+      // REF-08：agent 想取代用户亲口说的记忆时，引擎拦下了，必须让模型看见。
+      // 依据 Instruction Hierarchy：`Build defenses that do not depend on the
+      // hierarchy holding`——规则在引擎层生效，模型只是被告知结果。
+      ...(fact.reviewRequired === undefined
+        ? {}
+        : {
+            reviewRequired: fact.reviewRequired,
+            reviewHint:
+              '这条取代被引擎拦下了：目标记忆是用户亲口说的（source=user），agent 不能单方面盖掉它。' +
+              '两条现在并存。要改请让用户自己确认，或明确说明这是用户要求的修改。',
+          }),
         ...(likelyConflicts.length === 0 ? {} : { likelyConflicts }),
         ...(likelyConflicts.length === 0
           ? {}

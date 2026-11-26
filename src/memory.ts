@@ -185,6 +185,18 @@ export interface IngestResult extends TemporalFact {
   readonly onConflictTriggered: boolean;
   /** 自动取代：没有显式传 supersedes，但因同主题高相似被引擎自动取代掉的旧 id。 */
   readonly autoSuperseded?: string;
+  /**
+   * REF-08：这次取代被**拦下待审**了（没有实际取代）。
+   *
+   * 只在一种情况出现：**agent 想取代用户亲口说的记忆**。
+   * 依据见 `shouldDeferToUser` 的注释。
+   */
+  readonly reviewRequired?: {
+    /** 本该被取代、但被保护下来的旧记忆 id。 */
+    targetId: string;
+    /** 为什么拦下。 */
+    reason: string;
+  };
 }
 
 /** ingest 入参。 */
@@ -432,9 +444,57 @@ export function clampDecayScale(value: number | undefined): number {
   return Math.min(MAX_DECAY_SCALE, Math.max(MIN_DECAY_SCALE, value));
 }
 
+/**
+ * REF-08：agent 能不能取代用户亲口说的记忆？
+ *
+ * ## 规则
+ *
+ * | 旧记忆来源 | 新记忆来源 | 能不能取代 |
+ * |---|---|---|
+ * | user | user | 可以（用户自己改自己） |
+ * | user | agent | **不行，拦下待审** |
+ * | agent | user | 可以（用户说了算） |
+ * | agent | agent | 可以（正常取代） |
+ *
+ * ## 依据
+ *
+ * **谄媚研究（arXiv:2608.28623）**：`sycophancy, the tendency of a model to agree
+ * with the user over the evidence`——模型天然倾向顺着用户，而不是守住事实。
+ * 反过来说，模型也容易在没有用户授权时**擅自改写用户的东西**。
+ *
+ * **《Anatomy of LLM Sycophancy》（arXiv:2610.06522）**：
+ * `单一的"翻转率"指标将纠正和屈服混为一谈`——**改对和退让是两件事**。
+ * 所以这里不做「一律不许改」，只做「agent 不许单方面盖掉用户的原话」。
+ *
+ * **Instruction Hierarchy（OpenAI）**：`系统 > 开发人员 > 使用者 > 工具`，
+ * 且明确 `Build defenses that do not depend on the hierarchy holding`——
+ * **防御不能依赖模型自觉**，必须在引擎层用规则挡住。
+ * 这正是本项「不靠 prompt 靠规则」的理由。
+ *
+ * ## 为什么不是「完全禁止」
+ *
+ * 完全禁止会让 agent 永远改不掉用户记错的东西，那是另一种僵化。
+ * 所以是「拦下 + 告知」，让人看见「有人想改你这条」，由人决定。
+ */
+export function shouldDeferToUser(
+  previousSource: string,
+  nextSource: string,
+): { defer: boolean; reason: string } {
+  const prevIsUser = previousSource === 'user';
+  const nextIsUser = nextSource === 'user';
+  if (prevIsUser && !nextIsUser) {
+    return {
+      defer: true,
+      reason:
+        `这条记忆是用户亲口说的（source=user），而本次写入来源是 ${nextSource}——` +
+        'agent 不能单方面盖掉用户的原话。要改请让用户自己说，或显式确认。',
+    };
+  }
+  return { defer: false, reason: '' };
+}
+
 /** 召回强化：低于这个相似度的命中不加权，避免把噪声记忆越喂越重。 */
 export const RECALL_REINFORCE_FLOOR = 0.12;
-
 /** 单次召回命中给多少激活量。 */
 export const RECALL_ACTIVATION_GAIN = 0.1;
 
@@ -785,6 +845,21 @@ export class TemporalMemoryStore {
       }
     }
 
+    // REF-08：agent 不能单方面盖掉用户亲口说的记忆（引擎级规则，不靠 prompt）。
+    let reviewRequired: IngestResult['reviewRequired'];
+    if (effectiveSupersedes !== undefined) {
+      const target = this.facts.get(effectiveSupersedes);
+      if (target !== undefined) {
+        const verdict = shouldDeferToUser(target.source, input.source ?? 'agent');
+        if (verdict.defer) {
+          reviewRequired = { targetId: target.id, reason: verdict.reason };
+          // 不取代：退回并存，让用户看见「有人想改你这条」
+          effectiveSupersedes = undefined;
+          autoSuperseded = undefined;
+        }
+      }
+    }
+
     // 同一毫秒内写入的「取代」会把旧区间压成空集 [T, T)，历史真值就丢了。
     // 这里保证新事实严格晚于被取代的旧事实开始生效。
     if (effectiveSupersedes !== undefined) {
@@ -888,7 +963,12 @@ export class TemporalMemoryStore {
     }
 
     const stored = this.facts.get(fact.id) ?? fact;
-    return { ...stored, onConflictTriggered, ...(autoSuperseded === undefined ? {} : { autoSuperseded }) };
+    return {
+      ...stored,
+      onConflictTriggered,
+      ...(autoSuperseded === undefined ? {} : { autoSuperseded }),
+      ...(reviewRequired === undefined ? {} : { reviewRequired }),
+    };
   }
 
   /**
