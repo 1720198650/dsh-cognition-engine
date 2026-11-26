@@ -38,6 +38,7 @@ import { LearningQueue, candidatesFromPoints, checkAnchor } from './learning.ts'
 import { RevisionLog, markAuto, shouldAutoRevise, unmarkAuto } from './autorevise.ts';
 import { StanceStore } from './stance.ts';
 import { ContextNoteStore } from './context_note.ts';
+import { shouldExposeClarify } from './tool_when.ts';
 import { VoiceStore } from './voice.ts';
 import { fetchComments, resolveAid } from './voice_source.ts';
 import { mergeAnswers, toClaimTable, researchStatus, buildAnswerPrompt, buildTriagePrompt, parseAnswer, parseTriage, SAME_THRESHOLD, type AnswerRecord, type ResearchRecord } from './deepresearch.ts';
@@ -93,7 +94,19 @@ import type { ToolCallKind } from './tool_risk.ts';
 /* ------------------------------------------------------------------ */
 
 interface ToolHost {
-  register(definition: unknown): () => void;
+  /**
+   * 宿主 tools.register。
+   *
+   * TOOLS-01：第二个参数 `options.when` 是宿主 `ToolRegistrationOptions` 的条件注册契约
+   * （已用 cordis_inspect_query 查证：`register(definition, options = {})`，
+   * `ToolRegistrationOptions { when?: (context: ToolActivationContext) => boolean | Promise<boolean> }`，
+   * `ToolActivationContext { agent, modelSelection, signal }`）。
+   * 这里只声明我们用到的最小形状，避免引入宿主类型依赖。
+   */
+  register(
+    definition: unknown,
+    options?: { when?: (context: { agent: { id: string } }) => boolean | Promise<boolean> },
+  ): () => void;
 }
 
 /** 宿主 HTTP 载体：只用到 register(route)，避免引入 node:http 类型依赖。 */
@@ -344,6 +357,18 @@ export interface CognitionConfig {
    * 开了也不增加系统提示长度（注记走 hidden note，见 CTX-02）。
    */
   contextNotesEnabled?: boolean;
+  /**
+   * 是否开启工具条件注册（TOOLS-01）。默认 true。
+   *
+   * 开了之后，只在该用的场景才暴露某些工具——目前只影响 `cognition_clarify`：
+   * 用户消息看起来没歧义时就不出现（消息清楚时调它只会返回 ambiguous=false，是浪费）。
+   *
+   * ⚠️ 依据是「30-50+ 工具会掉选择准确率」（Anthropic / Zenodo 21274521），
+   * 我们只有 7 个工具，**远低于阈值**，所以这里不是修准确率问题，只是省一次废调用。
+   * 判据默认保守：拿不到消息 / 消息太短 / 含歧义信号 → 一律保留可见。
+   * 想彻底不隐藏任何工具，设 false。
+   */
+  conditionalTools?: boolean;
   /**
    * 是否开启风格指纹（S4）。
    *
@@ -601,6 +626,8 @@ function normalizeConfig(raw: unknown): ResolvedConfig {
     personaEnabled: config.personaEnabled !== false,
     // CTX-13：默认关闭，见 CognitionConfig.contextNotesEnabled 的注释
     contextNotesEnabled: config.contextNotesEnabled === true,
+    // TOOLS-01：默认开
+    conditionalTools: config.conditionalTools !== false,
     styleEnabled: config.styleEnabled !== false,
     styleMinTurns: Math.max(5, Math.round(numberOr(config.styleMinTurns, 60))),
     styleMinChars: Math.max(200, Math.round(numberOr(config.styleMinChars, 6000))),
@@ -2415,6 +2442,12 @@ const cacheFile = join(dataDir(), 'cognition-cache.jsonl');
   let lastSessionId: string | null = null;
   /** 最近一条用户消息：用于主题匹配，决定注入哪些主题的准则（主题隔离）。 */
   let lastUserText = '';
+/**
+ * TOOLS-01：条件注册读取「该 agent 最近一条用户消息」的钩子。
+ * 真正的 Map 在后面的 CTX-01 段声明，这里先放一个占位函数，
+ * 等 Map 就绪后再赋值——这样注册循环（在前）也能安全引用，不踩 TDZ。
+ */
+let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefined;
   /** 纠正链入口（在 setupRoutes 里赋值；这里只留引用，避开作用域问题） */
   let correctionChainRef: ((text: string) => Promise<unknown>) | undefined;
   /** 学习流水线入口：提完摘要后自动生成候选 + 自动采用（在 setupRoutes 里赋值） */
@@ -6891,10 +6924,27 @@ const cacheFile = join(dataDir(), 'cognition-cache.jsonl');
     },
   };
 
+  // TOOLS-01：按工具名给条件注册。目前只对 cognition_clarify 生效。
+  //
+  // 依据 Anthropic《Manage tool context》/《Too Many Tools Break Mid-Size Models》：
+  // 工具越多，选择准确率越低（30-50+ 才明显；我们 7 个，主要是省一次废调用）。
+  // 判据保守：拿不到消息 / 太短 / 有歧义信号 → 保留可见（见 src/tool_when.ts）。
+  const whenByTool: Record<string, (ctx: { agent: { id: string } }) => boolean> =
+    config.conditionalTools
+      ? { cognition_clarify: (ctx: { agent: { id: string } }): boolean => {
+          // 判据抛错绝不能让「工具消失」——出错就保留可见（安全侧）
+          try {
+            return shouldExposeClarify(lastUserTextAccessor(String(ctx.agent.id)));
+          } catch {
+            return true;
+          }
+        } }
+        : {};
   for (const definition of [remember, recall, forget, reflect, state, cognitionContext, manageLongTask, clarify, sourceTool, webTool]) {
     try {
       assertObjectSchema(definition.name, definition.parameters);
-      disposers.push(tools.register(definition));
+      const when = whenByTool[definition.name];
+      disposers.push(tools.register(definition, when === undefined ? {} : { when }));
     } catch (error) {
       // 与其他插件重名、或宿主改了 schema 约定：只跳过这一个工具，其余照常注册
       ctx.logger?.warn?.(
@@ -7085,6 +7135,8 @@ const cacheFile = join(dataDir(), 'cognition-cache.jsonl');
   // 这一版**只读不写**：拿到消息存进 lastUserTexts，不改 messages、不返回 enter，
   // 一律 next()。零行为变化，纯粹为后续（LRN-08 原输出 / REF-06 判断反驳成立与否）铺路。
   const lastUserTexts = new Map<string, { text: string; turn: number; at: number }>();
+  // TOOLS-01：装配访问钩子（Map 就绪后即可被注册阶段的 when 使用）
+  lastUserTextAccessor = (agentId: string): string | undefined => lastUserTexts.get(agentId)?.text;
   const LAST_USER_MAX = 64;
   const recordLastUser = (agentId: string, messages: unknown, turn: number): void => {
     if (!Array.isArray(messages) || messages.length === 0) return;
@@ -7431,6 +7483,9 @@ const cacheFile = join(dataDir(), 'cognition-cache.jsonl');
   );
   return disposeAll;
 }
+
+
+
 
 
 

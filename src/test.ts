@@ -74,6 +74,7 @@ import { evaluateAdmission } from './admission.ts';
 import { UNAVAILABLE_MARK, unavailableLine } from './read_failure.ts';
 import { LOG_SECRET_PATTERNS, purgeJsonlBySession, redactJsonlFile, redactLogSecrets, validateSessionId, verifyNoSecrets, verifySessionGone } from './purge.ts';
 import { ContextNoteStore, MAX_NOTES_PER_SESSION, MAX_NOTE_CHARS } from './context_note.ts';
+import { looksAmbiguous, shouldExposeClarify } from './tool_when.ts';
 import { classifyToolCall, denialReason, isChatText, riskOfName, shouldBlock } from './tool_risk.ts';
 import { summarizeUsage } from './usage.ts';
 import { SettingsStore, resolveInjectMode, resolveLearnLevel } from './settings.ts';
@@ -6320,6 +6321,31 @@ async function main(): Promise<void> {
   });
 
   /* ---------------------------------------------------------------- */
+  section('[100] TOOLS-01：条件注册判据——只在有歧义时暴露 clarify');
+
+  await test('looksAmbiguous：问号/二选一/甩手/指示词/极短指令 → true', () => {
+    assert.equal(looksAmbiguous('这个要改吗？'), true, '问号');
+    assert.equal(looksAmbiguous('用 A 还是 B 你定'), true, '二选一');
+    assert.equal(looksAmbiguous('随便都行你看着办'), true, '甩手');
+    assert.equal(looksAmbiguous('大概差不多就行'), true, '模糊量词');
+    assert.equal(looksAmbiguous('改一下'), true, '极短动作');
+    assert.equal(looksAmbiguous(''), true, '空 → 不确定 → 保留');
+    assert.equal(looksAmbiguous('短'), true, '太短 → 判断不了 → 保留');
+  });
+
+  await test('looksAmbiguous：一句正常完整的请求 → false', () => {
+    assert.equal(looksAmbiguous('把升级计划里的下一步做完并且写完测试'), false);
+    assert.equal(looksAmbiguous('请检查发布流程六步是否都执行了并逐项汇报结果'), false);
+  });
+
+  await test('shouldExposeClarify：只有「正常长度且无歧义」才隐藏', () => {
+    assert.equal(shouldExposeClarify(undefined), true, '拿不到 → 保留可见（安全）');
+    assert.equal(shouldExposeClarify('改一下'), true, '太短 → 保留');
+    assert.equal(shouldExposeClarify('用哪个方案好呢？'), true, '有歧义 → 保留');
+    assert.equal(shouldExposeClarify('把下一步按计划做完并补上单元测试后再汇报'), false, '清楚且完整 → 隐藏');
+  });
+
+  /* ---------------------------------------------------------------- */
 
   console.log('');
   if (failures.length === 0) {
@@ -6338,6 +6364,7 @@ await main();
 
 // 测试产物全部在系统临时目录，跑完即删，不在仓库留垃圾
 rmSync(TEST_TMP, { recursive: true, force: true });
+
 
 
 

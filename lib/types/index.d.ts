@@ -13,7 +13,22 @@
 import { TemporalMemoryStore } from './memory.ts';
 import type { TemporalFact } from './memory.ts';
 interface ToolHost {
-    register(definition: unknown): () => void;
+    /**
+     * 宿主 tools.register。
+     *
+     * TOOLS-01：第二个参数 `options.when` 是宿主 `ToolRegistrationOptions` 的条件注册契约
+     * （已用 cordis_inspect_query 查证：`register(definition, options = {})`，
+     * `ToolRegistrationOptions { when?: (context: ToolActivationContext) => boolean | Promise<boolean> }`，
+     * `ToolActivationContext { agent, modelSelection, signal }`）。
+     * 这里只声明我们用到的最小形状，避免引入宿主类型依赖。
+     */
+    register(definition: unknown, options?: {
+        when?: (context: {
+            agent: {
+                id: string;
+            };
+        }) => boolean | Promise<boolean>;
+    }): () => void;
 }
 /** 落盘的整体状态。 */
 /** 反思引擎模式：关闭 / 本地占位 / 真实模型。 */
@@ -186,6 +201,18 @@ export interface CognitionConfig {
      * 开了也不增加系统提示长度（注记走 hidden note，见 CTX-02）。
      */
     contextNotesEnabled?: boolean;
+    /**
+     * 是否开启工具条件注册（TOOLS-01）。默认 true。
+     *
+     * 开了之后，只在该用的场景才暴露某些工具——目前只影响 `cognition_clarify`：
+     * 用户消息看起来没歧义时就不出现（消息清楚时调它只会返回 ambiguous=false，是浪费）。
+     *
+     * ⚠️ 依据是「30-50+ 工具会掉选择准确率」（Anthropic / Zenodo 21274521），
+     * 我们只有 7 个工具，**远低于阈值**，所以这里不是修准确率问题，只是省一次废调用。
+     * 判据默认保守：拿不到消息 / 消息太短 / 含歧义信号 → 一律保留可见。
+     * 想彻底不隐藏任何工具，设 false。
+     */
+    conditionalTools?: boolean;
     /**
      * 是否开启风格指纹（S4）。
      *
