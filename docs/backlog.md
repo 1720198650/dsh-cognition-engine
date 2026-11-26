@@ -333,7 +333,7 @@
 | **REF-08** | **引擎级「AI 不能压过用户」**：`source=user` 立即取代，`source=agent` 只进待审——不靠 prompt 靠规则 | 谄媚研究 2608.28623（裸断言 57.91%）；**「策略学到的不是真话，是退让」**——谄媚是训练倾向，prompt 压不住，必须引擎级；Instruction Hierarchy 同思路 | **E1** | 0.5 天 | 待做 |
 | **PER-16** | **人格 snapshot / restore / drift 检测**：重要节点快照，drift 偏大时告警 | persona drift 现象已被记录（Model Behavior: `gradually slides off its defined tone, role, or rules`）；跨会话一致性另有专门讨论；**但没找到量化 drift 阈值的论文** | **E2** | 1 天 | 待做 |
 | **LRN-10** | **成功经验也沉淀**：任务完成/用户明确认可时也提炼「这次为什么对」 | **ExpeL 2308.10144**：经验含成功与失败；只给 insights 或只给 retrieval 时两环境表现相反（36%/31% vs 50%/55%）。**PATH-Bench**：强迁移不保证保留 | **E1** | 1.5 天 | 待做 |
-| **LRN-11** | **先查自己再联网（含三选一分支）**：本地检索后——高相似且新鲜→用本地；低相似/过时→联网；**0 命中→先判断「能搜到的事实」还是「只有用户知道的事」，前者联网后者问** | Self-RAG：不分需要都检索会损害能力；**DiscoBench（E1）：repeatedly searching instead of asking often performs worse than direct guessing** → 0 命中时无脑联网是最差选择；CMI：证据越多越差 | **E1** | **1 天**（+0.5 加分支） | 待做 |
+| **LRN-11** | **先查自己再联网（含三选一分支）**：本地检索后——高相似且新鲜→用本地；低相似/过时→联网；**0 命中→先判断「能搜到的事实」还是「只有用户知道的事」，前者联网后者问** | Self-RAG：不分需要都检索会损害能力；**DiscoBench（E1）：repeatedly searching instead of asking often performs worse than direct guessing** → 0 命中时无脑联网是最差选择；CMI：证据越多越差 | **E1** | **1 天**（+0.5 加分支） | ⚠️ **路由判据已验证（11/13，安全侧全对）；真实联网未触发** |
 | **LRN-12** | **技能层**：多步骤做法固化成 skill（不是一条规则），可被调用 | **Voyager 2305.16291 全文**：技能库「temporally extended, interpretable, compositional, compounds abilities rapidly」；实测 **3.3x 物品 / 2.3x 距离 / 15.3x 快的科技树解锁**；能迁移到新世界解新任务 | **E1** | 2 天 | 待做 |
 
 ## 十五、第三轮灵枢对比（2026-11-22）
@@ -522,6 +522,7 @@
 | **CTX-14** | **prefix-reuse 成本核算**：用 usage 的 `cacheReadTokens`/`cacheWriteTokens` 算注入导致的 re-prefill 占比，把 CTX-02 的直觉变成数 | CLM `prefix-reuse FLOPs`：`trajectory-wide inference costs of decoding, prefilling, and re-prefilling` | **E2** | 0.5 天 | ✅ **统计已验证（真实数据待积累）** |
 | **CTX-15** | **CPE 加「归属」维度**：区分「模型没看到」（context 管理）与「看到了但推理错」（推理） | CLM `ContextBench decouples context management from reasoning and knowledge` | **E2** | 0.5 天 | ✅ **已验证** |
 | **CTX-13** | **`cognition_context` 工具**：模型可读 context 注记、尾部追加「保留/可丢」标记、显式重写注记段。**只允许尾部追加，禁止中间编辑** | CLM `context as file` + `re-prefilling after in-the-middle edits`（中间编辑毁缓存） | **E2** | 1.5 天 | ✅ **已验证** |
+
 
 
 
