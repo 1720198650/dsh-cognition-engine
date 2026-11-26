@@ -319,7 +319,7 @@
 | **PER-14** | **`scope` 升级为「视角可见性」**：记忆不只标「给谁看」，还标「我这个视角能不能用」，防「事实越界」 | **ReverieMem 2606.25632 全文**：Factual Overreach = 共享检索让角色用了视角外的事实；其 semantic 层用 visibility-tagged facts，**知识边界保真度 +34.6pp** | **E1** | 0.5 天 | 待做 |
 | **PER-15** | **personality 层情境相关化**：立场/语感按 `packIds` 分场合生效，不再全局一套 | 同论文 personality layer：存「**situation-dependent** speech and behaviour patterns」；其反面 Stylistic Monotony 就是「profile 把角色压成固定声音」 | **E1** | 含在 UNIFY-02 | 待做 |
 | **LINK-05** | **召回自动带 anchor 原文**：`recall` 返回带 anchor 的记忆时自动附原文摘要，不再需要手动查 `/memory/source` | 审计：`source_library` 在 index.ts 只用 1 次，资料进库后与记忆断连；而 `/memory/source` 已实现却无人调用 | **A** | 0.5 天 | ✅ **已验证** |
-| **LINK-06** | **任务↔记忆互连（含选择性使用）**：任务完成提炼候选记忆→**过滤高度重复与冲突的**→只写新增可复用部分；创建时按 SEU 原则只取 helpful | **PATH-Bench 2608.01149**：经验效用取决于表示方式与任务结构；**强迁移不保证保留**；**后来经验能重塑早期收益**；必须 Selective Experience Use 过滤干扰 | **E1** | **1.5 天**（原估 1 天，过滤逻辑+0.5） | 待做 |
+| **LINK-06** | **任务↔记忆互连（含选择性使用）**：任务完成提炼候选记忆→**过滤高度重复与冲突的**→只写新增可复用部分；创建时按 SEU 原则只取 helpful | **PATH-Bench 2608.01149**：经验效用取决于表示方式与任务结构；**强迁移不保证保留**；**后来经验能重塑早期收益**；必须 Selective Experience Use 过滤干扰 | **E1** | **1.5 天**（原估 1 天，过滤逻辑+0.5） | ✅ **已验证** |
 | **LINK-07** | **语感用立场过滤**：样本入库时与立场冲突的降权/不收 | ReverieMem：personality layer 内部要一致；现在 stance 与 voice 各自渲染、互不知情，会打架 | **E1** | 0.5 天 | 待做 |
 | **LINK-08** | **三条学习路径合并成单一 Candidate 管道**：资料提炼/纠正反思/语用模式走同一入口，按 kind 自动分流 | **E3 工程判断**：无论文说统一管道能提升效果，纯粹是「三个入口行为不一致」的维护性改动 | **E3** | 含 UNIFY-01 | 待做 |
 
@@ -522,6 +522,7 @@
 | **CTX-14** | **prefix-reuse 成本核算**：用 usage 的 `cacheReadTokens`/`cacheWriteTokens` 算注入导致的 re-prefill 占比，把 CTX-02 的直觉变成数 | CLM `prefix-reuse FLOPs`：`trajectory-wide inference costs of decoding, prefilling, and re-prefilling` | **E2** | 0.5 天 | ✅ **统计已验证（真实数据待积累）** |
 | **CTX-15** | **CPE 加「归属」维度**：区分「模型没看到」（context 管理）与「看到了但推理错」（推理） | CLM `ContextBench decouples context management from reasoning and knowledge` | **E2** | 0.5 天 | ✅ **已验证** |
 | **CTX-13** | **`cognition_context` 工具**：模型可读 context 注记、尾部追加「保留/可丢」标记、显式重写注记段。**只允许尾部追加，禁止中间编辑** | CLM `context as file` + `re-prefilling after in-the-middle edits`（中间编辑毁缓存） | **E2** | 1.5 天 | ✅ **已验证** |
+
 
 
 
