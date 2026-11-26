@@ -185,3 +185,6 @@
 
 | **REF-08** | **agent 不能压过用户**：user 源记忆被 agent 取代 → 拦下待审（两条并存，返回 reviewRequired） | ✅ **已验证** | 谄媚 2608.28623「agree with the user over the evidence」；Anatomy of Sycophancy 2610.06522「改对和退让是两件事」；Instruction Hierarchy「defenses must not depend on the hierarchy holding」 | 384 测试；端到端 mem-227 的 supersededAt/validTo 仍是 null |
 
+
+| **BUDGET-01** | **token 预算可测量化**：usage 加 maxTokens/hitMaxTokens；/usage/budget 给 verdict（under-budget/near-limit/enough/no-data）。deepresearch 600/1000→2500，**judge 保持 2000 不动** | ⚠️ **已上线，但 judge 按实测拒绝扩容** | s1（2501.19393）延长思考有效 vs **Mirage（2506.04210 NeurIPS 2025）超过阈值反而退化、早期提升是方差假象**；实测 judge 4 次输出仅 155-183 字，2000 已是需求 20 倍 | 391 测试；端到端 reflect 新记录 maxTokens=4000 verdict=enough |
+
