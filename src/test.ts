@@ -76,6 +76,7 @@ import { LOG_SECRET_PATTERNS, purgeJsonlBySession, redactJsonlFile, redactLogSec
 import { ContextNoteStore, MAX_NOTES_PER_SESSION, MAX_NOTE_CHARS } from './context_note.ts';
 import { looksAmbiguous, shouldExposeClarify } from './tool_when.ts';
 import { contradictsEvidence, filterCandidates, pickHelpfulHistory } from './task_memory.ts';
+import { decideLookupRoute, LOCAL_ENOUGH_COVERAGE, LOCAL_ENOUGH_SCORE, onlyUserKnows, queryCoverage, STALE_AFTER_MS } from './lookup_route.ts';
 import { classifyToolCall, denialReason, isChatText, riskOfName, shouldBlock } from './tool_risk.ts';
 import { summarizeUsage } from './usage.ts';
 import { SettingsStore, resolveInjectMode, resolveLearnLevel } from './settings.ts';
@@ -6443,8 +6444,122 @@ async function main(): Promise<void> {
     assert.equal(out[0]!.id, 'h1');
   });
   /* ---------------------------------------------------------------- */
+  section('[102] LRN-11：先查自己——local / web / ask 三选一');
+
+  await test('queryCoverage：查询实词在命中正文里的覆盖比例', () => {
+    const cov = queryCoverage('发版流程六步', '发版流程必须先执行六步再发布');
+    assert.ok(cov > 0.6, '大部分实词都出现，覆盖应偏高，实得 ' + cov);
+    assert.equal(queryCoverage('量子纠缠', '相片文档按站分组'), 0, '完全不沾 → 0');
+  });
+
+  await test('本地命中够强够新 → local（不联网）', () => {
+    const now = 1_000_000_000;
+    // 分数过 8 且覆盖率高（正文含查询实词）
+    const d = decideLookupRoute(
+      '发版流程六步',
+      [{ score: 12, content: '发版流程必须先执行六步再发布', validFrom: now - 1000 }],
+      now,
+    );
+    assert.equal(d.route, 'local');
+    assert.equal(d.hitIndex, 0);
+    assert.ok(d.reason.includes('够用'));
+  });
+
+  await test('分数高但覆盖率低 → web（本地没真正答上）', () => {
+    const now = 1_000_000_000;
+    const d = decideLookupRoute(
+      '发版流程六步',
+      [{ score: 12, content: '相片文档按站分组配对', validFrom: now - 1000 }],
+      now,
+    );
+    assert.equal(d.route, 'web');
+    assert.ok(d.reason.includes('覆盖'));
+  });
+
+  await test('分数不够 → web', () => {
+    const now = 1_000_000_000;
+    const d = decideLookupRoute(
+      '发版流程六步',
+      [{ score: 3, content: '发版流程必须先执行六步再发布', validFrom: now - 1000 }],
+      now,
+    );
+    assert.equal(d.route, 'web');
+    assert.ok(d.reason.includes('分数'));
+  });
+
+  await test('够强但已过时 → web', () => {
+    const now = 1_000_000_000;
+    const d = decideLookupRoute(
+      '发版流程六步',
+      [{ score: 12, content: '发版流程必须先执行六步再发布', validFrom: now - STALE_AFTER_MS - 1 }],
+      now,
+    );
+    assert.equal(d.route, 'web');
+    assert.ok(d.reason.includes('天'));
+  });
+
+  await test('0 命中 + 可检索的事实 → web', () => {
+    const d = decideLookupRoute('最新的 nginx 稳定版是多少', [], 1_000_000_000);
+    assert.equal(d.route, 'web');
+    assert.ok(d.reason.includes('联网'));
+  });
+
+  await test('0 命中 + 只有用户知道 → ask', () => {
+    const d = decideLookupRoute('我想把这份文档放哪个目录比较好', [], 1_000_000_000);
+    assert.equal(d.route, 'ask');
+    assert.ok(d.reason.includes('问用户'));
+  });
+
+  await test('本地不够可信 + 只有用户知道 → ask（不是硬搜）', () => {
+    const now = 1_000_000_000;
+    const d = decideLookupRoute(
+      '你觉得这个方案行不行',
+      [{ score: 3, content: '无关的旧记忆内容', validFrom: now - 1000 }],
+      now,
+    );
+    assert.equal(d.route, 'ask');
+    assert.ok(d.reason.includes('直接问用户'));
+  });
+
+  await test('本地够可信时优先 local（即使这句话像偏好）', () => {
+    const now = 1_000_000_000;
+    const d = decideLookupRoute(
+      '我喜欢哪种排版',
+      [{ score: 12, content: '我喜欢哪种排版：仿宋加粗 sz28', validFrom: now }],
+      now,
+    );
+    assert.equal(d.route, 'local', '本地有靠谱答案就别问也别搜');
+  });
+
+  await test('onlyUserKnows：偏好/意愿/私人/凭据 → true；事实问题 → false', () => {
+    assert.equal(onlyUserKnows('我喜欢哪种排版'), true);
+    assert.equal(onlyUserKnows('你觉得哪个方案更好'), true);
+    assert.equal(onlyUserKnows('我单位的站名是什么'), true);
+    assert.equal(onlyUserKnows('这个接口的密码是多少'), true);
+    assert.equal(onlyUserKnows('最新的 nginx 稳定版是多少'), false);
+    assert.equal(onlyUserKnows(''), false, '空 → 不判为只有用户知道');
+  });
+
+  await test('validFrom 缺失时不当过时（宁可当新的）', () => {
+    const d = decideLookupRoute(
+      '发版流程六步',
+      [{ score: 12, content: '发版流程必须先执行六步再发布' }],
+      1_000_000_000,
+    );
+    assert.equal(d.route, 'local');
+  });
+
+  await test('阈值常量是保守值（8 分 / 30%），不是随手填的', () => {
+    // 实测无关查询最高 7.81（戚风蛋糕），所以 8.0 能挡住它
+    assert.ok(LOCAL_ENOUGH_SCORE > 7.81, '分数门槛必须高于无关查询实测最高值');
+    // 实测无关查询覆盖率最高 14%，30% 有余量
+    assert.ok(LOCAL_ENOUGH_COVERAGE > 0.14, '覆盖率门槛必须高于无关查询实测最高值');
+  });
+
+  /* ---------------------------------------------------------------- */
 
   console.log('');
+
   if (failures.length === 0) {
     console.log(`All tests passed! (${passed} passed)`);
     return;
@@ -6461,6 +6576,7 @@ await main();
 
 // 测试产物全部在系统临时目录，跑完即删，不在仓库留垃圾
 rmSync(TEST_TMP, { recursive: true, force: true });
+
 
 
 

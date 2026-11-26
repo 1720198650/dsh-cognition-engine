@@ -39,6 +39,7 @@ import { RevisionLog, markAuto, shouldAutoRevise, unmarkAuto } from './autorevis
 import { StanceStore } from './stance.ts';
 import { ContextNoteStore } from './context_note.ts';
 import { shouldExposeClarify } from './tool_when.ts';
+import { decideLookupRoute } from './lookup_route.ts';
 import { VoiceStore } from './voice.ts';
 import { fetchComments, resolveAid } from './voice_source.ts';
 import { mergeAnswers, toClaimTable, researchStatus, buildAnswerPrompt, buildTriagePrompt, parseAnswer, parseTriage, SAME_THRESHOLD, type AnswerRecord, type ResearchRecord } from './deepresearch.ts';
@@ -1364,7 +1365,17 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
   const importFromSearch = async (
     text: string,
     reason: AutoLearnRecord['reason'],
-  ): Promise<{ queries: string[]; imported: AutoLearnRecord['imported']; failed: AutoLearnRecord['failed']; provider: string | null }> => {
+  ): Promise<{
+    queries: string[];
+    imported: AutoLearnRecord['imported'];
+    failed: AutoLearnRecord['failed'];
+    provider: string | null;
+    /** LRN-11：这次的检索路由（local 用本地 / web 联网 / ask 问人）。 */
+    route?: 'local' | 'web' | 'ask';
+    routeReason?: string;
+    localAnswer?: { id: string; content: string; similarity: number };
+    hint?: string;
+  }> => {
     const web = ctx.get?.('web') as
       | {
           search?: (request: { query: string; maxResults?: number; llmProvider?: string }, signal?: AbortSignal) => Promise<{ sources: Array<{ url: string; title?: string; snippet?: string; summary?: string }> }>;
@@ -1375,6 +1386,54 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
       throw new Error('宿主没有提供 web 服务（搜索/抓取），自动学习不可用');
     }
     const queries = buildSearchQueries(text);
+
+    // ── LRN-11：先查自己，再决定要不要联网 ──────────────────────────────
+    //
+    // DiscoBench（arXiv:2606.27669）：SearchThenAsk 93.4% 远高于 DirectGuess 56.5%
+    // 与 SearchHeavyGuess 51.9%；附录里 DirectAsk 只有 0.7——不搜就问人最差，
+    // 该问时一直搜也差。三档都要按情况选。
+    // Self-RAG（arXiv:2310.11511）的 ISREL：先判「本地这条 d 对问题 x 是否 relevant」。
+    try {
+      const localHits = memory.recall(text, { mode: 'strict', limit: 5 });
+      const decision = decideLookupRoute(
+        text,
+        localHits.map((hit) => ({ score: hit.similarity, content: hit.fact.content, validFrom: hit.fact.validFrom })),
+      );
+      if (decision.route === 'ask') {
+        return {
+          queries,
+          imported: [],
+          failed: [],
+          provider: null,
+          route: 'ask',
+          routeReason: decision.reason,
+          hint: '这句只有用户自己知道，不要联网猜——直接问用户。',
+        };
+      }
+      if (decision.route === 'local' && decision.hitIndex !== undefined) {
+        const chosen = localHits[decision.hitIndex];
+        if (chosen !== undefined) {
+          return {
+            queries,
+            imported: [],
+            failed: [],
+            provider: null,
+            route: 'local',
+            routeReason: decision.reason,
+            localAnswer: {
+              id: chosen.fact.id,
+              content: chosen.fact.content,
+              similarity: Number(chosen.similarity.toFixed(4)),
+            },
+            hint: '本地已有足够新且够像的记忆，没有联网。需要最新版本再明确要求联网。',
+          };
+        }
+      }
+      // route === web：继续走下面的联网流程（原有行为）
+    } catch {
+      /* 本地预检失败就照常联网，不让优化挡路 */
+    }
+
     if (queries.length === 0) throw new Error('没有可检索的内容');
     const imported: AutoLearnRecord['imported'] = [];
     const failed: AutoLearnRecord['failed'] = [];
@@ -7483,6 +7542,8 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
   );
   return disposeAll;
 }
+
+
 
 
 
