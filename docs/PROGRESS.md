@@ -188,3 +188,6 @@
 
 | **BUDGET-01** | **token 预算可测量化**：usage 加 maxTokens/hitMaxTokens；/usage/budget 给 verdict（under-budget/near-limit/enough/no-data）。deepresearch 600/1000→2500，**judge 保持 2000 不动** | ⚠️ **已上线，但 judge 按实测拒绝扩容** | s1（2501.19393）延长思考有效 vs **Mirage（2506.04210 NeurIPS 2025）超过阈值反而退化、早期提升是方差假象**；实测 judge 4 次输出仅 155-183 字，2000 已是需求 20 倍 | 391 测试；端到端 reflect 新记录 maxTokens=4000 verdict=enough |
 
+
+| **BUDGET-02** | **「Wait」复查段 A/B**：waitPrompt 可选段 + eflectWaitAb 开关（时间戳奇偶 50/50）+ /usage/ab 对比两组；**默认关** | ⚠️ **基础设施已上线，未跑 A/B 结论** | s1（2501.19393）AIME24 50%→57% vs **Mirage（2506.04210）GSM8K 87.3%→70.3%、早期提升是方差假象**——两边都有硬数字，故做成可开关实验 | 395 测试；端到端 /usage/ab enabled=false 两组 0 条 |
+
