@@ -170,6 +170,10 @@ export declare function createTools(deps: ToolDeps): readonly [{
                 };
                 description: string;
             };
+            decay: {
+                type: string;
+                description: string;
+            };
         };
     };
     output: {

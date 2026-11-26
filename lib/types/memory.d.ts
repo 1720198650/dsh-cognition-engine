@@ -114,6 +114,24 @@ export interface TemporalFact {
     readonly deletedAt?: number;
     /** 写入通道：agent_tool / ui / import / reflection。 */
     readonly origin?: WriteOrigin;
+    /**
+     * 衰减倍率（MEM-21），1-10，默认 1。
+     *
+     * 依据 Deep Personalization 附录 B.2：
+     * `Decay is 1 for short-lived context and 10 for durable context.`
+     *
+     * 含义：这个值**乘在半衰期上**。1 = 按基准半衰期衰减（当前行为）；
+     * 10 = 衰减慢 10 倍（持久规律）。
+     *
+     * **默认 1 而不是 5/8**，理由写在这里：库里 108/208 条是「资料:」类，
+     * 如果我们按 subject 前缀自动推断并给高衰减倍率，等于**悄悄改掉一半记忆的排序**，
+     * 而我们没有验证过这个改法是否真的更好。所以默认保持基准行为，
+     * 由调用方**显式**给出（论文只说了「命题自带 1-10」，没说怎么推断——
+     * 怎么看一条记忆是短期还是持久，没有依据，属于 E3 判断）。
+     *
+     * 不参与 hash——它是排序参数，不改变记忆的身份。
+     */
+    readonly decay?: number;
     readonly lastAccessedAt: number;
     /**
      * 关联记忆（MEM-15：A-MEM 的 Zettelkasten 建链）。
@@ -179,6 +197,16 @@ export interface IngestInput {
      * 不参与 hash。
      */
     anchor?: MemoryAnchor;
+    /**
+     * 衰减倍率（MEM-21），1-10，默认 1。
+     *
+     * 短期经验给 1（基准速度淡出），持久规律给 10（慢 10 倍）。
+     * 依据 Deep Personalization 附录 B.2：`Decay is 1 for short-lived context and
+     * 10 for durable context.`
+     *
+     * 怎么判断短期/持久**论文没给方法**，所以这里只接受显式值，不自动推断。
+     */
+    decay?: number;
 }
 /**
  * 时间检索选项（MEM-20）。
@@ -342,6 +370,17 @@ export interface MemoryOptions {
         detail?: string;
     }) => void;
 }
+/** MEM-21：decay 倍率的上下界（论文给的是 1-10）。 */
+export declare const MIN_DECAY_SCALE = 1;
+export declare const MAX_DECAY_SCALE = 10;
+/**
+ * 把 decay 倍率夹回 [1, 10]。
+ *
+ * 为什么要有下界 1 而不是 0：0 会让半衰期变成 0（除零 / 瞬间衰减到地板），
+ * 那是「这条记忆不存在」的意思，但删除有独立的软删/真删机制，不该用衰减表达。
+ * 缺省（undefined）按 1 处理——保证存量数据行为完全不变。
+ */
+export declare function clampDecayScale(value: number | undefined): number;
 /** 召回强化：低于这个相似度的命中不加权，避免把噪声记忆越喂越重。 */
 export declare const RECALL_REINFORCE_FLOOR = 0.12;
 /** 单次召回命中给多少激活量。 */
@@ -540,6 +579,13 @@ export declare class TemporalMemoryStore {
      * 传空数组表示移回「未归类」。
      */
     setTopics(id: string, topicIds: readonly string[]): TemporalFact;
+    /**
+     * 设置一条记忆的衰减倍率（MEM-21）。
+     *
+     * 为什么单独一个方法而不是塞进 updateFact：改衰减不改变记忆的「身份」，
+     * 也不该触发 revisedAt（用户没改内容）。它只是排序参数。
+     */
+    setDecay(id: string, decay: number): TemporalFact;
     /** 显式强化：提升激活量并重置衰减计时。 */
     reinforce(id: string, amount?: number, now?: number): TemporalFact;
     /**

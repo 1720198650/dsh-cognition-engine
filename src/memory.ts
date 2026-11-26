@@ -129,6 +129,24 @@ export interface TemporalFact {
   readonly deletedAt?: number;
   /** 写入通道：agent_tool / ui / import / reflection。 */
   readonly origin?: WriteOrigin;
+  /**
+   * 衰减倍率（MEM-21），1-10，默认 1。
+   *
+   * 依据 Deep Personalization 附录 B.2：
+   * `Decay is 1 for short-lived context and 10 for durable context.`
+   *
+   * 含义：这个值**乘在半衰期上**。1 = 按基准半衰期衰减（当前行为）；
+   * 10 = 衰减慢 10 倍（持久规律）。
+   *
+   * **默认 1 而不是 5/8**，理由写在这里：库里 108/208 条是「资料:」类，
+   * 如果我们按 subject 前缀自动推断并给高衰减倍率，等于**悄悄改掉一半记忆的排序**，
+   * 而我们没有验证过这个改法是否真的更好。所以默认保持基准行为，
+   * 由调用方**显式**给出（论文只说了「命题自带 1-10」，没说怎么推断——
+   * 怎么看一条记忆是短期还是持久，没有依据，属于 E3 判断）。
+   *
+   * 不参与 hash——它是排序参数，不改变记忆的身份。
+   */
+  readonly decay?: number;
   readonly lastAccessedAt: number;
   /**
    * 关联记忆（MEM-15：A-MEM 的 Zettelkasten 建链）。
@@ -198,6 +216,16 @@ export interface IngestInput {
    * 不参与 hash。
    */
   anchor?: MemoryAnchor;
+  /**
+   * 衰减倍率（MEM-21），1-10，默认 1。
+   *
+   * 短期经验给 1（基准速度淡出），持久规律给 10（慢 10 倍）。
+   * 依据 Deep Personalization 附录 B.2：`Decay is 1 for short-lived context and
+   * 10 for durable context.`
+   *
+   * 怎么判断短期/持久**论文没给方法**，所以这里只接受显式值，不自动推断。
+   */
+  decay?: number;
 }
 
 /**
@@ -368,6 +396,22 @@ const DEFAULT_AUTO_SUPERSEDE_THRESHOLD = 0;
 
 /** 强度放大的上限倍数（activation 每 1 点让半衰期翻倍，最多到此）。 */
 const MAX_STRENGTH_BOOST = 5;
+
+/** MEM-21：decay 倍率的上下界（论文给的是 1-10）。 */
+export const MIN_DECAY_SCALE = 1;
+export const MAX_DECAY_SCALE = 10;
+
+/**
+ * 把 decay 倍率夹回 [1, 10]。
+ *
+ * 为什么要有下界 1 而不是 0：0 会让半衰期变成 0（除零 / 瞬间衰减到地板），
+ * 那是「这条记忆不存在」的意思，但删除有独立的软删/真删机制，不该用衰减表达。
+ * 缺省（undefined）按 1 处理——保证存量数据行为完全不变。
+ */
+export function clampDecayScale(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return MIN_DECAY_SCALE;
+  return Math.min(MAX_DECAY_SCALE, Math.max(MIN_DECAY_SCALE, value));
+}
 
 /** 召回强化：低于这个相似度的命中不加权，避免把噪声记忆越喂越重。 */
 export const RECALL_REINFORCE_FLOOR = 0.12;
@@ -786,6 +830,9 @@ export class TemporalMemoryStore {
       sessionId: input.sessionId ?? null,
       activation: 0,
       archived: false,
+      // MEM-21：只有显式传了才落字段。不传 = 不写（读的时候按 1 处理），
+      // 这样存量数据和新数据的 JSON 形状一致，不会多出一堆 decay:1。
+      ...(input.decay === undefined ? {} : { decay: clampDecayScale(input.decay) }),
       lastAccessedAt: this.clock(),
       ...(input.origin === undefined ? {} : { origin: input.origin }),
       // MEM-09：出处锚随记忆一起落库。没有它，「这条凭什么这么说」答不上来。
@@ -1019,7 +1066,10 @@ export class TemporalMemoryStore {
     if (fact === undefined) return 0;
     const elapsed = Math.max(0, now - fact.lastAccessedAt);
     const boost = 1 + Math.min(Math.max(0, fact.activation), MAX_STRENGTH_BOOST);
-    const raw = Math.pow(1 + (19 / 81) * (elapsed / (this.halfLifeMs * boost)), -0.5);
+    // MEM-21：衰减倍率乘在半衰期上。1 = 基准（当前行为），10 = 慢 10 倍。
+    // 缺省按 1 处理 —— 存量数据（没有 decay 字段）排序完全不变。
+    const decayScale = clampDecayScale(fact.decay);
+    const raw = Math.pow(1 + (19 / 81) * (elapsed / (this.halfLifeMs * boost * decayScale)), -0.5);
     return Math.max(0.2, Math.min(1, raw));
   }
 
@@ -1036,6 +1086,20 @@ export class TemporalMemoryStore {
       ...fact,
       topicIds: Object.freeze([...new Set(topicIds.filter((t) => t.length > 0))]),
     });
+    this.facts.set(id, next);
+    return next;
+  }
+
+  /**
+   * 设置一条记忆的衰减倍率（MEM-21）。
+   *
+   * 为什么单独一个方法而不是塞进 updateFact：改衰减不改变记忆的「身份」，
+   * 也不该触发 revisedAt（用户没改内容）。它只是排序参数。
+   */
+  setDecay(id: string, decay: number): TemporalFact {
+    const fact = this.facts.get(id);
+    if (fact === undefined) throw new Error(`setDecay: 未知事实 ${id}`);
+    const next: TemporalFact = Object.freeze({ ...fact, decay: clampDecayScale(decay) });
     this.facts.set(id, next);
     return next;
   }
@@ -1621,6 +1685,9 @@ export class TemporalMemoryStore {
         workspaceId: raw.workspaceId ?? null,
         sessionId: raw.sessionId ?? null,
         archived: raw.archived ?? false,
+        // MEM-21：老状态文件没有 decay 字段——留 undefined（读时按 1），
+        // 有就夹回 [1,10]，防止手改文件塞进 0 或 999。
+        ...(raw.decay === undefined ? {} : { decay: clampDecayScale(raw.decay) }),
       });
       this.facts.set(fact.id, fact);
       this.tokens.set(fact.id, tokenize(this.indexText(fact)));

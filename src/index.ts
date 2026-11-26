@@ -1,4 +1,4 @@
-/**
+﻿/**
  * src/index.ts — cognition-engine 的 DSH（Cordis）插件总入口
  *
  * 导出形式：`export function apply(ctx, config)` + `export const inject = ['tools']`。
@@ -3504,6 +3504,31 @@ const cacheFile = join(dataDir(), 'cognition-cache.jsonl');
           recordedAt: fact.recordedAt,
           superseded: fact.supersededAt !== null,
         };
+      },
+      { method: 'POST', requireAuth: explicitLock },
+    );
+
+    /**
+     * 设置一条记忆的衰减倍率（MEM-21），1-10。
+     *
+     * 依据 Deep Personalization 附录 B.2：`Decay is 1 for short-lived context and
+     * 10 for durable context.` —— 短期经验该淡，持久规律不该淡，现在可以分开设。
+     *
+     * 为什么不自动推断：论文没给「怎么判断短期/持久」的方法；而且库里
+     * 108/208 是「资料:」类，自动给高倍率等于悄悄改掉一半记忆的排序，没验证过。
+     */
+    route(
+      '/cognition-engine/memory/decay',
+      (url) => {
+        const id = (url.searchParams.get('id') ?? '').trim();
+        const raw = url.searchParams.get('decay');
+        if (id.length === 0) throw new Error('需要 id');
+        if (raw === null) throw new Error('需要 decay（1-10）');
+        const value = Number(raw);
+        if (!Number.isFinite(value)) throw new Error('decay 必须是数字 1-10');
+        const fact = memory.setDecay(id, value);
+        void stateStore.flush();
+        return { id: fact.id, decay: fact.decay ?? 1 };
       },
       { method: 'POST', requireAuth: explicitLock },
     );
