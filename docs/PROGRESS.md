@@ -167,3 +167,6 @@
 
 | **MEM-21** | **衰减倍率命题自带（1-10）**：短期经验 1、持久规律 10；默认 1 不动存量，不自动推断 | ✅ **已验证** | Deep Personalization 附录 B.2「Decay is 1 for short-lived context and 10 for durable context」 | 345 测试；208 条存量零改动；路由/工具/夹回/落盘全通 |
 
+
+| **MEM-18** | **跨 subject 近似去重**：召回去重时把与已选余弦>0.85 的丢掉（保持分数顺序）；**顺带修 MEM-17 把高分 clamp 成 1 的 bug** | ✅ **已验证** | MMR（Carbonell & Goldstein, SIGIR '98）；约 2709 次浪费调用的旁证（E2） | 350 测试含回归；端到端 mem-215 被去重、mem-214 分数 43.18（修复前 1.0） |
+
