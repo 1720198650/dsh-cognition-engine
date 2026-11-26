@@ -179,3 +179,6 @@
 
 | **LINK-06** | **任务↔记忆互连（SEU）**：完成时提炼候选→过滤重复/太短/矛盾→只返回可落库的；建任务只取同类+高覆盖率的少量历史经验。**不自动写记忆** | ✅ **已验证** | PATH-Bench（arXiv:2608.01149）SEU dmitting helpful items while filtering out potential interference；Singhal《Pivoted Document Length Normalization》（余弦惩罚长文档，故改用覆盖率） | 366 测试含回归；端到端 helpfulHistory score 0.4677 + memoryCandidates accepted 2 |
 
+
+| **LRN-11** | **先查自己再联网**：local/web/ask 三选一；阈值 = 分数≥8.0 且 覆盖≥30% 且 未超30天 | ⚠️ **判据已验证（11/13，安全侧全对）；真实联网未触发** | DiscoBench（2606.27669）SearchThenAsk 93.4% vs DirectAsk 0.7；Self-RAG（2310.11511）ISREL | 378 测试；13 个真实查询实测，无关 6/6 全判 web、0 误判 local |
+
