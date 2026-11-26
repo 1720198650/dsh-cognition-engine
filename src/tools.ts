@@ -1,4 +1,4 @@
-/**
+﻿/**
  * src/tools.ts — 七个工具的定义
  *
  * 从 index.ts 拆出来的原因：index.ts 只该负责「接线」（建实例、注册、路由、清理），
@@ -17,6 +17,8 @@ import { ProactiveGate } from './proactive.ts';
 import { LongHorizonTaskManager } from './task_manager.ts';
 import { completionNeedsEvidence } from './task_manager.ts';
 import { inspectRequirement } from './ambiguity.ts';
+// LINK-06：任务↔记忆互连（SEU 选择性使用）
+import { filterCandidates, pickHelpfulHistory } from './task_memory.ts';
 import { memoryConfidence } from './views.ts';
 import { asRecord, optionalString, pick, requireString, textOutput, parseMoment } from './util.ts';
 
@@ -690,7 +692,25 @@ export function createTools(deps: ToolDeps) {
           ? { topicIds: (input.topicIds as unknown[]).map(String).filter((x) => x.length > 0) }
           : {}),
       });
-          return JSON.stringify({ task, store: taskManager.path });
+          // LINK-06（SEU）：新建任务时只挑「同类 + 相似」的少量历史经验，不把历史全塞。
+          // PATH-Bench（arXiv:2608.01149）：`admitting helpful items while filtering
+          // out potential interference`。
+          let helpfulHistory: Array<{ id: string; description: string; score: number; clues: string[] }> = [];
+          try {
+            helpfulHistory = pickHelpfulHistory(
+              task.description,
+              taskManager.all().filter((t) => t.id !== task.id && t.status === 'COMPLETED'),
+              task.topicIds ?? [],
+              3,
+            );
+          } catch {
+            /* 历史经验取不到不影响建任务 */
+          }
+          return JSON.stringify({
+            task,
+            store: taskManager.path,
+            ...(helpfulHistory.length === 0 ? {} : { helpfulHistory }),
+          });
         }
         case 'update': {
           const id = requireString(input, 'id');
@@ -717,7 +737,32 @@ export function createTools(deps: ToolDeps) {
             rawStatus as LongTaskStatus,
             mergedClue,
           );
-          return JSON.stringify({ task, store: taskManager.path });
+          // LINK-06（SEU）：完成时**不自动写记忆**——PATH-Bench 明确否掉那个简单做法。
+          // 先提炼候选，再过滤（重复/太短/与证据冲突），只返回「可以落库的」。
+          // 模型看到 accepted 后自己决定要不要 cognition_remember，插件不替它写。
+          let memoryCandidates: { accepted: unknown[]; rejected: unknown[] } | undefined;
+          if (rawStatus === 'COMPLETED' && evidence.length > 0) {
+            try {
+              // 候选来源：任务描述 + 完成证据（这两样才是可复用的部分）
+              const raw: Array<{ text: string; taskId: string }> = [];
+              const desc = task.description.trim();
+              if (desc.length >= 12) raw.push({ text: `任务经验：${desc}`, taskId: task.id });
+              if (evidence.length >= 12) raw.push({ text: `完成要点：${evidence}`, taskId: task.id });
+              const outcome = filterCandidates(
+                raw,
+                memory.all().map((f) => f.content),
+                evidence,
+              );
+              memoryCandidates = { accepted: outcome.accepted, rejected: outcome.rejected };
+            } catch {
+              /* 提炼失败不影响任务更新 */
+            }
+          }
+          return JSON.stringify({
+            task,
+            store: taskManager.path,
+            ...(memoryCandidates === undefined ? {} : { memoryCandidates }),
+          });
         }
         case 'list': {
           return JSON.stringify(
@@ -770,4 +815,5 @@ export function createTools(deps: ToolDeps) {
   };
   return [remember, recall, forget, reflect, state, cognitionContext, manageLongTask, clarify] as const;
 }
+
 
