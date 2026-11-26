@@ -424,7 +424,7 @@
 | id | 事项 | 依据 | 等级 | 成本 | 状态 |
 |---|---|---|---|---|---|
 | **REF-09** | **「看到 ≠ 持久偏好」写进反思 prompt**：明确要求——如果这条经验只适用于当前任务/站/批次，写进 trigger 限定范围，不要写成通用规矩 | **2611.13457 Appendix B.2 官方 prompt 原文**：`Be conservative and do not treat visible content as proof of a lasting preference`。**这条直接治我们的病：最容易把你一次的具体纠正，写成放之四海的规矩** | **E1** | 0.2 天 | 待做（并入 LRN-09/REF-06 的 prompt） |
-| **MEM-21** | **decay 改成命题自带**（1-10）：短期经验给 1、持久规律给 10，衰减按其缩放，不再全部用统一 7 天半衰期 | 同上：`Decay is 1 for short-lived context and 10 for durable context`。**我们现在「这个站这批照片按时间排」和「配对要同机位」衰减速度一样，前者该快淡后者不该淡** | **E1** | 0.5 天 | 待做 |
+| **MEM-21** | **decay 改成命题自带**（1-10）：短期经验给 1、持久规律给 10，衰减按其缩放，不再全部用统一 7 天半衰期 | 同上：`Decay is 1 for short-lived context and 10 for durable context`。**我们现在「这个站这批照片按时间排」和「配对要同机位」衰减速度一样，前者该快淡后者不该淡** | **E1** | 0.5 天 | ✅ **已验证** |
 | **MEM-22** | **命名实体不被摘要掉**：入库时确保工具名/文档名/项目名/人名/站名保留在正文里（它们是检索抓手） | 同上：`Preserve named tools, documents, projects, people, and tasks because they improve later retrieval` | **E1** | 含 MEM-12 | 待做 |
 | **UX-07** | **「为什么注入这条」轻量解释**：面板点开准则/记忆能看到「因为你在 X 时说了 Y」；**不打扰、不出声** | 2611.13457 Appendix A Limitations 原文：用户想要 `greater visibility into what the system had learned`、`lightweight explanations of why an intervention was suggested`。**我们有 anchor，只是没展示** | **E1** | 0.5 天 | 待做（**UI 延后**） |
 
@@ -522,6 +522,7 @@
 | **CTX-14** | **prefix-reuse 成本核算**：用 usage 的 `cacheReadTokens`/`cacheWriteTokens` 算注入导致的 re-prefill 占比，把 CTX-02 的直觉变成数 | CLM `prefix-reuse FLOPs`：`trajectory-wide inference costs of decoding, prefilling, and re-prefilling` | **E2** | 0.5 天 | ✅ **统计已验证（真实数据待积累）** |
 | **CTX-15** | **CPE 加「归属」维度**：区分「模型没看到」（context 管理）与「看到了但推理错」（推理） | CLM `ContextBench decouples context management from reasoning and knowledge` | **E2** | 0.5 天 | ✅ **已验证** |
 | **CTX-13** | **`cognition_context` 工具**：模型可读 context 注记、尾部追加「保留/可丢」标记、显式重写注记段。**只允许尾部追加，禁止中间编辑** | CLM `context as file` + `re-prefilling after in-the-middle edits`（中间编辑毁缓存） | **E2** | 1.5 天 | ✅ **已验证** |
+
 
 
 
