@@ -164,3 +164,6 @@
 
 | **CTX-14** | **prefix-reuse 成本核算**：ssistant/message 读 usage，	urn/end 写 cognition-cache.jsonl；/cache/stats 按有/无注入分组算 hit rate | ⚠️ **统计已验证（真实数据待积累）** | CLM prefix-reuse FLOPs；prefixcash「DeepSeek ~96% 缓存折扣」+「多数平台不知道自己的命中率」；Compact Debt 成本恒等式 | 模拟数据核对 0.80/0.95 正确；真实 sampled=0，需几轮对话 |
 
+
+| **MEM-21** | **衰减倍率命题自带（1-10）**：短期经验 1、持久规律 10；默认 1 不动存量，不自动推断 | ✅ **已验证** | Deep Personalization 附录 B.2「Decay is 1 for short-lived context and 10 for durable context」 | 345 测试；208 条存量零改动；路由/工具/夹回/落盘全通 |
+
