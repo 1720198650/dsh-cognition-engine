@@ -182,3 +182,6 @@
 
 | **LRN-11** | **先查自己再联网**：local/web/ask 三选一；阈值 = 分数≥8.0 且 覆盖≥30% 且 未超30天 | ⚠️ **判据已验证（11/13，安全侧全对）；真实联网未触发** | DiscoBench（2606.27669）SearchThenAsk 93.4% vs DirectAsk 0.7；Self-RAG（2310.11511）ISREL | 378 测试；13 个真实查询实测，无关 6/6 全判 web、0 误判 local |
 
+
+| **REF-08** | **agent 不能压过用户**：user 源记忆被 agent 取代 → 拦下待审（两条并存，返回 reviewRequired） | ✅ **已验证** | 谄媚 2608.28623「agree with the user over the evidence」；Anatomy of Sycophancy 2610.06522「改对和退让是两件事」；Instruction Hierarchy「defenses must not depend on the hierarchy holding」 | 384 测试；端到端 mem-227 的 supersededAt/validTo 仍是 null |
+
