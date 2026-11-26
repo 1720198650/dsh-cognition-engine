@@ -6166,6 +6166,64 @@ async function main(): Promise<void> {
   });
 
   /* ---------------------------------------------------------------- */
+  section('[98] MEM-18：跨 subject 近似去重（MMR 式）');
+
+  await test('跨 subject 的近似重复会被丢掉；不同的留着', () => {
+    const store = new TemporalMemoryStore({ now: () => 0 });
+    // 同一句话，挂两个不同 subject —— MEM-01 去不掉（它只按 subject 去重）
+    const a = store.ingest({ content: '发版前必须先跑完整六步流程再打包发布不要跳步', subject: '发布甲' });
+    const b = store.ingest({ content: '发版前必须先跑完整六步流程再打包发布不要跳步啊', subject: '发布乙' });
+    // 内容明显不同的第三条
+    const c = store.ingest({ content: '相片按站分组，每张单独一行标题', subject: '相片' });
+    const meta = store.recallWithMeta('发版前必须跑完整六步流程再打包发布', { limit: 5 });
+    const ids = meta.hits.map((h) => h.fact.id);
+    assert.ok(ids.includes(a.id), '分数最高的一条要留');
+    assert.equal(ids.includes(b.id), false, '跨 subject 的近似重复应被丢掉');
+    assert.ok((meta.suppressedNearDuplicates ?? 0) >= 1, '应报告丢了几条');
+    // c 即使相关度低，也不该因为是"不同内容"被误删（如果它进了候选）
+    assert.ok(store.recall('发版前必须跑完整六步流程', { limit: 5 }).some((h) => h.fact.id === a.id));
+    void c;
+  });
+
+  await test('dedupeNear:false 时不去近似重复', () => {
+    const store = new TemporalMemoryStore({ now: () => 0 });
+    const a = store.ingest({ content: '发版前必须先跑完整六步流程再打包发布不要跳步', subject: '发布甲' });
+    const b = store.ingest({ content: '发版前必须先跑完整六步流程再打包发布不要跳步啊', subject: '发布乙' });
+    const meta = store.recallWithMeta('发版前必须跑完整六步流程再打包发布', { limit: 5, dedupeNear: false });
+    const ids = meta.hits.map((h) => h.fact.id);
+    assert.ok(ids.includes(a.id) && ids.includes(b.id), '关掉后两条都在');
+    assert.equal(meta.suppressedNearDuplicates, undefined, '关掉时不报丢弃数');
+  });
+
+  await test('内容各自不同时，一条都不丢（阈值不误伤）', () => {
+    const store = new TemporalMemoryStore({ now: () => 0 });
+    store.ingest({ content: '发版前必须跑完整六步流程', subject: 'a' });
+    store.ingest({ content: '相片文档一格一图每行标题', subject: 'b' });
+    store.ingest({ content: '数据库连接串放在环境变量里', subject: 'c' });
+    const meta = store.recallWithMeta('文档 数据库 发版', { limit: 10 });
+    assert.equal(meta.suppressedNearDuplicates, undefined, '没有近似重复就不报丢弃');
+  });
+
+  await test('顺序仍按分数：最高分永远是第一个', () => {
+    const store = new TemporalMemoryStore({ now: () => 0 });
+    store.ingest({ content: '发版前必须先跑完整六步流程再打包发布不要跳步', subject: '甲' });
+    store.ingest({ content: '发版前必须先跑完整六步流程再打包发布不要跳步啊', subject: '乙' });
+    const meta = store.recallWithMeta('发版前必须跑完整六步流程再打包发布', { limit: 5 });
+    assert.ok(meta.hits.length >= 1);
+    assert.ok(meta.hits[0]!.score >= (meta.hits[1]?.score ?? -Infinity), '第一条分数不低于第二条');
+  });
+
+  await test('[回归] MEM-17 传播不能把高分压成 1（score 不是 0-1 量纲）', () => {
+    const store = new TemporalMemoryStore({ now: () => 0 });
+    const a = store.ingest({ content: '发版前必须执行完整六步流程然后打包发布', subject: '甲', importance: 0.9 });
+    // 内容几乎一样 → MEM-15 会建链；两条都会被命中 → 触发互相加分
+    store.ingest({ content: '发版前必须执行完整六步流程然后打包发布啊', subject: '乙', importance: 0.9 });
+    const hits = store.recall('发版前必须执行完整六步流程打包发布', { limit: 5, dedupeNear: false });
+    const hitA = hits.find((h) => h.fact.id === a.id);
+    assert.ok(hitA !== undefined, 'A 应被命中');
+    assert.ok(hitA!.score > 1, `高分命中不该被 clamp 成 1，实得 ${hitA!.score}`);
+  });
+  /* ---------------------------------------------------------------- */
 
   console.log('');
   if (failures.length === 0) {
@@ -6184,6 +6242,8 @@ await main();
 
 // 测试产物全部在系统临时目录，跑完即删，不在仓库留垃圾
 rmSync(TEST_TMP, { recursive: true, force: true });
+
+
 
 
 

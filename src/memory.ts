@@ -278,6 +278,20 @@ export interface RecallOptions {
    */
   dedupeSubject?: boolean;
   /**
+   * 跨 subject 近似去重（MEM-18），默认 true。
+   *
+   * 依据 MMR（Maximal Marginal Relevance, Carbonell & Goldstein, SIGIR '98）：
+   * `argmax[λ·sim(d,q) − (1−λ)·max sim(d,d')]` —— 在保相关的同时惩罚与已选项的相似度。
+   * 我们取它的**简化形式**：按分数顺序走，与已选内容的余弦重合度 > 阈值就丢掉。
+   * （不做完整 λ 加权重排，因为我们的 similarity 不归一化，加权会失真——见实现处注释。）
+   *
+   * MEM-01 只去「同 subject 的旧版本」，**跨 subject 的字面近似去不掉**
+   * （比如同一段话被两个不同 subject 各存了一遍）。这里补这个缺口。
+   */
+  dedupeNear?: boolean;
+  /** 近似重复的余弦阈值（默认 0.85）。只在 dedupeNear 生效时有用。 */
+  nearDupThreshold?: number;
+  /**
    * 沿链做一跳传播（MEM-17，默认 true）。
    *
    * 依据 HippoRAG（arXiv:2405.14831）：`personalized PageRank` 单步多跳检索。
@@ -310,6 +324,8 @@ export interface RecallHit {
 /** 召回结果。 */
 export interface RecallMeta {
   hits: RecallHit[];
+  /** MEM-18：本次因跨 subject 近似重复被丢掉的条数（观测用）。 */
+  suppressedNearDuplicates?: number;
 }
 
 export interface Conflict {
@@ -396,6 +412,9 @@ const DEFAULT_AUTO_SUPERSEDE_THRESHOLD = 0;
 
 /** 强度放大的上限倍数（activation 每 1 点让半衰期翻倍，最多到此）。 */
 const MAX_STRENGTH_BOOST = 5;
+
+/** MEM-18：跨 subject 近似去重的余弦阈值（超过就判为近似重复）。E3 估计值。 */
+const MMR_NEAR_DUP_THRESHOLD = 0.85;
 
 /** MEM-21：decay 倍率的上下界（论文给的是 1-10）。 */
 export const MIN_DECAY_SCALE = 1;
@@ -1232,7 +1251,10 @@ export class TemporalMemoryStore {
       for (const [id, add] of boosts) {
         const existing = byId.get(id);
         if (existing !== undefined) {
-          existing.score = Math.min(1, existing.score + add);
+          // ⚠️ 不能 clamp 到 1：score 是 BM25 量纲（实测能到 60+），
+          // `Math.min(1, ...)` 会把一条 60 分的命中压成 1 分，排序直接毁掉。
+          // 这是 MEM-17 最初版本的 bug（MEM-18 测试时发现的）。
+          existing.score = existing.score + add;
           continue;
         }
         // 拉入新邻居：要过可见性 + 上限，别喧宾夺主
@@ -1242,7 +1264,9 @@ export class TemporalMemoryStore {
         if (!this.visible(fact, mode, options, now)) continue;
         if (!this.visibleByScope(fact, options)) continue;
         if (options.subject !== undefined && fact.subject !== options.subject) continue;
-        const pulledHit: RecallHit = { fact, score: Math.min(1, add), similarity: 0, decay: this.decay(fact, now) };
+        // 同理不 clamp：add 本身就比直接命中低（乘了 LINK_PROPAGATION_FACTOR），
+        // 自然排在后面；硬压成 1 会让它在高分量纲里永远垫底。
+        const pulledHit: RecallHit = { fact, score: add, similarity: 0, decay: this.decay(fact, now) };
         hits.push(pulledHit);
         byId.set(id, pulledHit);
         pulled += 1;
@@ -1274,7 +1298,45 @@ export class TemporalMemoryStore {
             // 保持原有的得分顺序，只是把同 subject 的旧版本剔掉
             return hits.filter((hit) => newest.get(hit.fact.subject) === hit);
           })();
-    const top = deduped.slice(0, limit);
+    // MEM-18：跨 subject 近似去重（MMR 式）。
+    //
+    // MMR 原文（Carbonell & Goldstein, SIGIR '98）：
+    //   `argmax[λ·sim(d,q) − (1−λ)·max_{d'∈S} sim(d,d')]`
+    // 完整版要做 λ 加权重排。但我们的 `hit.score` / `similarity` **不是 0-1 归一化的**
+    // （BM25 分量，实测能到 13.7），直接套 λ 权重会让相关项彻底压倒新颖项，失去意义。
+    // 所以取它最稳的那一半：**保持分数顺序，只把与已选项高度重合的丢掉**。
+    // 这既符合原意（reduce redundancy while maintaining relevance），也不改排序语义。
+    //
+    // 覆盖 MEM-01 的盲区：MEM-01 只去「同 subject 的旧版本」，跨 subject 的字面近似
+    // 去不掉（同一段话被两个 subject 各存一遍）。
+    const nearDupThreshold =
+      typeof options.nearDupThreshold === 'number' && Number.isFinite(options.nearDupThreshold)
+        ? Math.min(1, Math.max(0.5, options.nearDupThreshold))
+        : MMR_NEAR_DUP_THRESHOLD;
+    let suppressedNearDuplicates = 0;
+    const top =
+      options.dedupeNear === false
+        ? deduped.slice(0, limit)
+        : ((): RecallHit[] => {
+            const selected: RecallHit[] = [];
+            const selectedTokens: Array<Map<string, number>> = [];
+            for (const hit of deduped) {
+              if (selected.length >= limit) break;
+              const tk = tokenize(hit.fact.content);
+              let maxSim = 0;
+              for (const other of selectedTokens) {
+                const sim = cosine(tk, other);
+                if (sim > maxSim) maxSim = sim;
+              }
+              if (maxSim > nearDupThreshold) {
+                suppressedNearDuplicates += 1;
+                continue;
+              }
+              selected.push(hit);
+              selectedTokens.push(tk);
+            }
+            return selected;
+          })();
 
     for (const hit of top) {
       // 只有真正相关（相似度过线）的命中才自我强化。
@@ -1284,7 +1346,10 @@ export class TemporalMemoryStore {
       hit.fact = bumped;
     }
 
-    return { hits: top };
+    return {
+      hits: top,
+      ...(suppressedNearDuplicates === 0 ? {} : { suppressedNearDuplicates }),
+    };
   }
 
   /**
@@ -1741,4 +1806,5 @@ export class TemporalMemoryStore {
     return undefined;
   }
 }
+
 

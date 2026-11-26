@@ -257,6 +257,20 @@ export interface RecallOptions {
      */
     dedupeSubject?: boolean;
     /**
+     * 跨 subject 近似去重（MEM-18），默认 true。
+     *
+     * 依据 MMR（Maximal Marginal Relevance, Carbonell & Goldstein, SIGIR '98）：
+     * `argmax[λ·sim(d,q) − (1−λ)·max sim(d,d')]` —— 在保相关的同时惩罚与已选项的相似度。
+     * 我们取它的**简化形式**：按分数顺序走，与已选内容的余弦重合度 > 阈值就丢掉。
+     * （不做完整 λ 加权重排，因为我们的 similarity 不归一化，加权会失真——见实现处注释。）
+     *
+     * MEM-01 只去「同 subject 的旧版本」，**跨 subject 的字面近似去不掉**
+     * （比如同一段话被两个不同 subject 各存了一遍）。这里补这个缺口。
+     */
+    dedupeNear?: boolean;
+    /** 近似重复的余弦阈值（默认 0.85）。只在 dedupeNear 生效时有用。 */
+    nearDupThreshold?: number;
+    /**
      * 沿链做一跳传播（MEM-17，默认 true）。
      *
      * 依据 HippoRAG（arXiv:2405.14831）：`personalized PageRank` 单步多跳检索。
@@ -287,6 +301,8 @@ export interface RecallHit {
 /** 召回结果。 */
 export interface RecallMeta {
     hits: RecallHit[];
+    /** MEM-18：本次因跨 subject 近似重复被丢掉的条数（观测用）。 */
+    suppressedNearDuplicates?: number;
 }
 export interface Conflict {
     subject: string;
