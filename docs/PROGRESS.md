@@ -176,3 +176,6 @@
 
 | **TOOLS-01** | **工具条件注册**：egister(def,{when})，cognition_clarify 只在消息有歧义时暴露；判据保守（拿不到/太短/有信号→保留） | ⚠️ **判据+注册已验证，宿主隐藏待下轮复核** | Anthropic《Manage tool context》；Claude 官方 30-50 工具阈值；Zenodo 21274521（>20 工具 86% 静默失败）；Volt 20371211。**诚实：我们 7 个工具低于阈值，只是省一次废调用** | 358 测试；真实消息判据正确；listTools 是注册口径不能证伪 |
 
+
+| **LINK-06** | **任务↔记忆互连（SEU）**：完成时提炼候选→过滤重复/太短/矛盾→只返回可落库的；建任务只取同类+高覆盖率的少量历史经验。**不自动写记忆** | ✅ **已验证** | PATH-Bench（arXiv:2608.01149）SEU dmitting helpful items while filtering out potential interference；Singhal《Pivoted Document Length Normalization》（余弦惩罚长文档，故改用覆盖率） | 366 测试含回归；端到端 helpfulHistory score 0.4677 + memoryCandidates accepted 2 |
+
