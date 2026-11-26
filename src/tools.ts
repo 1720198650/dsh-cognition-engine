@@ -1,4 +1,4 @@
-﻿/**
+/**
  * src/tools.ts — 七个工具的定义
  *
  * 从 index.ts 拆出来的原因：index.ts 只该负责「接线」（建实例、注册、路由、清理），
@@ -287,6 +287,8 @@ export function createTools(deps: ToolDeps) {
       // 联想模式（associative）自动带上这个扩展。
       // 这是"主题是适用范围键"的直接应用——同主题就同场景，值得一起看。
       let related: string[] = [];
+      // RET-10：沿 links 的一跳扩展（最多 2 条、≤60 字摘要、跳死链）。
+      let oneHop: Array<{ id: string; subject: string; summary: string }> = [];
       if ((input.expand === true || rawMode === 'associative') && hits.length > 0) {
         const topicIds = new Set(hits.flatMap((hit) => hit.fact.topicIds));
         const hitIds = new Set(hits.map((hit) => hit.fact.id));
@@ -297,6 +299,16 @@ export function createTools(deps: ToolDeps) {
             .filter((fact) => fact.topicIds.some((id) => topicIds.has(id)))
             .slice(0, 5)
             .map((fact) => fact.content);
+        }
+        // RET-10：依据 CMI（arXiv:2610.36308）——证据 64→512 tokens 准确率 45%→32%，
+        // 所以扩展刻意极小：2 条、每条一行摘要、只走活链、只走一跳不传递闭包。
+        try {
+          oneHop = memory.expandOneHop(
+            hits.map((hit) => hit.fact.id),
+            { limit: 2, maxChars: 60 },
+          );
+        } catch {
+          /* 扩展失败不影响召回主结果 */
         }
       }
 
@@ -309,6 +321,8 @@ export function createTools(deps: ToolDeps) {
           mode: rawMode,
           count: hits.length,
           ...(related.length === 0 ? {} : { related }),
+          // RET-10：一跳扩展出来的邻居（只给 id + 标题 + 一行摘要，正文让它自己再取）
+          ...(oneHop.length === 0 ? {} : { oneHop }),
           hits: hits.map((hit) => ({
             id: hit.fact.id,
             subject: hit.fact.subject,

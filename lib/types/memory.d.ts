@@ -620,6 +620,29 @@ export declare class TemporalMemoryStore {
      */
     recallByTime(options?: TimeRecallOptions): RecallHit[];
     /**
+     * 一跳扩展（RET-10）：命中 A 后，沿 A 的 links 带出邻居。
+     *
+     * 三条硬约束，来自 CMI（arXiv:2610.36308）的教训——
+     * 检索证据从 64 扩到 512 tokens，准确率反而 45% → 32%：
+     * **塞得越多不一定越好，关联的价值在「想起来还有另一条」，不在「把相关的全倒进来」。**
+     *
+     * - **最多 2 条**（不是 5、不是 10）
+     * - **只给一行摘要 ≤60 字**，不带正文（正文让它自己再 recall）
+     * - **只走活链**：目标已软删 / 被取代 / 归档的「死链」跳过，不把死记忆带进来
+     *
+     * ⚠️ 数值（2 条 / 60 字）是**我的工程选择（E3）**，不是论文结论——
+     * 论文只说「扩太多会降准确率」，没说具体几条。
+     * ⚠️ **只走一跳**，不传递闭包（否则 A→B→C 会把无关的 C 拖进来）。
+     */
+    expandOneHop(sourceIds: readonly string[], options?: {
+        limit?: number;
+        maxChars?: number;
+    }): Array<{
+        id: string;
+        subject: string;
+        summary: string;
+    }>;
+    /**
      * 按时间口径召回，并计算本批结果的情绪聚合。
      *
        *   isNostalgic  = 是否命中「30 天前 + 核心权重」的记忆
