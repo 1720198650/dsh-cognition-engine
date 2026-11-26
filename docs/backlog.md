@@ -342,7 +342,7 @@
 |---|---|---|---|---|---|
 | **CTX-12** | **场景模式**：技术 / 闲聊 / 文档三种模式，各自决定注入什么；工程模式下不提语感/立场，专注时不打岔 | **arXiv:2408.08631 全文**：role-playing prompts **distract** LLMs，12 个数据集里 **7 个推理下降（llama3）/ 4 个（GPT-4）** → **工程任务注入人格是有害的**；该文解法 Jekyll&Hyde 是跑两份选优，我们按场景选一种更省 | **E1（升级）** | 1.5 天 | 待做 |
 | **OPS-01** | **备份/恢复**：`cognition-state.json` 定期备份，恢复前先留档 | **无外部依据，纯工程风险**：一旦写坏 174 条记忆全没 | **E3** | 0.5 天 | 待做（风险项） |
-| **MEM-18** | **跨 subject 近似去重**：召回后做一轮 MMR 式剔除，字面重合超阈值丢掉 | **MMR 是信息检索标准去冗余方法**；旁证：10 天 2709 次浪费 API 调用全部来自搜索去重失败 | **E2** | 0.5 天 | 待做 |
+| **MEM-18** | **跨 subject 近似去重**：召回后做一轮 MMR 式剔除，字面重合超阈值丢掉 | **MMR 是信息检索标准去冗余方法**；旁证：10 天 2709 次浪费 API 调用全部来自搜索去重失败 | **E2** | 0.5 天 | ✅ **已验证** |
 
 | **RUL-11** | **准则格式校验**：准则必须能当判断句读（"X 会导致 Y"），写不出结论就退回重写 | 弱：写作规范无论文；但现有 7 条准则本就是「写结论」形态，属于**固化已有做法**而非新做法 | **E3** | 0.5 天 | 待做 |
 
@@ -522,6 +522,7 @@
 | **CTX-14** | **prefix-reuse 成本核算**：用 usage 的 `cacheReadTokens`/`cacheWriteTokens` 算注入导致的 re-prefill 占比，把 CTX-02 的直觉变成数 | CLM `prefix-reuse FLOPs`：`trajectory-wide inference costs of decoding, prefilling, and re-prefilling` | **E2** | 0.5 天 | ✅ **统计已验证（真实数据待积累）** |
 | **CTX-15** | **CPE 加「归属」维度**：区分「模型没看到」（context 管理）与「看到了但推理错」（推理） | CLM `ContextBench decouples context management from reasoning and knowledge` | **E2** | 0.5 天 | ✅ **已验证** |
 | **CTX-13** | **`cognition_context` 工具**：模型可读 context 注记、尾部追加「保留/可丢」标记、显式重写注记段。**只允许尾部追加，禁止中间编辑** | CLM `context as file` + `re-prefilling after in-the-middle edits`（中间编辑毁缓存） | **E2** | 1.5 天 | ✅ **已验证** |
+
 
 
 
