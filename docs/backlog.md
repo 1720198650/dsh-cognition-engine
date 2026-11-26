@@ -367,7 +367,7 @@
 | id | 事项 | 依据 | 等级 | 成本 | 状态 |
 |---|---|---|---|---|---|
 | **BUDGET-01** | **按用途分层放开思考预算**：judge 700→3000、deepresearch 600-1000→2500；**同时**简单任务（gist 生成）压到 400。原则：复杂判断多花，格式任务少花 | **s1（2501.19393）全文**：延长思考能「double-check its answer, often fixing incorrect reasoning steps」，AIME24 **50%→57%**，超 o1-preview **27%**；反面：Mirage「想更多不一定有帮助」+ CMI「证据越多越差」 | **E1** | 0.5 天 | ⚠️ **改为可测量化：judge 不动（实测远超需求）、deepresearch 已加、/usage/budget 已上线** |
-| **BUDGET-02** | **A/B：「Wait」触发复查**：反思 prompt 末尾加「Wait, 再检查一遍」对比 | 同上 s1 原文：`appending "Wait" multiple times when it tries to end … leads the model to double-check`；但 s1 验在数学题，我们场景不同，需 A/B | **E2** | 0.5 天 | 待做 |
+| **BUDGET-02** | **A/B：「Wait」触发复查**：反思 prompt 末尾加「Wait, 再检查一遍」对比 | 同上 s1 原文：`appending "Wait" multiple times when it tries to end … leads the model to double-check`；但 s1 验在数学题，我们场景不同，需 A/B | **E2** | 0.5 天 | ⚠️ **A/B 基础设施已上线（默认关），未跑 A/B** |
 
 ## 十九、学习 × 反思联动（LRN-13/14）
 
@@ -522,6 +522,7 @@
 | **CTX-14** | **prefix-reuse 成本核算**：用 usage 的 `cacheReadTokens`/`cacheWriteTokens` 算注入导致的 re-prefill 占比，把 CTX-02 的直觉变成数 | CLM `prefix-reuse FLOPs`：`trajectory-wide inference costs of decoding, prefilling, and re-prefilling` | **E2** | 0.5 天 | ✅ **统计已验证（真实数据待积累）** |
 | **CTX-15** | **CPE 加「归属」维度**：区分「模型没看到」（context 管理）与「看到了但推理错」（推理） | CLM `ContextBench decouples context management from reasoning and knowledge` | **E2** | 0.5 天 | ✅ **已验证** |
 | **CTX-13** | **`cognition_context` 工具**：模型可读 context 注记、尾部追加「保留/可丢」标记、显式重写注记段。**只允许尾部追加，禁止中间编辑** | CLM `context as file` + `re-prefilling after in-the-middle edits`（中间编辑毁缓存） | **E2** | 1.5 天 | ✅ **已验证** |
+
 
 
 
