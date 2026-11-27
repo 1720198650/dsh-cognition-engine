@@ -1,4 +1,4 @@
-/**
+﻿/**
  * src/correction.ts — 「你觉得不对」的识别（自动学习链的扳机）。
  *
  * 为什么扳机必须来自用户原话：
@@ -8,6 +8,9 @@
  *
  * 不做的事：不判断"谁对谁错"（那是反思环节）、不自己触发修订（要过门槛）。
  */
+
+import { renderContrastBlock } from './contrast.ts';
+import type { ContrastEvidence } from './contrast.ts';
 
 export interface CorrectionSignal {
   /** 是不是在纠正 */
@@ -377,6 +380,16 @@ export function buildCorrectionPrompt(input: {
    * 不给也能跑（prompt 里就不会有这段）。
    */
   correctionCategory?: CorrectionClassification;
+  /**
+   * LRN-10：对比证据（上次用户认可时的准则集合 vs 这次被纠正时的）。
+   *
+   * 依据 Deep Personalization §3.3：只拿错例提炼，规则会模糊；
+   * 配上时间相邻的对例，规则才有判据。
+   *
+   * **限制**：只能对比「注入了哪些准则」，拿不到「当时具体怎么做的」。
+   * `renderContrastBlock` 会把这条限制写进 prompt，防止模型编造细节。
+   */
+  contrast?: ContrastEvidence;
 }): string {
   // 归因段：只在真的归到具体准则时才加，避免每轮都塞一段没用的
   const causedByBlock =
@@ -399,6 +412,8 @@ export function buildCorrectionPrompt(input: {
     ...(input.correctionCategory === undefined || input.correctionCategory.category === 'unclear'
       ? []
       : categoryBlock(input.correctionCategory)),
+    // LRN-10：对比证据（上次认可时的准则 vs 这次的）
+    ...(input.contrast === undefined ? [] : renderContrastBlock(input.contrast)),
     '关于 pattern（LRN-09）：',
     '- rule 是一句通用规矩，pattern 是「这次具体是哪种情形 → 错了什么 → 该怎么做」。',
     '- trigger 要写成**可判断的特征**（比如「同一批照片里出现两种封堵材料」「用户只说哪里不对但没说要什么」），',
@@ -533,3 +548,5 @@ export function parseCorrectionResult(raw: string): CorrectionResult {
     return empty;
   }
 }
+
+

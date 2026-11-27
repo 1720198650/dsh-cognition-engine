@@ -1,4 +1,4 @@
-/**
+﻿/**
  * src/index.ts — cognition-engine 的 DSH（Cordis）插件总入口
  *
  * 导出形式：`export function apply(ctx, config)` + `export const inject = ['tools']`。
@@ -38,6 +38,8 @@ import { LearningQueue, candidatesFromPoints, checkAnchor } from './learning.ts'
 import { RevisionLog, markAuto, shouldAutoRevise, unmarkAuto } from './autorevise.ts';
 import { StanceStore } from './stance.ts';
 import { ContextNoteStore } from './context_note.ts';
+import { buildContrast, CONTRAST_MAX_TURN_GAP } from './contrast.ts';
+import type { ContrastEvidence } from './contrast.ts';
 import { shouldExposeClarify } from './tool_when.ts';
 import { decideLookupRoute } from './lookup_route.ts';
 import { VoiceStore } from './voice.ts';
@@ -5337,6 +5339,39 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
       }
     })();
 
+    // ── LRN-10：对比证据（错例 + 时间相邻的对例）──────────────
+    //
+    // Deep Personalization §3.3：只拿错例提炼，规则会模糊（「方向别判反」）；
+    // 加上时间相邻的对例，规则才有判据（「同部位特写配特写；跨景别不成对」）。
+    // ExpeL（2308.10144）：经验要含成功与失败，单模式学习在两环境表现相反。
+    //
+    // 我们只能对比「两次注入了哪些准则」，拿不到「当时具体怎么做的」——
+    // 这一点在 renderContrastBlock 里也写明了，不许冒充做法对比。
+    const contrastEvidence = ((): ContrastEvidence | undefined => {
+      try {
+        const latest = injectionLog.latest();
+        if (latest === undefined) return undefined;
+        const confirmed = injectionLog.confirmedSince(latest.sessionId, {
+          beforeTurn: latest.turn,
+          limit: 1,
+        });
+        const prev = confirmed[0];
+        if (prev === undefined) return undefined;
+        // LRN-10：判据是「中间有没有改过」，不是「隔了多少轮」。
+        //
+        // 实测：最近一次确认在 124 轮前，但中间纠过 5 次——场景早变了，不能当对例。
+        // 反过来，如果两次之间一直没出错，隔多久都还是有用的参照。
+        if (injectionLog.hasCorrectionBetween(latest.sessionId, prev.turn, latest.turn)) {
+          return undefined;
+        }
+        // 兜底上限：跨得太远（比如 500 轮）就放弃，防止拿史前的对例硬配。
+        if (latest.turn - prev.turn > CONTRAST_MAX_TURN_GAP) return undefined;
+        return buildContrast(prev.turn, prev.ruleIds, latest.turn, latest.ruleIds);
+      } catch {
+        return undefined;
+      }
+    })();
+
     const subject = topics.match(text, 1)[0]?.topic.name;
     const id = `cor-${now.toString(36)}`;
     // LRN-08：把「我上一段输出」取出来，作为纠正的对照物。
@@ -5375,6 +5410,7 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
             // 依据 DiscoBench（arXiv:2606.27669）：检测和澄清是两种能力，
             // 能发现「这里被纠正了」不代表知道「该怎么改」。
             correctionCategory: classifyCorrection(signal.quote),
+            ...(contrastEvidence === undefined ? {} : { contrast: contrastEvidence }),
             ...(subject === undefined ? {} : { subject }),
             ...(originalForPrompt === undefined ? {} : { originalOutput: originalForPrompt }),
             // LRN-15：把「刚注入过的、可能是罪魁的准则」喂给反思，
@@ -7748,6 +7784,9 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
   );
   return disposeAll;
 }
+
+
+
 
 
 

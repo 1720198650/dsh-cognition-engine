@@ -8,6 +8,7 @@
  *
  * 不做的事：不判断"谁对谁错"（那是反思环节）、不自己触发修订（要过门槛）。
  */
+import type { ContrastEvidence } from './contrast.ts';
 export interface CorrectionSignal {
     /** 是不是在纠正 */
     corrected: boolean;
@@ -161,6 +162,16 @@ export declare function buildCorrectionPrompt(input: {
      * 不给也能跑（prompt 里就不会有这段）。
      */
     correctionCategory?: CorrectionClassification;
+    /**
+     * LRN-10：对比证据（上次用户认可时的准则集合 vs 这次被纠正时的）。
+     *
+     * 依据 Deep Personalization §3.3：只拿错例提炼，规则会模糊；
+     * 配上时间相邻的对例，规则才有判据。
+     *
+     * **限制**：只能对比「注入了哪些准则」，拿不到「当时具体怎么做的」。
+     * `renderContrastBlock` 会把这条限制写进 prompt，防止模型编造细节。
+     */
+    contrast?: ContrastEvidence;
 }): string;
 /** 纠正的三种判决。默认 accept —— 解析不出来时绝不能当成「拒绝用户」。 */
 export type CorrectionVerdict = 'accept' | 'partial' | 'reject';

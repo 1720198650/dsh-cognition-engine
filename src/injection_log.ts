@@ -261,6 +261,66 @@ export class InjectionLog {
   }
 
   /**
+   * LRN-10：找最近「用户认可过」的轮次，用来和当前错误配成对比。
+   *
+   * ## 为什么需要
+   *
+   * **Deep Personalization §3.3（对比证据）**：
+   * `Incorrectly predicted examples are s[ampled and compared with correct ones]`——
+   * 只有错例时，提炼出来的规则是模糊的（「方向别判反」）；
+   * 加上时间相邻的对例，规则才有判据（「同部位特写配特写；6742/6751 是跨景别」）。
+   *
+   * **ExpeL（arXiv:2308.10144）**：「经验」包含成功与失败。
+   * 它把学习方式限制成只有 insights 或只有 retrieval 时，HotpotQA 和 ALFWorld
+   * 表现出**相反的量化差异（36%/31% 和 50%/55%）**——说明单模式学习不稳。
+   *
+   * ## 只取 confirmation，不取 implicitOk
+   *
+   * `implicitOk` 是「用户没纠正」这种弱信号，拿它当「做对了」的样板会把噪声
+   * 放大成判据。只有 `confirmation`（明确说「对/没错/就是这样」）才算数。
+   *
+   * @param sessionId 限定会话
+   * @param beforeTurn 只看这个轮次之前的（默认不设限）
+   * @param limit 最多取几条（默认 3，最近的优先）
+   */
+  confirmedSince(
+    sessionId: string,
+    options: { beforeTurn?: number; limit?: number } = {},
+  ): InjectionSnapshot[] {
+    this.loadSync();
+    const limit = Math.max(1, Math.min(20, options.limit ?? 3));
+    const out: InjectionSnapshot[] = [];
+    for (let i = this.snapshots.length - 1; i >= 0 && out.length < limit; i -= 1) {
+      const snap = this.snapshots[i]!;
+      if (snap.sessionId !== sessionId) continue;
+      if (snap.feedback !== 'confirmation') continue;
+      if (options.beforeTurn !== undefined && snap.turn >= options.beforeTurn) continue;
+      out.push(snap);
+    }
+    return out;
+  }
+
+  /**
+   * LRN-10：在 (fromTurn, toTurn) 之间有没有发生过纠正？
+   *
+   * 用来判断「上次确认的样本还能不能当对例」。
+   *
+   * **为什么不用固定轮次窗口**：实测撞到过——最近一次确认在 124 轮前，
+   * 但中间纠过 5 次，场景早变了。反过来，如果两次之间一直没出错，
+   * 哪怕隔了 100 轮，那个对例仍然是有效的参照。
+   * **真正的判据是「中间有没有改过」，不是「隔了多少轮」。**
+   */
+  hasCorrectionBetween(sessionId: string, fromTurn: number, toTurn: number): boolean {
+    this.loadSync();
+    for (const snap of this.snapshots) {
+      if (snap.sessionId !== sessionId) continue;
+      if (snap.turn <= fromTurn || snap.turn >= toTurn) continue;
+      if (snap.feedback === 'correction') return true;
+    }
+    return false;
+  }
+
+  /**
    * 对账报告（OPS-04）：把「有多少注入没闭环」变成一个能查的数。
    *
    * 读**文件**而不是内存快照——因为悬挂的那些恰恰是已经被挤出内存窗口的，

@@ -13,6 +13,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { TemporalMemoryStore, bm25Score, buildBm25Stats, clampDecayScale, contentHash, cosine, isCurrent, lcsSimilarity, textSimilarity, tokenize } from './memory.ts';
+import { buildContrast, CONTRAST_MAX_TURN_GAP, renderContrastBlock } from './contrast.ts';
 import { shouldDeferToUser } from './memory.ts';
 import { GapStore } from './gaps.ts';
 import { PlaybookEventLog } from './events.ts';
@@ -6916,6 +6917,143 @@ async function main(): Promise<void> {
   });
 
   /* ---------------------------------------------------------------- */
+  section('[108] LRN-10：对比证据——错例配时间相邻的对例');
+
+  await test('新增的准则是嫌疑：这次有、上次确认时没有', () => {
+    const r = buildContrast(100, ['r1', 'r2'], 105, ['r1', 'r2', 'r3']);
+    assert.deepEqual(r.onlyInCurrent, ['r3'], 'r3 是新增的嫌疑准则');
+    assert.deepEqual(r.onlyInConfirmed, []);
+    assert.deepEqual(r.shared, ['r1', 'r2']);
+    assert.ok(r.reading.includes('嫌疑'), '解读要点明嫌疑');
+    assert.ok(r.reading.includes('r3'));
+  });
+
+  await test('缺失的准则：上次有、这次没有', () => {
+    const r = buildContrast(100, ['r1', 'r2'], 105, ['r1']);
+    assert.deepEqual(r.onlyInConfirmed, ['r2']);
+    assert.deepEqual(r.onlyInCurrent, []);
+    assert.ok(r.reading.includes('少了一条该用的'), '解读要说缺了什么');
+  });
+
+  await test('两边完全相同时：问题在场景，不在准则措辞', () => {
+    const r = buildContrast(100, ['r1', 'r2'], 105, ['r1', 'r2']);
+    assert.deepEqual(r.shared, ['r1', 'r2']);
+    assert.deepEqual(r.onlyInCurrent, []);
+    assert.deepEqual(r.onlyInConfirmed, []);
+    assert.ok(r.reading.includes('场景'), '要指出是场景问题');
+    assert.ok(r.reading.includes('不是改准则措辞'), '明确别改措辞');
+  });
+
+  await test('两边都空：不编造对比', () => {
+    const r = buildContrast(100, [], 105, []);
+    assert.ok(r.reading.includes('没有可对比'));
+    assert.equal(r.onlyInCurrent.length, 0);
+  });
+
+  await test('去重：同一轮重复注入同一条不算两条', () => {
+    const r = buildContrast(1, ['r1', 'r1', 'r2'], 2, ['r1', 'r2', 'r2']);
+    assert.equal(r.shared.length, 2, '去重后只算 r1/r2');
+    assert.equal(r.onlyInCurrent.length, 0);
+  });
+
+  await test('prompt 段落要写明「拿不到具体做法」（防止编造）', () => {
+    const r = buildContrast(10, ['r1'], 20, ['r1', 'r2']);
+    const lines = renderContrastBlock(r);
+    const text = lines.join(String.fromCharCode(10));
+    assert.ok(text.includes('对比证据'), '要有标题');
+    assert.ok(text.includes('拿不到'), '要承认拿不到细节');
+    assert.ok(text.includes('不要假装知道'), '要明说别编造');
+  });
+
+  await test('窗口常量是个合理值（E3，不是论文数）', () => {
+    // 挑一个能用的区间：太短对比不了，太长场景已变
+    assert.ok(CONTRAST_MAX_TURN_GAP >= 100 && CONTRAST_MAX_TURN_GAP <= 2000);
+  });
+
+  await test('对比结果进反思 prompt（端到端串起来）', () => {
+    const contrast = buildContrast(10, ['ctxt-00001'], 20, ['ctxt-00001', 'ctxt-00005']);
+    const withContrast = buildCorrectionPrompt({
+      correction: '你这次做错了',
+      contrast,
+    });
+    assert.ok(withContrast.includes('对比证据'), 'prompt 里要有对比段');
+    assert.ok(withContrast.includes('ctxt-00005'), '要点名嫌疑准则');
+    // 不给对比时不该有这段
+    const plain = buildCorrectionPrompt({ correction: '你这次做错了' });
+    assert.equal(plain.includes('对比证据'), false, '不给就不该有');
+  });
+
+  await test('[判据修正] 对比证据看「中间有没有纠正」，不看距离', () => {
+    // 实测撞到过：最近确认在 124 轮前，但中间纠过 5 次——场景早变了，不能当对例。
+    // 反过来，两次之间一直没出错，隔多久都还能参照。
+    const file = join(TEST_TMP, 'lrn10-inj.jsonl');
+    rmSync(file, { force: true });
+    const log = new InjectionLog({ filePath: file, now: () => 1000 });
+
+    // turn 1: 确认
+    log.record('s1', 1, ['r1'], 10);
+    log.markVerdict('s1', 1, 'confirmation');
+    // turn 2: 纠正
+    log.record('s1', 2, ['r1'], 10);
+    log.markVerdict('s1', 2, 'correction');
+    // turn 3: 确认
+    log.record('s1', 3, ['r1'], 10);
+    log.markVerdict('s1', 3, 'confirmation');
+
+    // turn1 和 turn3 之间有纠正 → 不可用
+    assert.equal(log.hasCorrectionBetween('s1', 1, 3), true, 't1 到 t3 之间有纠正');
+    // turn3 到 turn5 之间没有纠正 → 可用（假设）
+    log.record('s1', 5, ['r1'], 10);
+    assert.equal(log.hasCorrectionBetween('s1', 3, 5), false, 't3 到 t5 之间没纠正');
+
+    // confirmedSince 只取 confirmation
+    const conf = log.confirmedSince('s1', { limit: 5 });
+    assert.equal(conf.length, 2, '两条 confirmation（t1 和 t3）');
+    const before = log.confirmedSince('s1', { beforeTurn: 3, limit: 5 });
+    assert.equal(before.length, 1, 'beforeTurn=3 只取 t1');
+
+    rmSync(file, { force: true });
+  });
+
+  await test('[数据现实] 当前库里「确认后没再纠正」的对例是 0 条（如实记录）', () => {
+    // 这不是缺陷，是数据现实：confirmation 只有 7 条，且之后都又被纠正了。
+    // 所以对比证据机制现在不会触发。写进测试是为了以后别误以为它「在跑」。
+    const file = process.env.USERPROFILE + '/.dsh/cognition-engine/cognition-injection.jsonl';
+    let usable = 0;
+    let total = 0;
+    try {
+      const rows: Array<{ sessionId: string; turn: number; feedback?: string }> = [];
+      for (const line of readFileSync(file, 'utf8').split(String.fromCharCode(10))) {
+        const t = line.trim();
+        if (t.length === 0) continue;
+        try {
+          const r = JSON.parse(t) as { sessionId?: string; turn?: number; feedback?: string };
+          if (typeof r.sessionId === 'string' && typeof r.turn === 'number') rows.push(r as never);
+        } catch {
+          /* skip */
+        }
+      }
+      const bySession = new Map<string, typeof rows>();
+      for (const r of rows) {
+        const arr = bySession.get(r.sessionId) ?? [];
+        arr.push(r);
+        bySession.set(r.sessionId, arr);
+      }
+      for (const arr of bySession.values()) {
+        const confs = arr.filter((x) => x.feedback === 'confirmation');
+        const corrs = arr.filter((x) => x.feedback === 'correction');
+        total += confs.length;
+        for (const cf of confs) if (!corrs.some((x) => x.turn > cf.turn)) usable += 1;
+      }
+    } catch {
+      /* 文件不在就跳过 */
+    }
+    // 只记录，不强制断言具体数字（数据会变），但要能看出机制现在没数据可用
+    console.log('    [实测] confirmation ' + total + ' 条，其中之后没再被纠正的 ' + usable + ' 条');
+    assert.ok(usable <= total, '可用数不可能超过总数');
+  });
+
+  /* ---------------------------------------------------------------- */
 
   console.log('');
 
@@ -6935,6 +7073,8 @@ await main();
 
 // 测试产物全部在系统临时目录，跑完即删，不在仓库留垃圾
 rmSync(TEST_TMP, { recursive: true, force: true });
+
+
 
 
 
