@@ -399,7 +399,7 @@
 | id | 事项 | 依据 | 等级 | 成本 | 状态 |
 |---|---|---|---|---|---|
 | **REF-07** | **反思上下文入记忆**：错在/错因/驳回理由存成记忆（subject=`反思:<主题>`，tags=reflection/diagnosis，importance 0.55） | 核实发现 rule 进准则、pattern 进记忆，但 wrong/diagnosis/originalOutput 只在 corrections.jsonl，不参与检索与注入——等于白存 | **E1** | 半天 | ✅ 已完成（68ffaa1 + 977300c 改进：加场景、与 pattern 用 correction tag 互钉） |
-| **LRN-17** | **语用分类 + 定向追问**：把「不对」分四类（事实错/意图错/形式错/遗漏），定位不了就抛二选一的具体问题。**两条硬约束来自 DiscoBench：① 检测≠澄清，两件事都要做 ② 分不清时该问不该搜（反复搜索比直接猜还差）** | **DiscoBench 2606.27669（E1）**：ambiguity detection and effective clarification are **distinct capabilities**；**repeatedly searching instead of asking for clarification often performs worse than direct guessing**；歧义会沿多步推理链传播。**但四种分类是我自己的设计（E3）**，要从 17 条真纠正记录验证能否干净分入 | **E2** | 1.5 天 | 待做 |
+| **LRN-17** | **语用分类 + 定向追问**：把「不对」分四类（事实错/意图错/形式错/遗漏），定位不了就抛二选一的具体问题。**两条硬约束来自 DiscoBench：① 检测≠澄清，两件事都要做 ② 分不清时该问不该搜（反复搜索比直接猜还差）** | **DiscoBench 2606.27669（E1）**：ambiguity detection and effective clarification are **distinct capabilities**；**repeatedly searching instead of asking for clarification often performs worse than direct guessing**；歧义会沿多步推理链传播。**但四种分类是我自己的设计（E3）**，要从 17 条真纠正记录验证能否干净分入 | **E2** | 1.5 天 | ✅ **已验证（维度按真实数据重设计：分不清 92%→17%）** |
 
 
 ## 二十四、从 Deep Personalization（2611.13457）吸收
@@ -522,6 +522,7 @@
 | **CTX-14** | **prefix-reuse 成本核算**：用 usage 的 `cacheReadTokens`/`cacheWriteTokens` 算注入导致的 re-prefill 占比，把 CTX-02 的直觉变成数 | CLM `prefix-reuse FLOPs`：`trajectory-wide inference costs of decoding, prefilling, and re-prefilling` | **E2** | 0.5 天 | ✅ **统计已验证（真实数据待积累）** |
 | **CTX-15** | **CPE 加「归属」维度**：区分「模型没看到」（context 管理）与「看到了但推理错」（推理） | CLM `ContextBench decouples context management from reasoning and knowledge` | **E2** | 0.5 天 | ✅ **已验证** |
 | **CTX-13** | **`cognition_context` 工具**：模型可读 context 注记、尾部追加「保留/可丢」标记、显式重写注记段。**只允许尾部追加，禁止中间编辑** | CLM `context as file` + `re-prefilling after in-the-middle edits`（中间编辑毁缓存） | **E2** | 1.5 天 | ✅ **已验证** |
+
 
 
 

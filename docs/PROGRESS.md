@@ -194,3 +194,8 @@
 
 | **PRISM** | **主动闸门 slow margin δ=0.1**：边界带内标 needsSlowCheck（只标记不强判）；costSensitiveThreshold 公式只作校准后参考；costRatio 显式化 | ✅ **已完成** | PRISM（arXiv:2602.01532）**Table 9：δ=0.1 时 F1 +5.06pp 而 token 只 +6%**；**Table 2：未校准时固定阈值 F1 80.74 优于公式 70.29 / 46.83** | 403 测试；built lib 确认 |
 
+
+| **LRN-17** | **纠正四分类**：替换型/判据型/意图型/非纠正（+unclear 兜底）；分类结果进反思 prompt；**非纠正要拦下不触发学习** | ✅ **已验证**（维度被数据否掉后重做） | DiscoBench（2606.27669）检测≠澄清、反复搜不如问。**第一版「事实/意图/形式/遗漏」实测 92% 分不清，废弃**；新版在 12 条真实纠正上分不清 17% | 411 测试；prompt 增量验证（判据型 1231→1339 字含针对性提示） |
+
+| **PRISM-02** | **追问前算成本比**：shouldAskForClarification，只有「误报代价>2倍且confidence<0.5」才不问 | ✅ **已完成** | PRISM（2602.01532）C_FA vs C_FN | 含在 LRN-17 的 8 条测试里 |
+
