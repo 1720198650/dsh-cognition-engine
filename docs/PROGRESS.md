@@ -191,3 +191,6 @@
 
 | **BUDGET-02** | **「Wait」复查段 A/B**：waitPrompt 可选段 + eflectWaitAb 开关（时间戳奇偶 50/50）+ /usage/ab 对比两组；**默认关** | ⚠️ **基础设施已上线，未跑 A/B 结论** | s1（2501.19393）AIME24 50%→57% vs **Mirage（2506.04210）GSM8K 87.3%→70.3%、早期提升是方差假象**——两边都有硬数字，故做成可开关实验 | 395 测试；端到端 /usage/ab enabled=false 两组 0 条 |
 
+
+| **PRISM** | **主动闸门 slow margin δ=0.1**：边界带内标 needsSlowCheck（只标记不强判）；costSensitiveThreshold 公式只作校准后参考；costRatio 显式化 | ✅ **已完成** | PRISM（arXiv:2602.01532）**Table 9：δ=0.1 时 F1 +5.06pp 而 token 只 +6%**；**Table 2：未校准时固定阈值 F1 80.74 优于公式 70.29 / 46.83** | 403 测试；built lib 确认 |
+
