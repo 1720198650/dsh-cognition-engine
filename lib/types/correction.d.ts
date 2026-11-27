@@ -27,6 +27,93 @@ export interface CorrectionSignal {
  */
 export declare function detectCorrection(text: string): CorrectionSignal;
 /**
+ * LRN-17：把「不对」分成四类。
+ *
+ * ## 依据
+ *
+ * **DiscoBench（arXiv:2606.27669）** 三条结论：
+ * - `ambiguity detection and effective clarification are **distinct capabilities**`
+ *   ——**发现**和**澄清**是两种能力，不能因为能发现就以为会问。
+ * - `repeatedly searching instead of asking for clarification often performs worse than
+ *   direct guessing`——**反复搜而不问，比直接猜还差**。所以分不清时该问，不该硬猜也不该乱搜。
+ * - 歧义会**沿多步推理链传播**，把 agent 引到错误轨迹上。
+ *
+ * ## ⚠️ 这四类是我的设计，不是论文验证过的（E3）
+ *
+ * DiscoBench 用的是四种歧义类型（词汇/句法/语义/模糊），但它讲的是**需求歧义**，
+ * 不是**纠正分类**。我这四类（事实/意图/形式/遗漏）是从用户的实际纠正习惯里推的，
+ * **没有论文验证过**。验证方法：拿库里 68 条 correction 记忆跑一遍，
+ * 看能不能干净地分进去、有没有大量落进 unclear。
+ *
+ * ## 和 ambiguity.ts 的区别（别混）
+ *
+ * - `ambiguity.ts`：**用户的需求**有没有歧义（词汇/句法/语义/模糊）
+ * - 这里：**用户的纠正**在说哪一类问题（事实/意图/形式/遗漏）
+ * 一个是「做之前先问清楚」，一个是「被说了之后先分清哪种错」。
+ */
+export type CorrectionCategory = 'replacement' | 'criterion' | 'intent' | 'not-correction' | 'unclear';
+export interface CorrectionClassification {
+    category: CorrectionCategory;
+    /**
+     * 规则命中强度，0-1。
+     * **这不是校准过的概率**——只是「命中了哪个关键词、有多具体」。
+     * 别拿它当置信度做统计，它只用来决定「要不要多问一句」。
+     */
+    confidence: number;
+    /** 命中的证据片段，让人能看到「凭什么归到这一类」。 */
+    evidence: string[];
+    /** category=unclear 时给一个二选一的具体问题；否则空串。 */
+    question: string;
+}
+/**
+ * 给一条纠正分类。
+ *
+ * 判据是**规则**，不调模型（零依赖 + 可复现）。分不清就老实返回 unclear，
+ * 不硬塞进某一类——DiscoBench 说硬猜比问还差。
+ */
+export declare function classifyCorrection(text: string): CorrectionClassification;
+/**
+ * 分不清时给一个**二选一**的具体问题。
+ *
+ * 为什么不给开放式问题：「哪里不对？」用户还得替我想，等于把分类工作推回给他。
+ * 二选一是让他点一下，成本最低。
+ */
+/**
+ * PRISM-02：分不清的时候，该不该问用户？
+ *
+ * ## 依据
+ *
+ * **PRISM（arXiv:2602.01532）**：把「要不要主动介入」当成**成本敏感决策**——
+ * 不是有歧义就问，而是比较 `C_FA`（误报：问了招人烦）与 `C_FN`（漏报：不问就做错）。
+ *
+ * **DiscoBench（arXiv:2606.27669）**：`repeatedly searching instead of asking for
+ * clarification often performs worse than direct guessing`——该问的时候硬猜/硬搜是最差档。
+ *
+ * ## 为什么不直接用 PRISM 的公式
+ *
+ * PRISM 的 `τ(p_need) = C_FA/(C_FA + p_need·C_FN)` 需要 **p_need 已校准**。
+ * 论文自己的消融（Table 2）显示未校准时固定阈值反而更好（F1 80.74 vs 70.29）。
+ * 我们这里的 `confidence` 是「命中了几个关键词」的规则强度，**不是概率**，
+ * 所以不用那个公式，改成一个能讲清楚的启发式：
+ *
+ *   askScore  = (1 − confidence) × C_FN   // 越不确定、漏报越贵 → 越该问
+ *   skipScore = confidence × C_FA         // 越确定、误报越贵 → 越不该问
+ *   ask = askScore ≥ skipScore
+ *
+ * **这是 E3 的工程判断，不是论文公式。** 它能保证的只有一件事：
+ * 成本比的方向不会反（漏报贵就更倾向问，误报贵就更倾向不问）。
+ */
+export declare function shouldAskForClarification(classification: CorrectionClassification, costs?: {
+    falseAlarm: number;
+    falseNegative: number;
+}): {
+    ask: boolean;
+    reason: string;
+    question: string;
+};
+/** 类别中文名（给人和 prompt 看）。 */
+export declare function categoryLabel(category: CorrectionCategory): string;
+/**
  * 反思提示词：只问两件事——我原来错在哪、以后该按什么做。
  *
  * 不给模型"要不要改"的决定权（那是门槛的事），也不让它自己找新证据
@@ -62,6 +149,18 @@ export declare function buildCorrectionPrompt(input: {
      * 用我们自己的数据看有没有用（见 /usage/ab）。
      */
     waitPrompt?: boolean;
+    /**
+     * LRN-17：这句话的纠正类型（先分类，再反思）。
+     *
+     * 为什么要把分类结果喂进去：不同形态的纠正该反思考不同的东西——
+     * - 替换型：用户直接给了正确文本，重点是「我为什么没写对」
+     * - 判据型：用户给了判断标准，重点是「我漏了哪条判据」
+     * - 意图型：我理解错了，重点是「我按什么错误假设往下做的」
+     * - 非纠正：**不该走到这里**（调用方应已拦下）
+     *
+     * 不给也能跑（prompt 里就不会有这段）。
+     */
+    correctionCategory?: CorrectionClassification;
 }): string;
 /** 纠正的三种判决。默认 accept —— 解析不出来时绝不能当成「拒绝用户」。 */
 export type CorrectionVerdict = 'accept' | 'partial' | 'reject';

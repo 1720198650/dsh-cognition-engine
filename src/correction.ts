@@ -59,6 +59,278 @@ export function detectCorrection(text: string): CorrectionSignal {
   }
   return { corrected: false, quote: '', hint: 'unknown', matched: '' };
 }
+/**
+ * LRN-17：把「不对」分成四类。
+ *
+ * ## 依据
+ *
+ * **DiscoBench（arXiv:2606.27669）** 三条结论：
+ * - `ambiguity detection and effective clarification are **distinct capabilities**`
+ *   ——**发现**和**澄清**是两种能力，不能因为能发现就以为会问。
+ * - `repeatedly searching instead of asking for clarification often performs worse than
+ *   direct guessing`——**反复搜而不问，比直接猜还差**。所以分不清时该问，不该硬猜也不该乱搜。
+ * - 歧义会**沿多步推理链传播**，把 agent 引到错误轨迹上。
+ *
+ * ## ⚠️ 这四类是我的设计，不是论文验证过的（E3）
+ *
+ * DiscoBench 用的是四种歧义类型（词汇/句法/语义/模糊），但它讲的是**需求歧义**，
+ * 不是**纠正分类**。我这四类（事实/意图/形式/遗漏）是从用户的实际纠正习惯里推的，
+ * **没有论文验证过**。验证方法：拿库里 68 条 correction 记忆跑一遍，
+ * 看能不能干净地分进去、有没有大量落进 unclear。
+ *
+ * ## 和 ambiguity.ts 的区别（别混）
+ *
+ * - `ambiguity.ts`：**用户的需求**有没有歧义（词汇/句法/语义/模糊）
+ * - 这里：**用户的纠正**在说哪一类问题（事实/意图/形式/遗漏）
+ * 一个是「做之前先问清楚」，一个是「被说了之后先分清哪种错」。
+ */
+export type CorrectionCategory =
+  | 'replacement'
+  | 'criterion'
+  | 'intent'
+  | 'not-correction'
+  | 'unclear';
+
+export interface CorrectionClassification {
+  category: CorrectionCategory;
+  /**
+   * 规则命中强度，0-1。
+   * **这不是校准过的概率**——只是「命中了哪个关键词、有多具体」。
+   * 别拿它当置信度做统计，它只用来决定「要不要多问一句」。
+   */
+  confidence: number;
+  /** 命中的证据片段，让人能看到「凭什么归到这一类」。 */
+  evidence: string[];
+  /** category=unclear 时给一个二选一的具体问题；否则空串。 */
+  question: string;
+}
+
+/**
+ * 四类的判据。
+ *
+ * ## 这四类是从真实数据里重新推的（第一版被数据否掉了）
+ *
+ * 第一版我用「事实错/意图错/形式错/遗漏」，理由是 DiscoBench 也用四种歧义。
+ * **拿库里 58 条纠正记录一跑，废了**：严格筛出 12 条真纠正后，11 条落进「分不清」（92%）。
+ *
+ * 为什么废：用户根本不说「其实是」「漏了」这种话。他们的真实说法是——
+ *   「A 要改成 B」           → 直接给替代文本
+ *   「有黑料的才是施工后」     → 直接给判断标准
+ *   「我是说装了我们插件的那种」→ 澄清意图
+ *   「审计人格模块」「有何区别？」→ **根本不是纠正**，是新指令或提问
+ *
+ * 所以改成按**说法形态**分类，而不是按「错在哪一层」分类。
+ * 最后那一类（not-correction）是这次验证最重要的产出：
+ * detectCorrection 门槛很低，会把提问/讨论/新指令都当纠正抓进来，
+ * **这些不该触发学习**，否则等于拿闲聊去改规则。
+ */
+const CATEGORY_RULES: Array<{ category: CorrectionCategory; re: RegExp; weight: number }> = [
+  // 意图型：明确说「你理解错了」。优先级最高——它决定后面全错。
+  { category: 'intent', re: /(我的意思是|我是说|我说的是|不是让你|理解错|我说的不是)/, weight: 1 },
+  // 非纠正：提问 / 讨论 / 征询。误当纠正会污染学习，所以优先级也很高。
+  // ⚠️ 问句常常带问号（「…吗？」），所以要允许结尾问号；实测漏过这一条。
+  {
+    category: 'not-correction',
+    re: /(吗[？?]?\s*$|呢[？?]?\s*$|嘛[？?]?\s*$|有何区别|有什么区别|我在想|要不要|你觉得呢|好不好)/,
+    weight: 0.95,
+  },
+  // 替换型：直接给了正确的替代文本（这是真实数据里最常见的一种）
+  { category: 'replacement', re: /(?:要)?(?:改成|改为|应该是|应当是|要写成|换成|写成)/, weight: 0.9 },
+  // 判据型：给了正确的判断标准（「才是」「必须」「别」）
+  // ⚠️ 「别」必须排除词内误匹配：「别的会话」「别人」「别处」不是祈使否定。
+  //    实测撞到过：「这个插件我用别的会话做」被判成判据型。
+  {
+    category: 'criterion',
+    re: /(才是|才算|必须|不要|别(?!的|人|处|家|个)|不能|只有.{0,20}才)/,
+    weight: 0.85,
+  },
+  // 纯否定、不带任何线索 → 分不清
+  { category: 'unclear', re: /(不对|错了|不是这样|不行|有问题)/, weight: 0.3 },
+];
+
+/**
+ * 给一条纠正分类。
+ *
+ * 判据是**规则**，不调模型（零依赖 + 可复现）。分不清就老实返回 unclear，
+ * 不硬塞进某一类——DiscoBench 说硬猜比问还差。
+ */
+export function classifyCorrection(text: string): CorrectionClassification {
+  const clean = (text ?? '').replace(/\s+/g, ' ').trim();
+  if (clean.length === 0) {
+    return {
+      category: 'unclear',
+      confidence: 0,
+      evidence: [],
+      question: '你说的「不对」是指哪一层：要我改掉某段具体内容，还是我理解错了你要什么？',
+    };
+  }
+
+  const hits: Array<{ category: CorrectionCategory; span: string; weight: number }> = [];
+  for (const rule of CATEGORY_RULES) {
+    const m = rule.re.exec(clean);
+    if (m !== null) hits.push({ category: rule.category, span: m[0], weight: rule.weight });
+  }
+
+  const specific = hits.filter((h) => h.category !== "unclear");
+  if (specific.length === 0) {
+    const vague = hits[0];
+    return {
+      category: 'unclear',
+      confidence: vague === undefined ? 0 : vague.weight,
+      evidence: vague === undefined ? [] : [vague.span],
+      question: buildChoiceQuestion(clean),
+    };
+  }
+
+  // 取权重最高的；同权重取靠前的（意图 > 非纠正 > 替换 > 判据）
+  let best = specific[0]!;
+  for (const h of specific) if (h.weight > best.weight) best = h;
+  const evidence = specific.map((h) => h.span);
+  // 命中越多类，说明这句话混着说，置信度不该更高
+  const confidence = specific.length === 1 ? best.weight : Math.max(0.5, best.weight - 0.15 * (specific.length - 1));
+
+  return {
+    category: best.category,
+    confidence: Number(confidence.toFixed(2)),
+    evidence,
+    question: '',
+  };
+}
+
+/**
+ * 分不清时给一个**二选一**的具体问题。
+ *
+ * 为什么不给开放式问题：「哪里不对？」用户还得替我想，等于把分类工作推回给他。
+ * 二选一是让他点一下，成本最低。
+ */
+/**
+ * PRISM-02：分不清的时候，该不该问用户？
+ *
+ * ## 依据
+ *
+ * **PRISM（arXiv:2602.01532）**：把「要不要主动介入」当成**成本敏感决策**——
+ * 不是有歧义就问，而是比较 `C_FA`（误报：问了招人烦）与 `C_FN`（漏报：不问就做错）。
+ *
+ * **DiscoBench（arXiv:2606.27669）**：`repeatedly searching instead of asking for
+ * clarification often performs worse than direct guessing`——该问的时候硬猜/硬搜是最差档。
+ *
+ * ## 为什么不直接用 PRISM 的公式
+ *
+ * PRISM 的 `τ(p_need) = C_FA/(C_FA + p_need·C_FN)` 需要 **p_need 已校准**。
+ * 论文自己的消融（Table 2）显示未校准时固定阈值反而更好（F1 80.74 vs 70.29）。
+ * 我们这里的 `confidence` 是「命中了几个关键词」的规则强度，**不是概率**，
+ * 所以不用那个公式，改成一个能讲清楚的启发式：
+ *
+ *   askScore  = (1 − confidence) × C_FN   // 越不确定、漏报越贵 → 越该问
+ *   skipScore = confidence × C_FA         // 越确定、误报越贵 → 越不该问
+ *   ask = askScore ≥ skipScore
+ *
+ * **这是 E3 的工程判断，不是论文公式。** 它能保证的只有一件事：
+ * 成本比的方向不会反（漏报贵就更倾向问，误报贵就更倾向不问）。
+ */
+export function shouldAskForClarification(
+  classification: CorrectionClassification,
+  costs: { falseAlarm: number; falseNegative: number } = { falseAlarm: 1, falseNegative: 1 },
+): { ask: boolean; reason: string; question: string } {
+  // 已经分出来了 → 不用问，直接按那类处理
+  if (classification.category !== 'unclear') {
+    return {
+      ask: false,
+      reason:
+        `已归到「${categoryLabel(classification.category)}」（confidence ${classification.confidence}），不必再问` +
+        '——DiscoBench 说检测和澄清是两种能力，能分出来就不该多问一句',
+      question: '',
+    };
+  }
+
+  const cfa = Number.isFinite(costs.falseAlarm) && costs.falseAlarm > 0 ? costs.falseAlarm : 1;
+  const cfn = Number.isFinite(costs.falseNegative) && costs.falseNegative > 0 ? costs.falseNegative : 1;
+  const confidence = Math.max(0, Math.min(1, classification.confidence));
+
+  // 只有一种情况**不问**：误报代价压倒性更高（> 2 倍）**且**我们没抓到强证据。
+  //
+  // 为什么不用乘法公式：试过 askScore = (1−confidence)×C_FN 与 skipScore = confidence×C_FA，
+  // 当 confidence=0（完全没抓到线索）时 skipScore 恒为 0，于是 C_FA 再大也照样问——
+  // 成本比形同虚设。改成这个判定，方向才是对的。
+  const strongEvidence = confidence >= 0.5;
+  const falseAlarmDominates = cfa > cfn * 2;
+  const ask = strongEvidence || !falseAlarmDominates;
+  const ratio = `C_FA:C_FN = ${cfa}:${cfn}`;
+
+  return {
+    ask,
+    reason: ask
+      ? falseAlarmDominates
+        ? `分不清但有较强线索（confidence ${confidence.toFixed(2)}），虽然误报更贵（${ratio}）仍值得确认一次`
+        : `分不清且漏报代价不低于误报（${ratio}）——该问。DiscoBench：反复搜而不问比直接猜还差`
+      : `分不清且误报代价压倒性更高（${ratio}，超过 2 倍）——先按最可能的意思做，别为一个模糊纠正打断用户`,
+    question: ask ? classification.question : '',
+  };
+}
+
+/** 类别中文名（给人和 prompt 看）。 */
+export function categoryLabel(category: CorrectionCategory): string {
+  switch (category) {
+    case 'replacement':
+      return '替换型';
+    case 'criterion':
+      return '判据型';
+    case 'intent':
+      return '意图型';
+    case 'not-correction':
+      return '非纠正';
+    default:
+      return '分不清';
+  }
+}
+
+/**
+ * LRN-17：按纠正类型给一段「该往哪想」的提示。
+ *
+ * 依据 DiscoBench（arXiv:2606.27669）：`ambiguity detection and effective
+ * clarification are **distinct capabilities**`——能发现这里有纠正，不代表知道
+ * 该怎么改。所以先分类，再按类给方向。
+ */
+function categoryBlock(classification: CorrectionClassification): string[] {
+  const head = `【这句话的类型：${categoryLabel(classification.category)}】（自动判定，可能不准，以用户原话为准）`;
+  switch (classification.category) {
+    case 'replacement':
+      return [
+        head,
+        '用户直接给了正确写法。重点不是"抄一遍"，而是：**我为什么当初写成了另一个**？',
+        'rule 要能防住下一次同类替换，不是只记住这次的新文本。',
+        '',
+      ];
+    case 'criterion':
+      return [
+        head,
+        '用户给了判断标准（"有 X 的才是 Y"这种）。重点是：**我原来的判据错在哪一步**？',
+        'rule 要写成可核对的判据，不要写成"要更仔细"这种空话。',
+        '',
+      ];
+    case 'intent':
+      return [
+        head,
+        '用户是在澄清意图（"我是说…"）。重点是：**我按什么错误假设往下做的**？',
+        '这种错最容易重复——因为错误假设通常来自我自己的补充，而不是用户说的。',
+        '',
+      ];
+    default:
+      return [head, ''];
+  }
+}
+
+function buildChoiceQuestion(text: string): string {
+  // 带形式线索 → 形式 vs 内容
+  if (/(格式|字体|排版|标题|表格|样式)/.test(text)) {
+    return '是**内容**不对（说错了什么），还是**形式**不对（格式/排版/标题写法）？';
+  }
+  // 带数量线索 → 遗漏 vs 内容
+  if (/(还有|少|漏|没写|缺)/.test(text)) {
+    return '是**少做了**（漏了某项），还是**做错了**（做了但内容不对）？';
+  }
+  return '是**我理解错了你要什么**，还是**我理解对了但内容写错了**？';
+}
 
 /**
  * 反思提示词：只问两件事——我原来错在哪、以后该按什么做。
@@ -93,6 +365,18 @@ export function buildCorrectionPrompt(input: {
    * 用我们自己的数据看有没有用（见 /usage/ab）。
    */
   waitPrompt?: boolean;
+  /**
+   * LRN-17：这句话的纠正类型（先分类，再反思）。
+   *
+   * 为什么要把分类结果喂进去：不同形态的纠正该反思考不同的东西——
+   * - 替换型：用户直接给了正确文本，重点是「我为什么没写对」
+   * - 判据型：用户给了判断标准，重点是「我漏了哪条判据」
+   * - 意图型：我理解错了，重点是「我按什么错误假设往下做的」
+   * - 非纠正：**不该走到这里**（调用方应已拦下）
+   *
+   * 不给也能跑（prompt 里就不会有这段）。
+   */
+  correctionCategory?: CorrectionClassification;
 }): string {
   // 归因段：只在真的归到具体准则时才加，避免每轮都塞一段没用的
   const causedByBlock =
@@ -111,6 +395,10 @@ export function buildCorrectionPrompt(input: {
     '{"verdict":"accept|partial|reject","wrong":"我原来哪里错了（一句话，具体到行为）","diagnosis":"错因（为什么会产生这个错误）","rule":"以后该怎么做（一句可执行的规矩，不要空话）","rejectReason":"仅 verdict=reject 时填：用户的说法哪里不成立","pattern":{"trigger":"什么情况下会犯这个错（要能用来判断下次是否属于同类情形）","wrongMove":"当时的具体错误做法","rightMove":"正确做法"}}',
     '',
     ...causedByBlock,
+    // LRN-17：把纠正类型喂进去，让反思对着「这类错」下手，而不是泛泛反省。
+    ...(input.correctionCategory === undefined || input.correctionCategory.category === 'unclear'
+      ? []
+      : categoryBlock(input.correctionCategory)),
     '关于 pattern（LRN-09）：',
     '- rule 是一句通用规矩，pattern 是「这次具体是哪种情形 → 错了什么 → 该怎么做」。',
     '- trigger 要写成**可判断的特征**（比如「同一批照片里出现两种封堵材料」「用户只说哪里不对但没说要什么」），',

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * src/index.ts — cognition-engine 的 DSH（Cordis）插件总入口
  *
  * 导出形式：`export function apply(ctx, config)` + `export const inject = ['tools']`。
@@ -43,7 +43,7 @@ import { decideLookupRoute } from './lookup_route.ts';
 import { VoiceStore } from './voice.ts';
 import { fetchComments, resolveAid } from './voice_source.ts';
 import { mergeAnswers, toClaimTable, researchStatus, buildAnswerPrompt, buildTriagePrompt, parseAnswer, parseTriage, SAME_THRESHOLD, type AnswerRecord, type ResearchRecord } from './deepresearch.ts';
-import { buildCorrectionPrompt, detectCorrection, parseCorrectionResult } from './correction.ts';
+import { buildCorrectionPrompt, classifyCorrection, detectCorrection, parseCorrectionResult } from './correction.ts';
 import type { CorrectionResult } from './correction.ts';
 import { buildSearchQueries, pickSources, type AutoLearnRecord } from './autolearn.ts';
 import { buildSourceNotePrompt, distillSkipReason, parseSourceNote, fallbackNote } from './source_note.ts';
@@ -5371,6 +5371,10 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
         const raw = await callRealModel(
           buildCorrectionPrompt({
             correction: signal.quote,
+            // LRN-17：先分类，再反思。不同形态的纠该反思考不同的东西。
+            // 依据 DiscoBench（arXiv:2606.27669）：检测和澄清是两种能力，
+            // 能发现「这里被纠正了」不代表知道「该怎么改」。
+            correctionCategory: classifyCorrection(signal.quote),
             ...(subject === undefined ? {} : { subject }),
             ...(originalForPrompt === undefined ? {} : { originalOutput: originalForPrompt }),
             // LRN-15：把「刚注入过的、可能是罪魁的准则」喂给反思，
