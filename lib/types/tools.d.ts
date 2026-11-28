@@ -90,6 +90,47 @@ export interface ToolDeps {
     /** 当前会话 id（注记按会话隔离）。拿不到就退化成「不写」。 */
     currentSessionId?: () => string | null;
     /**
+     * LRN-12a：技能库（多步骤流程）。不传 = 这个工具不注册。
+     *
+     * 依据 Voyager（arXiv:2305.16291）：`an ever-growing skill library of executable code
+     * for storing and retrieving complex behaviors`，3.3x 物品 / 15.3x 更快。
+     * **但我们的技能是自然语言步骤，不是可执行代码**——没有代码沙箱，
+     * 也没有「执行错误」这个反馈通道，所以可靠性只能靠用户反馈推断。
+     */
+    skills?: {
+        list: () => Array<{
+            id: string;
+            name: string;
+            trigger: string;
+            steps: string[];
+            pulls: number;
+            successRate: number;
+        }>;
+        match: (task: string) => Array<{
+            id: string;
+            name: string;
+            coverage: number;
+        }>;
+        pick: (task: string) => {
+            chosen?: string;
+            reason: string;
+            candidates: number;
+        };
+        record: (id: string, outcome: 'success' | 'failure' | 'neutral') => boolean;
+        add: (input: {
+            name: string;
+            trigger: string;
+            steps: string[];
+            doneWhen?: string;
+        }) => string | undefined;
+        /** 从成功轨迹提议技能（只提议，不自动写入）。 */
+        propose: () => Array<{
+            name: string;
+            steps: string[];
+            sourceTraceIds: string[];
+        }>;
+    };
+    /**
      * LINK-05：校验一条记忆的出处锚现在还有没有效。
      *
      * 依据 memcite：`Before an agent uses a memory, the citation is automatically
@@ -437,6 +478,64 @@ export declare function createTools(deps: ToolDeps): readonly [{
                 description: string;
             };
             expiresAt: {
+                type: string;
+                description: string;
+            };
+        };
+    };
+    output: {
+        schema: {
+            type: "string";
+        };
+        render: (_args: unknown, value: unknown) => Array<{
+            type: "text";
+            text: string;
+        }>;
+        presentationMeta: (_args: unknown, value: unknown) => Record<string, unknown>;
+    };
+    execute(args: unknown): Promise<string>;
+}, {
+    name: string;
+    description: string;
+    parameters: {
+        type: string;
+        additionalProperties: boolean;
+        required: string[];
+        properties: {
+            action: {
+                type: string;
+                enum: string[];
+                description: string;
+            };
+            task: {
+                type: string;
+                description: string;
+            };
+            id: {
+                type: string;
+                description: string;
+            };
+            outcome: {
+                type: string;
+                enum: string[];
+                description: string;
+            };
+            name: {
+                type: string;
+                description: string;
+            };
+            trigger: {
+                type: string;
+                description: string;
+            };
+            steps: {
+                type: string;
+                items: {
+                    type: string;
+                };
+                description: string;
+            };
+            doneWhen: {
                 type: string;
                 description: string;
             };

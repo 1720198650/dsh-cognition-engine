@@ -39,6 +39,7 @@ import { RevisionLog, markAuto, shouldAutoRevise, unmarkAuto } from './autorevis
 import { StanceStore } from './stance.ts';
 import { ContextNoteStore } from './context_note.ts';
 import { MAX_TRACES, SuccessTraceStore } from './success_trace.ts';
+import { SkillStore } from './skill.ts';
 import { buildContrast, CONTRAST_MAX_TURN_GAP } from './contrast.ts';
 import type { ContrastEvidence } from './contrast.ts';
 import { shouldExposeClarify } from './tool_when.ts';
@@ -361,6 +362,20 @@ export interface CognitionConfig {
    * 开了也不增加系统提示长度（注记走 hidden note，见 CTX-02）。
    */
   contextNotesEnabled?: boolean;
+/**
+ * 是否开启技能层（LRN-12a）。默认 **false**。
+ *
+ * 依据 Voyager（arXiv:2305.16291）：`an ever-growing skill library ... for storing
+ * and retrieving complex behaviors`，3.3x 物品 / 15.3x 更快。
+ *
+ * **为什么默认关**：Voyager 的技能是**可执行代码**，能验证、能报错；
+ * 我们只能存自然语言步骤，没有「执行错误」这个反馈通道，
+ * 技能的可靠性只能靠用户认可/纠正推断。在没有攒够使用数据前，
+ * 开着容易把一次偶然的动作当成标准流程。
+ *
+ * 开了之后：匹配到技能就把它渲染进 hidden note（动态段，不毁 system prompt 缓存）。
+ */
+skillsEnabled?: boolean;
   /**
    * 是否开启工具条件注册（TOOLS-01）。默认 true。
    *
@@ -647,6 +662,7 @@ function normalizeConfig(raw: unknown): ResolvedConfig {
     personaEnabled: config.personaEnabled !== false,
     // CTX-13：默认关闭，见 CognitionConfig.contextNotesEnabled 的注释
     contextNotesEnabled: config.contextNotesEnabled === true,
+    skillsEnabled: config.skillsEnabled === true,
     // TOOLS-01：默认开
     conditionalTools: config.conditionalTools !== false,
     // BUDGET-02：默认关
@@ -902,6 +918,15 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
    * （一条「这次配对对了」被当事实召回没意义）。
    */
   const successTraces = new SuccessTraceStore();
+
+  /**
+   * LRN-12a：技能库（多步骤流程）。
+   *
+   * 依据 Voyager（2305.16291）：`an ever-growing skill library ... for storing and
+   * retrieving complex behaviors`，效果 3.3x 物品 / 15.3x 更快。
+   * **但 Voyager 存的是可执行代码，我们只能存自然语言步骤**（没有代码执行沙箱）。
+   */
+  const skills = new SkillStore();
   if (stance.list().length === 0) {
     try {
       stance.add({ kind: 'goal', text: '让对话和工作更利落：工作→反馈→提升自动完成，人只提需求和反驳', origin: '用户原话 2026-11-19' });
@@ -2266,6 +2291,36 @@ installToolGate();
       // 为什么值得占这几个 token：这类记忆回答的是「什么情况下会犯这个错」，
       // 不是「该怎么做」——前者能直接让人停手，后者还要自己判断是否适用。
       // 只取 1 条且要求相似度过线，避免变成噪声（CMI 的教训：证据越多反而越差）。
+      // LRN-12a：匹配到的技能（多步骤流程）。
+      //
+      // **这里只用匹配 + 按历史均值排序，不调 Thompson 采样。**
+      // 为什么：渲染每轮会被调用多次（pre-step、面板轮询），采样会让同轮结果不同，
+      // 直接毁掉缓存。采样只在模型显式调 cognition_skill 的 pick 动作时发生
+      // ——那才是真正的「决策点」。
+      const renderSkillHint = (): string => {
+        try {
+          if (!config.skillsEnabled) return '';
+          const task = lastUserText.trim();
+          if (task.length < 4) return '';
+          const matched = skills.match(task).slice(0, 2);
+          if (matched.length === 0) return '';
+          // 按 Beta 均值降序（确定性，可缓存）
+          const ranked = [...matched].sort((a, b) => {
+            const ma = a.skill.alpha / (a.skill.alpha + a.skill.beta);
+            const mb = b.skill.alpha / (b.skill.alpha + b.skill.beta);
+            return mb - ma;
+          });
+          const body = ranked.map(({ skill, coverage }) => {
+            const rendered = skills.render(skill);
+            return `${rendered}\n（匹配度 ${(coverage * 100).toFixed(0)}%）`;
+          });
+          return `\n\n【匹配到的技能（照这个流程做，做完用 cognition_skill record 记结果）】\n${body.join('\n\n')}`;
+        } catch {
+          return '';
+        }
+      };
+      const skillHint = renderSkillHint();
+
       const pragmaticHint = ((): string => {
         if (lastUserText.trim().length < 6) return '';
         try {
@@ -2312,7 +2367,7 @@ installToolGate();
       // （CTX-02 的账；CLM 原文 `re-prefilling after in-the-middle edits`）。
       const noteText =
         config.contextNotesEnabled && lastSessionId !== null ? contextNotes.render(lastSessionId, 300) : '';
-      const playbookAndDynamic = withAssumptions(withWiki + sourceHint + pragmaticHint + noteText);
+      const playbookAndDynamic = withAssumptions(withWiki + sourceHint + pragmaticHint + skillHint + noteText);
       const stableOnly = withStance(withGaps(fallback));
       const emittedIds = [...ruleIds];
       return {
@@ -7192,6 +7247,45 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
     ...(config.contextNotesEnabled
       ? { contextNotes, currentSessionId: () => lastSessionId }
       : {}),
+      // LRN-12a + MAGE-03：技能库。
+      //
+      // 为什么把 pick 的采样留在工具层而不是渲染层：渲染每轮被调多次，
+      // 采样会让同轮结果不同、毁掉缓存。工具调用才是真正的「决策点」。
+  // 工具**总是注册**（即使不自动注入，也能手工管理技能库）。
+  // 是否自动把技能渲染进上下文由 config.skillsEnabled 控制（见 renderSkillHint）。
+  skills: {
+              list: () =>
+                skills.all().map((s) => ({
+                  id: s.id,
+                  name: s.name,
+                  trigger: s.trigger,
+                  steps: s.steps,
+                  pulls: s.pulls,
+                  successRate: s.alpha / (s.alpha + s.beta),
+                })),
+              match: (task: string) =>
+                skills.match(task).map(({ skill, coverage }) => ({
+                  id: skill.id,
+                  name: skill.name,
+                  coverage,
+                })),
+              pick: (task: string) => {
+                const r = skills.pick(task);
+                return {
+                  ...(r.chosen === undefined ? {} : { chosen: r.chosen.id, name: r.chosen.name }),
+                  reason: r.selection.reason,
+                  candidates: r.candidates.length,
+                };
+              },
+              record: (id: string, outcome: 'success' | 'failure' | 'neutral') =>
+                skills.recordOutcome(id, outcome) !== undefined,
+              add: (input: { name: string; trigger: string; steps: string[]; doneWhen?: string }) =>
+                skills.add(input)?.id,
+              propose: () =>
+                skills.proposeFromTraces(
+                  successTraces.recent(20).map((t) => ({ id: t.id, task: t.task, steps: t.steps })),
+                ),
+  },
     /**
      * LINK-05：召回时校验出处锚还有没有效。
      *

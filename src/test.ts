@@ -14,6 +14,8 @@ import { join, resolve } from 'node:path';
 
 import { TemporalMemoryStore, bm25Score, buildBm25Stats, clampDecayScale, contentHash, cosine, isCurrent, lcsSimilarity, textSimilarity, tokenize } from './memory.ts';
 import { extractSteps, MAX_TRACES, SuccessTraceStore } from './success_trace.ts';
+import { selectArm, updateArm, posteriorSpread, sampleBeta, sampleGamma } from './bandit.ts';
+import { SkillStore, matchScore, MAX_SKILLS } from './skill.ts';
 import { buildContrast, CONTRAST_MAX_TURN_GAP, renderContrastBlock } from './contrast.ts';
 import { shouldDeferToUser } from './memory.ts';
 import { GapStore } from './gaps.ts';
@@ -7312,6 +7314,247 @@ async function main(): Promise<void> {
   });
 
   /* ---------------------------------------------------------------- */
+  section('[111] MAGE-03：Thompson bandit 数学');
+
+  // 确定性 RNG（线性同余），保证测试可复现
+  const detRng = (seed: number): (() => number) => {
+    let s = seed >>> 0;
+    return () => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+  };
+
+  await test('Gamma(shape,1) 的样本均值 ≈ shape', () => {
+    for (const shape of [1, 2, 5]) {
+      const rng = detRng(42);
+      let sum = 0;
+      const N = 8000;
+      for (let i = 0; i < N; i += 1) sum += sampleGamma(shape, rng);
+      const avg = sum / N;
+      assert.ok(Math.abs(avg - shape) < shape * 0.15, 'shape=' + shape + ' 实测 ' + avg.toFixed(2));
+    }
+  });
+
+  await test('Beta(a,b) 的样本均值 ≈ a/(a+b)', () => {
+    for (const [a, b] of [[1, 1], [2, 3], [8, 2]] as const) {
+      const rng = detRng(7);
+      let sum = 0;
+      const N = 8000;
+      for (let i = 0; i < N; i += 1) sum += sampleBeta(a, b, rng);
+      const expect = a / (a + b);
+      assert.ok(Math.abs(sum / N - expect) < 0.05, 'Beta(' + a + ',' + b + ') 实测 ' + (sum / N).toFixed(3));
+    }
+  });
+
+  await test('Beta 样本永远在 [0,1] 内', () => {
+    const rng = detRng(99);
+    for (let i = 0; i < 2000; i += 1) {
+      const v = sampleBeta(1, 1, rng);
+      assert.ok(v >= 0 && v <= 1, '越界: ' + v);
+    }
+  });
+
+  await test('Warm-up：没试过的臂优先，不按均值赌', () => {
+    const arms = [
+      { id: '老', alpha: 9, beta: 1, pulls: 10 }, // 均值 0.9
+      { id: '新', alpha: 1, beta: 1, pulls: 0 }, // 从没试过
+    ];
+    const r = selectArm(arms, { warmup: 3, rng: detRng(1) });
+    assert.equal(r.chosen, '新', '应该先探索没试过的');
+    assert.ok(r.reason.includes('warm-up'), '理由要说明是 warm-up');
+  });
+
+  await test('过了 warm-up 按采样选：均值高的压倒性胜出', () => {
+    const arms = [
+      { id: 'A', alpha: 9, beta: 1, pulls: 10 },
+      { id: 'B', alpha: 2, beta: 8, pulls: 10 },
+    ];
+    const rng = detRng(5);
+    let aWin = 0;
+    for (let i = 0; i < 1000; i += 1) {
+      if (selectArm(arms, { warmup: 3, rng }).chosen === 'A') aWin += 1;
+    }
+    assert.ok(aWin > 900, 'A 该压倒性胜出，实际 ' + aWin + '/1000');
+  });
+
+  await test('[核心] Explore：均值相同但样本少的臂会拿到更多机会', () => {
+    // 这是 Thompson sampling 比「按成功率的点估计」强的地方：
+    // 样本少 → 后验分布宽 → 偶尔能采到高分 → 自动探索。
+    const arms = [
+      { id: '稳', alpha: 8, beta: 4, pulls: 12 }, // 均值 0.667
+      { id: '少', alpha: 2, beta: 1, pulls: 3 }, // 均值 0.667
+    ];
+    const rng = detRng(11);
+    let fewWin = 0;
+    for (let i = 0; i < 2000; i += 1) {
+      if (selectArm(arms, { warmup: 3, rng }).chosen === '少') fewWin += 1;
+    }
+    const rate = fewWin / 2000;
+    assert.ok(rate > 0.52, '少样本臂该超过 50%，实际 ' + (rate * 100).toFixed(1) + '%');
+  });
+
+  await test('updateArm 共轭更新：成功 α+1，失败 β+1，中性只加 pulls', () => {
+    let arm = { id: 'x', alpha: 1, beta: 1, pulls: 0 };
+    arm = updateArm(arm, 'success');
+    assert.equal(arm.alpha, 2);
+    assert.equal(arm.beta, 1);
+    arm = updateArm(arm, 'failure');
+    assert.equal(arm.beta, 2);
+    arm = updateArm(arm, 'neutral');
+    assert.equal(arm.pulls, 3, '中性也要计 pulls');
+    assert.equal(arm.alpha, 2, '中性不动 α');
+    assert.equal(arm.beta, 2, '中性不动 β');
+  });
+
+  await test('posteriorSpread：样本越多区间越窄', () => {
+    const small = posteriorSpread({ id: 'x', alpha: 2, beta: 2, pulls: 0 });
+    const large = posteriorSpread({ id: 'x', alpha: 51, beta: 51, pulls: 0 });
+    assert.ok(large.sd < small.sd, '样本多的 sd 该更小');
+    assert.ok(Math.abs(large.mean - 0.5) < 0.001);
+  });
+
+  await test('空候选不崩', () => {
+    const r = selectArm([]);
+    assert.equal(r.chosen, undefined);
+    assert.equal(r.samples.length, 0);
+  });
+
+  /* ---------------------------------------------------------------- */
+  section('[112] LRN-12a：技能层');
+
+  await test('[回归] 短任务不能被"比率算法"稀释掉', () => {
+    // 实测踩过：用 queryCoverage 时「这次要发版了」匹配不到 trigger「发版 发布 npm 上线」
+    // ——只命中 1 个词，覆盖率 1/8 = 0.125 < 0.3。
+    // 但「发版」一个词就够判断相关性了。
+    const s = matchScore('发版 发布 publish npm 上线', tokenize('这次要发版了，帮我走一遍流程'));
+    assert.ok(s >= 0.3, '该匹配上，实际 ' + s.toFixed(2));
+  });
+
+  await test('无关任务匹配不上', () => {
+    assert.equal(matchScore('发版 发布 npm', tokenize('今天天气不错')), 0);
+    // 字面相近但不是同一个词
+    assert.equal(matchScore('发版 发布', tokenize('发改版')), 0);
+  });
+
+  await test('技能 CRUD + 落盘', () => {
+    const file = join(TEST_TMP, 'skill-crud.json');
+    rmSync(file, { force: true });
+    const store = new SkillStore({ filePath: file });
+    const s = store.add({
+      name: '发版流程',
+      trigger: '发版 发布 npm',
+      steps: ['跑测试', '卸载验证', '发布'],
+      doneWhen: 'npm 上能查到',
+    });
+    assert.ok(s !== undefined);
+    assert.equal(store.all().length, 1);
+    // 重开确认落盘
+    const store2 = new SkillStore({ filePath: file });
+    assert.equal(store2.all().length, 1);
+    assert.equal(store2.get(s!.id)?.name, '发版流程');
+    rmSync(file, { force: true });
+  });
+
+  await test('拒绝非法输入：空名/空触发/空步骤/同名', () => {
+    const file = join(TEST_TMP, 'skill-bad.json');
+    rmSync(file, { force: true });
+    const store = new SkillStore({ filePath: file });
+    assert.equal(store.add({ name: '', trigger: 'x', steps: ['y'] }), undefined);
+    assert.equal(store.add({ name: 'n', trigger: '', steps: ['y'] }), undefined);
+    assert.equal(store.add({ name: 'n', trigger: 'x', steps: [] }), undefined);
+    store.add({ name: 'dup', trigger: 'x', steps: ['y'] });
+    assert.equal(store.add({ name: 'dup', trigger: 'x', steps: ['z'] }), undefined, '同名要拒绝');
+    rmSync(file, { force: true });
+  });
+
+  await test('步骤超上限要截断（MAGE 的 Principles per skill cap）', () => {
+    const file = join(TEST_TMP, 'skill-cap.json');
+    rmSync(file, { force: true });
+    const store = new SkillStore({ filePath: file });
+    const many = Array.from({ length: 20 }, (_, i) => '第' + (i + 1) + '步');
+    const s = store.add({ name: '很多步', trigger: 'x', steps: many });
+    assert.equal(s?.steps.length, 12, '最多 12 步');
+    rmSync(file, { force: true });
+  });
+
+  await test('pick 走 bandit，recordOutcome 更新后验', () => {
+    const file = join(TEST_TMP, 'skill-pick.json');
+    rmSync(file, { force: true });
+    const store = new SkillStore({ filePath: file });
+    const a = store.add({ name: '技能A', trigger: '发版 发布', steps: ['x', 'y'] })!;
+    const b = store.add({ name: '技能B', trigger: '发版 上线', steps: ['x', 'y'] })!;
+    // 两个都能匹配「发版」
+    const m = store.match('要发版了');
+    assert.equal(m.length, 2, '两个技能都该匹配，实际 ' + m.length);
+    const picked = store.pick('要发版了', { warmup: 3 });
+    assert.ok(picked.chosen !== undefined, '要选出一个');
+    // 记成功
+    store.recordOutcome(a.id, 'success');
+    const after = store.get(a.id)!;
+    assert.equal(after.alpha, 2, '成功一次 α 从 1→2');
+    assert.equal(after.pulls, 1);
+    void b;
+    rmSync(file, { force: true });
+  });
+
+  await test('render 在样本少时要标注「别当既定流程」', () => {
+    const file = join(TEST_TMP, 'skill-render.json');
+    rmSync(file, { force: true });
+    const store = new SkillStore({ filePath: file });
+    const s = store.add({ name: '新技能', trigger: 'x', steps: ['做这个', '再做那个'] })!;
+    const text = store.render(s);
+    assert.ok(text.includes('新技能'));
+    assert.ok(text.includes('1. 做这个'), '步骤要带序号');
+    assert.ok(text.includes('没'), '样本少要有提示');
+    rmSync(file, { force: true });
+  });
+
+  await test('从成功轨迹提议技能：至少两条相似才提', () => {
+    const file = join(TEST_TMP, 'skill-propose.json');
+    rmSync(file, { force: true });
+    const store = new SkillStore({ filePath: file });
+    const same = ['按水印时间排序', '按部位配对', '写标题', '生成 docx'];
+    // 只有一条 → 不提
+    assert.equal(
+      store.proposeFromTraces([{ id: 't1', task: '整理照片', steps: same }]).length,
+      0,
+      '一条不算流程',
+    );
+    // 两条相似 → 提
+    const two = store.proposeFromTraces([
+      { id: 't1', task: '整理 11.27 照片', steps: same },
+      { id: 't2', task: '整理 11.24 照片', steps: same },
+    ]);
+    assert.equal(two.length, 1, '两条相似该提议一个');
+    assert.deepEqual(two[0]?.sourceTraceIds, ['t1', 't2']);
+    rmSync(file, { force: true });
+  });
+
+  await test('技能库上限 MAX_SKILLS', () => {
+    const file = join(TEST_TMP, 'skill-max.json');
+    rmSync(file, { force: true });
+    const store = new SkillStore({ filePath: file });
+    for (let i = 0; i < MAX_SKILLS; i += 1) {
+      store.add({ name: '技能' + i, trigger: '触发词' + i, steps: ['做第' + i + '件事'] });
+    }
+    assert.equal(store.all().length, MAX_SKILLS);
+    assert.equal(
+      store.add({ name: '超出的', trigger: 'x', steps: ['y'] }),
+      undefined,
+      '满了要拒绝',
+    );
+    rmSync(file, { force: true });
+  });
+
+  await test('[隔离性] 技能库不依赖记忆库（流程不是事实）', () => {
+    const src = readFileSync('src/skill.ts', 'utf8');
+    // 允许 import memory 的 tokenize/textSimilarity（纯函数），但不许引用 TemporalMemoryStore
+    assert.equal(src.includes('TemporalMemoryStore'), false, '不该依赖记忆存储');
+    assert.equal(src.includes("./playbook.ts"), false, '不该依赖准则本');
+  });
+
+  /* ---------------------------------------------------------------- */
 
   console.log('');
 
@@ -7331,6 +7574,7 @@ await main();
 
 // 测试产物全部在系统临时目录，跑完即删，不在仓库留垃圾
 rmSync(TEST_TMP, { recursive: true, force: true });
+
 
 
 

@@ -1,4 +1,4 @@
-/**
+﻿/**
  * src/tools.ts — 七个工具的定义
  *
  * 从 index.ts 拆出来的原因：index.ts 只该负责「接线」（建实例、注册、路由、清理），
@@ -70,6 +70,23 @@ export interface ToolDeps {
   };
   /** 当前会话 id（注记按会话隔离）。拿不到就退化成「不写」。 */
   currentSessionId?: () => string | null;
+  /**
+   * LRN-12a：技能库（多步骤流程）。不传 = 这个工具不注册。
+   *
+   * 依据 Voyager（arXiv:2305.16291）：`an ever-growing skill library of executable code
+   * for storing and retrieving complex behaviors`，3.3x 物品 / 15.3x 更快。
+   * **但我们的技能是自然语言步骤，不是可执行代码**——没有代码沙箱，
+   * 也没有「执行错误」这个反馈通道，所以可靠性只能靠用户反馈推断。
+   */
+  skills?: {
+    list: () => Array<{ id: string; name: string; trigger: string; steps: string[]; pulls: number; successRate: number }>;
+    match: (task: string) => Array<{ id: string; name: string; coverage: number }>;
+    pick: (task: string) => { chosen?: string; reason: string; candidates: number };
+    record: (id: string, outcome: 'success' | 'failure' | 'neutral') => boolean;
+    add: (input: { name: string; trigger: string; steps: string[]; doneWhen?: string }) => string | undefined;
+    /** 从成功轨迹提议技能（只提议，不自动写入）。 */
+    propose: () => Array<{ name: string; steps: string[]; sourceTraceIds: string[] }>;
+  };
   /**
    * LINK-05：校验一条记忆的出处锚现在还有没有效。
    *
@@ -803,6 +820,96 @@ export function createTools(deps: ToolDeps) {
   };
 
 
+  // LRN-12a：技能层。多步骤流程固化成 skill，选择走 Thompson bandit（MAGE-03）。
+  const skill = {
+    name: 'cognition_skill',
+    description:
+      '技能库：多步骤流程（比如「发版流程」「相片文档整理」）。' +
+      '动作：list 列全部 / match 按任务找相关的 / pick 用 Thompson 采样选一个 / ' +
+      'record 记这次用得成功还是失败 / add 手工加 / propose 从成功轨迹提议。' +
+      '**技能是自然语言步骤，不是可执行代码**——照着做，别指望它自己跑。' +
+      '依据 Voyager（2305.16291）：技能库能让能力快速复利、缓解灾难性遗忘。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['action'],
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['list', 'match', 'pick', 'record', 'add', 'propose'],
+          description: '要做什么。',
+        },
+        task: { type: 'string', description: 'match/pick 用：当前任务原话。' },
+        id: { type: 'string', description: 'record 用：技能 id。' },
+        outcome: {
+          type: 'string',
+          enum: ['success', 'failure', 'neutral'],
+          description: 'record 用：这次用得怎么样。neutral = 用了但不知道好不好。',
+        },
+        name: { type: 'string', description: 'add 用：技能名（短）。' },
+        trigger: { type: 'string', description: 'add 用：什么任务算匹配（写关键词，空格分隔）。' },
+        steps: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'add 用：有序步骤。最多 12 条。',
+        },
+        doneWhen: { type: 'string', description: 'add 用：完成标志。' },
+      },
+    },
+    output: textOutput,
+    async execute(args: unknown): Promise<string> {
+      const input = asRecord(args);
+      const action = requireString(input, 'action');
+      const store = deps.skills;
+      if (store === undefined) {
+        return JSON.stringify({ error: '技能层没启用（配置里没有 skills）' });
+      }
+      touch();
+      switch (action) {
+        case 'list':
+          return JSON.stringify({ skills: store.list() });
+        case 'match': {
+          const task = requireString(input, 'task');
+          return JSON.stringify({ matched: store.match(task) });
+        }
+        case 'pick': {
+          const task = requireString(input, 'task');
+          // MAGE-03：Thompson 采样在这里发生（真正的决策点），不在每轮渲染里。
+          const r = store.pick(task);
+          return JSON.stringify(r);
+        }
+        case 'record': {
+          const id = requireString(input, 'id');
+          const raw = requireString(input, 'outcome');
+          const outcome = raw === 'success' || raw === 'failure' ? raw : 'neutral';
+          return JSON.stringify({ ok: store.record(id, outcome) });
+        }
+        case 'add': {
+          const stepsRaw = input.steps;
+          const steps = Array.isArray(stepsRaw) ? stepsRaw.map((s) => String(s)) : [];
+          const id = store.add({
+            name: requireString(input, 'name'),
+            trigger: requireString(input, 'trigger'),
+            steps,
+            ...(typeof input.doneWhen === 'string' ? { doneWhen: input.doneWhen } : {}),
+          });
+          return JSON.stringify({
+            ok: id !== undefined,
+            id,
+            ...(id === undefined
+              ? { why: '名字/触发词/步骤不能为空，同名不重复，总数上限 30' }
+              : {}),
+          });
+        }
+        case 'propose':
+          // 只提议不写入：自动造技能会把一次偶然固化成标准流程。
+          return JSON.stringify({ proposals: store.propose(), note: '只是提议，要写进库请用 add' });
+        default:
+          return JSON.stringify({ error: 'unknown action: ' + action });
+      }
+    },
+  };
+
   const clarify = {
     name: 'cognition_clarify',
     description:
@@ -824,7 +931,8 @@ export function createTools(deps: ToolDeps) {
       return JSON.stringify(report);
     },
   };
-  return [remember, recall, forget, reflect, state, cognitionContext, manageLongTask, clarify] as const;
+  return [remember, recall, forget, reflect, state, cognitionContext, manageLongTask, skill, clarify] as const;
 }
+
 
 

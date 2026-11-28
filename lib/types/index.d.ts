@@ -202,6 +202,20 @@ export interface CognitionConfig {
      */
     contextNotesEnabled?: boolean;
     /**
+     * 是否开启技能层（LRN-12a）。默认 **false**。
+     *
+     * 依据 Voyager（arXiv:2305.16291）：`an ever-growing skill library ... for storing
+     * and retrieving complex behaviors`，3.3x 物品 / 15.3x 更快。
+     *
+     * **为什么默认关**：Voyager 的技能是**可执行代码**，能验证、能报错；
+     * 我们只能存自然语言步骤，没有「执行错误」这个反馈通道，
+     * 技能的可靠性只能靠用户认可/纠正推断。在没有攒够使用数据前，
+     * 开着容易把一次偶然的动作当成标准流程。
+     *
+     * 开了之后：匹配到技能就把它渲染进 hidden note（动态段，不毁 system prompt 缓存）。
+     */
+    skillsEnabled?: boolean;
+    /**
      * 是否开启工具条件注册（TOOLS-01）。默认 true。
      *
      * 开了之后，只在该用的场景才暴露某些工具——目前只影响 `cognition_clarify`：
