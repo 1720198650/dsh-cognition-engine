@@ -441,7 +441,21 @@ export interface MemoryOptions {
    */
   autoSupersedeThreshold?: number;
   /** 审计回调：每次变更触发一次，失败不影响主流程。 */
-  onEvent?: (event: { op: string; id?: string; subject?: string; hash?: string; source?: string; origin?: string; detail?: string }) => void;
+  onEvent?: (event: {
+    op: string;
+    id?: string;
+    subject?: string;
+    hash?: string;
+    source?: string;
+    origin?: string;
+    detail?: string;
+    /** OPS-02：变更前的值（只存 hash + 摘要，不存全文——全文在 verbatim 里） */
+    before?: { hash?: string; subject?: string; preview?: string };
+    /** OPS-02：变更后的值 */
+    after?: { hash?: string; subject?: string; preview?: string };
+    /** OPS-02：为什么改 */
+    reason?: string;
+  }) => void;
 }
 
 const DEFAULT_HALF_LIFE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -971,7 +985,28 @@ export class TemporalMemoryStore {
     });
 
     this.facts.set(fact.id, fact);
-    this.emit({ op: 'remember', id: fact.id, subject: fact.subject, hash: fact.hash, source: fact.source, origin: fact.origin });
+    this.emit({
+      op: 'remember',
+      id: fact.id,
+      subject: fact.subject,
+      hash: fact.hash,
+      // OPS-02：取代场景要记旧值（breadcrumbs：Log the prior value before an overwrite）。
+      //
+      // 用 effectiveSupersedes 而不是 autoSuperseded：
+      // 显式传 supersedes 时 autoSuperseded 是 undefined，但同样是「覆盖了旧值」，
+      // 必须记 before。（踩过：第一版用 autoSuperseded，显式取代时不记旧值）
+      ...(effectiveSupersedes !== undefined
+        ? {
+            before: {
+              hash: this.facts.get(effectiveSupersedes)?.hash,
+              subject: this.facts.get(effectiveSupersedes)?.subject,
+              preview: this.facts.get(effectiveSupersedes)?.content.slice(0, 60),
+            },
+          }
+        : {}),
+      after: { hash: fact.hash, subject: fact.subject, preview: fact.content.slice(0, 60) },
+      ...(input.supersedeReason === undefined ? {} : { reason: input.supersedeReason }),
+    });
     this.tokens.set(fact.id, tokenize(this.indexText(fact)));
     const bucket = this.bySubject.get(fact.subject) ?? new Set<string>();
     bucket.add(fact.id);
@@ -1716,7 +1751,16 @@ export class TemporalMemoryStore {
       oldBucket.delete(id);
       if (oldBucket.size === 0) this.bySubject.delete(fact.subject);
     }
-    this.emit({ op: 'update', id, subject, hash: next.hash, detail: '手动修正' });
+    // OPS-02：修正前记旧值
+    this.emit({
+      op: 'update',
+      id,
+      subject,
+      hash: next.hash,
+      detail: '手动修正',
+      before: { hash: fact.hash, subject: fact.subject, preview: fact.content.slice(0, 60) },
+      after: { hash: next.hash, subject: next.subject, preview: next.content.slice(0, 60) },
+    });
     this.facts.set(id, next);
     this.tokens.set(id, tokenize(this.indexText({ subject, content, ...(fact.scene === undefined ? {} : { scene: fact.scene }) })));
     const bucket = this.bySubject.get(subject) ?? new Set<string>();
@@ -1803,7 +1847,13 @@ export class TemporalMemoryStore {
   softDelete(id: string): boolean {
     const fact = this.facts.get(id);
     if (fact === undefined) return false;
-    this.emit({ op: 'delete', id, subject: fact.subject });
+    // OPS-02：删除前记旧值——删了之后只剩这条日志能说明「原来是什么」
+    this.emit({
+      op: 'delete',
+      id,
+      subject: fact.subject,
+      before: { hash: fact.hash, subject: fact.subject, preview: fact.content.slice(0, 60) },
+    });
     this.facts.set(id, Object.freeze({ ...fact, deletedAt: this.clock() }));
     // 作废会传染（TMS）：被这条取代过的事实，现在失去了「取代者」。
     // 它们的 supersededBy 指向一条不存在的记录，于是永远不生效、也永远说不清为什么。

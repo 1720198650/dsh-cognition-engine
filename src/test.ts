@@ -8408,6 +8408,90 @@ async function main(): Promise<void> {
     assert.equal(plain.rawId, undefined, '不传就没有，不能编一个');
   });
   /* ---------------------------------------------------------------- */
+  section('[121] OPS-02：变更日志记 before（覆盖前先记旧值）');
+
+  await test('[核心] 取代时 remember 事件带 before（旧值）', () => {
+    // 依据 breadcrumbs：`Log the prior value before an overwrite, in the same call`
+    // 依据 Governance Tuple：`complete causal path ... reconstructed from the audit record`
+    const events: Array<Record<string, unknown>> = [];
+    const store = new TemporalMemoryStore({
+      now: () => 10_000,
+      onEvent: (e) => { events.push(e as unknown as Record<string, unknown>); },
+    });
+    const old = store.ingest({ content: '发布窗口：周三', subject: '发布窗口', validFrom: 1_000 });
+    events.length = 0;
+    store.ingest({
+      content: '发布窗口：周五',
+      subject: '发布窗口',
+      validFrom: 2_000,
+      supersedes: old.id,
+      supersedeReason: '用户改期',
+    });
+
+    const rememberEvent = events.find((e) => e['op'] === 'remember');
+    assert.ok(rememberEvent !== undefined, '要有 remember 事件');
+    const before = rememberEvent['before'] as { hash?: string; preview?: string } | undefined;
+    assert.ok(before !== undefined, '取代场景必须带 before');
+    assert.ok((before.preview ?? '').includes('周三'), 'before 要能看出旧值：' + before.preview);
+    assert.equal(rememberEvent['reason'], '用户改期', 'reason 要记下来');
+    const after = rememberEvent['after'] as { preview?: string } | undefined;
+    assert.ok((after?.preview ?? '').includes('周五'), 'after 要是新值');
+  });
+
+  await test('删除时 delete 事件带 before（删了只剩日志能说明原来是什么）', () => {
+    const events: Array<Record<string, unknown>> = [];
+    const store = new TemporalMemoryStore({
+      now: () => 10_000,
+      onEvent: (e) => { events.push(e as unknown as Record<string, unknown>); },
+    });
+    const f = store.ingest({ content: '这条记录待删除的原始内容', subject: '测试' });
+    events.length = 0;
+    store.softDelete(f.id);
+
+    const del = events.find((e) => e['op'] === 'delete');
+    assert.ok(del !== undefined, '要有 delete 事件');
+    const before = del['before'] as { preview?: string; hash?: string } | undefined;
+    assert.ok(before !== undefined, '删除必须带 before');
+    assert.ok((before.preview ?? '').includes('待删除'), 'before 要留着删除前的内容：' + before.preview);
+    assert.ok((before.hash ?? '').length > 0, 'before 要有 hash');
+  });
+
+  await test('[关键] 审计日志只存摘要不存全文（不能变成第二份记忆库）', () => {
+    // AuditEvent 的注释：`内容指纹，不存原文，避免审计日志变成第二份记忆库`
+    const events: Array<Record<string, unknown>> = [];
+    const store = new TemporalMemoryStore({
+      now: () => 10_000,
+      onEvent: (e) => { events.push(e as unknown as Record<string, unknown>); },
+    });
+    const long = 'x'.repeat(500);
+    store.ingest({ content: long, subject: '测试', supersedes: undefined });
+    const ev = events.find((e) => e['op'] === 'remember');
+    const after = ev?.['after'] as { preview?: string } | undefined;
+    assert.ok(after !== undefined);
+    assert.ok((after.preview ?? '').length <= 60, 'preview 必须 <=60 字，实际 ' + (after.preview ?? '').length);
+  });
+
+  await test('新建（不取代）时不带 before', () => {
+    const events: Array<Record<string, unknown>> = [];
+    const store = new TemporalMemoryStore({
+      now: () => 10_000,
+      onEvent: (e) => { events.push(e as unknown as Record<string, unknown>); },
+    });
+    store.ingest({ content: '全新的内容', subject: '测试' });
+    const ev = events.find((e) => e['op'] === 'remember');
+    assert.equal(ev?.['before'], undefined, '新建不该有 before');
+  });
+
+  await test('[兼容] onEvent 抛异常不能挡住写入', () => {
+    const store = new TemporalMemoryStore({
+      now: () => 10_000,
+      onEvent: () => { throw new Error('审计挂了'); },
+    });
+    const f = store.ingest({ content: '审计抛异常也要能存下来', subject: '测试' });
+    assert.ok(f.id.length > 0);
+    assert.equal(store.get(f.id)?.content, '审计抛异常也要能存下来');
+  });
+  /* ---------------------------------------------------------------- */
 
   console.log('');
 

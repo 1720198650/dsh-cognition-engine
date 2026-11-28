@@ -422,6 +422,20 @@ export interface MemoryOptions {
         source?: string;
         origin?: string;
         detail?: string;
+        /** OPS-02：变更前的值（只存 hash + 摘要，不存全文——全文在 verbatim 里） */
+        before?: {
+            hash?: string;
+            subject?: string;
+            preview?: string;
+        };
+        /** OPS-02：变更后的值 */
+        after?: {
+            hash?: string;
+            subject?: string;
+            preview?: string;
+        };
+        /** OPS-02：为什么改 */
+        reason?: string;
     }) => void;
 }
 /** MEM-21：decay 倍率的上下界（论文给的是 1-10）。 */
