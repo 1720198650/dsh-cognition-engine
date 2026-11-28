@@ -208,3 +208,8 @@
 
 | **MAGE-02** | **成功轨迹**：用户明确认可时记「任务 + 那次输出 + 生效准则 + 动作线索」，存独立 JSON 文件、不进记忆库 | ✅ **已完成，当前 count=0** | AWM（只从成功轨迹提炼）、Subgoal-aware（2610.31307，子目标粒度 +11.11%）、Success Leaves Detours（2609.22120，+30.0%/+40.5%）。**steps 不是 CoT**，拿不到推理过程 | 437 测试；修了中文路径截断和子串重复两个 bug；路由 /success-traces 带 caveat |
 
+
+| **LRN-12a** | **技能层**：多步骤流程固化成 skill，cognition_skill 工具（list/match/pick/record/add/propose），渲染进 hidden note | ✅ **已完成，库为空** | Voyager（2305.16291）：3.3x 物品 / 15.3x 更快、缓解灾难性遗忘、可迁移。**⚠️ Voyager 的技能是可执行代码，我们是自然语言步骤，没有执行错误通道** | 456 测试；工具真实入口验证 |
+
+| **MAGE-03** | **Thompson bandit**：sampleGamma(Marsaglia–Tsang) / sampleBeta / selectArm / updateArm / posteriorSpread，纯数学零依赖 | ✅ **已完成** | MAGE（2605.10064, NeurIPS 2026）附录 G（bandit 零 LLM）+ 附录 D（cap 30/12）；bayesian-cortex（Beta 工程验证）。多臂老虎机理论 | 8 条数学测试；**Explore 实测：均值相同时样本少的臂胜率 55.2%** |
+
