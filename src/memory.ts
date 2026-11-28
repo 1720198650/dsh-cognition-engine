@@ -1,4 +1,4 @@
-/**
+﻿/**
  * src/memory.ts — TemporalMemoryStore
  *
  * 双时态记忆存储，工程机制对齐 LongMemory（CaviraOSS/LongMemory）的
@@ -23,6 +23,7 @@
 /** 召回口径。 */
 import { DEFAULT_RULES, describeRejection, evaluateAdmission } from './admission.ts';
 import type { AdmissionRules, WriteOrigin } from './admission.ts';
+import { judgeConflict } from './conflict.ts';
 
 export type RecallMode = 'strict' | 'historical' | 'belief' | 'associative';
 
@@ -346,6 +347,10 @@ export interface Conflict {
   rightId: string;
   overlapFrom: number;
   overlapTo: number | null;
+  /** 为什么被判成需要人裁决（M9-B：写进审计可追溯） */
+  reason?: string;
+  /** 命中的互斥信号类型（negation / numeric / direction） */
+  signal?: 'negation' | 'numeric' | 'direction' | 'similarity';
 }
 
 /**
@@ -1587,13 +1592,32 @@ export class TemporalMemoryStore {
           const overlapTo = Math.min(leftEnd, rightEnd);
           if (overlapFrom >= overlapTo) continue;
           // 同一主题但内容毫不相干 ≠ 冲突（冲突必须是"说同一件事、结论不同"）
-          if (textSimilarity(left.content, right.content) < 0.2) continue;
+          // M9-B / CONF-01~03：判据从「同主题 + 相似度 ≥0.2」改成「命中互斥信号才算」。
+          //
+          // 旧判据的问题：232 条记忆检出 221 处「冲突」，逐条看没有一处是真的——
+          // 全是「同主题的两条不同规定」（防夹装置 vs 排查顺序）。
+          // 依据 caura：`same_subject` 必须是**同一现实实体**，不是同一字符串分类。
+          // 依据 SKG-Eval：`High-precision symbolic conflicts ... are evaluated first`。
+          const similarity = textSimilarity(left.content, right.content);
+          const verdict = judgeConflict({
+            subject,
+            left: { content: left.content, source: left.source, validFrom: left.validFrom },
+            right: { content: right.content, source: right.source, validFrom: right.validFrom },
+            similarity,
+          });
+          // 只有「需要人裁决」的才进列表。
+          //
+          // auto-resolve（来源权威不同）**不在这里处理**——那需要写操作，
+          // 由 autoResolveConflicts() 显式调用，不混进只读的 conflicts()。
+          if (verdict.kind !== 'ask-human') continue;
           out.push({
             subject,
             leftId: left.id,
             rightId: right.id,
             overlapFrom,
             overlapTo: Number.isFinite(overlapTo) ? overlapTo : null,
+            reason: verdict.reason,
+            ...(verdict.signal === undefined ? {} : { signal: verdict.signal }),
           });
         }
       }

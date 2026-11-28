@@ -322,6 +322,10 @@ export interface Conflict {
     rightId: string;
     overlapFrom: number;
     overlapTo: number | null;
+    /** 为什么被判成需要人裁决（M9-B：写进审计可追溯） */
+    reason?: string;
+    /** 命中的互斥信号类型（negation / numeric / direction） */
+    signal?: 'negation' | 'numeric' | 'direction' | 'similarity';
 }
 /**
  * Inline & Spill 渲染参数。

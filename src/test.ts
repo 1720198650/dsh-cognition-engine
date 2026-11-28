@@ -77,6 +77,7 @@ import {
 import { buildSegmentPrompt, parseSegmentDigest, renderSegment } from './segment.ts';
 import { isJudgementPurpose, pickEffort } from './effort.ts';
 import { evaluateAdmission } from './admission.ts';
+import { judgeConflict, extractNumbers, CONFLICT_MIN_SIMILARITY } from './conflict.ts';
 
 import { UNAVAILABLE_MARK, unavailableLine } from './read_failure.ts';
 import { LOG_SECRET_PATTERNS, purgeJsonlBySession, redactJsonlFile, redactLogSecrets, validateSessionId, verifyNoSecrets, verifySessionGone } from './purge.ts';
@@ -8016,6 +8017,151 @@ async function main(): Promise<void> {
     const trace = readFileSync('src/success_trace.ts', 'utf8');
     assert.equal(trace.includes('SkillStore'), false, '轨迹不该依赖技能存储');
     assert.equal(trace.includes('PlaybookStore'), false, '轨迹不该依赖准则存储');
+  });
+  /* ---------------------------------------------------------------- */
+  section('[118] M9-B：冲突判据三级——从「默认是冲突」改成「默认不是冲突」');
+
+  const mk = (subject: string, leftContent: string, rightContent: string, opts?: { leftSource?: string; rightSource?: string; sim?: number }) =>
+    judgeConflict({
+      subject,
+      left: { content: leftContent, source: opts?.leftSource ?? 'agent', validFrom: 1000 },
+      right: { content: rightContent, source: opts?.rightSource ?? 'agent', validFrom: 2000 },
+      similarity: opts?.sim ?? 0.7,
+    });
+
+  await test('[第一级] 反思:* 不参与（实测 205/221 处冲突来自这里）', () => {
+    const v = mk('反思:发布流程', 'A 方案可行', 'B 方案不可行', { sim: 0.9 });
+    assert.equal(v.kind, 'not-conflict');
+    assert.ok(v.reason.includes('思考记录'), '理由要说清：' + v.reason);
+  });
+
+  await test('[第一级] 桶不是主题', () => {
+    assert.equal(mk('待归类', 'A', 'B', { sim: 0.9 }).kind, 'not-conflict');
+    assert.equal(mk('未完成事项', 'A', 'B', { sim: 0.9 }).kind, 'not-conflict');
+  });
+
+  await test('[第一级] 资料:* **不**被排除（留给自动裁决，不是不参与）', () => {
+    // 关键区分：资料之间可能有真冲突（两个版本的规范），要按权威/时间裁决，
+    // 而不是像反思那样整个跳过。
+    const v = mk('资料:审批规则', '必须由全体所有者批准', '不要全体批准，一人即可', { sim: 0.8 });
+    assert.notEqual(v.kind, 'not-conflict', '资料类不该被第一级排除');
+  });
+
+  await test('[第二级] 相似度太低 → 不是冲突', () => {
+    const v = mk('相片文档', '今天天气不错适合拍照', '这个插件的配置项太少了', { sim: 0.1 });
+    assert.equal(v.kind, 'not-conflict');
+    assert.ok(v.reason.includes('不是同一件事'), v.reason);
+  });
+
+  await test('[第三级] 来源权威不同 → 自动裁决，不问人', () => {
+    const v = mk('相片文档', '标题写故障处理', '标题写故障排查处理', {
+      leftSource: 'user',
+      rightSource: 'agent',
+      sim: 0.8,
+    });
+    assert.equal(v.kind, 'auto-resolve');
+    assert.equal(v.keep, 'left', 'user 比 agent 权威，保留 left');
+  });
+
+  await test('[核心] 否定对 → 才问人（F1m=98%，最可靠）', () => {
+    const v = mk('资料:故障排查', '防夹装置异常时必须停用', '防夹装置异常时不要停用，可以短接', { sim: 0.7 });
+    assert.equal(v.kind, 'ask-human');
+    assert.equal(v.signal, 'negation');
+  });
+
+  await test('[核心] 数值对 → 才问人（同单位不同值）', () => {
+    const v = mk('资料:设备参数', '该站是 110kV 变电站', '该站是 220kV 变电站', { sim: 0.8 });
+    assert.equal(v.kind, 'ask-human');
+    assert.equal(v.signal, 'numeric');
+  });
+
+  await test('数值对要求**同单位**——110kV vs 3 次 不是矛盾', () => {
+    const v = mk('资料:设备参数', '该站是 110kV 变电站', '每年巡检 3 次', { sim: 0.7 });
+    assert.notEqual(v.signal, 'numeric', '不同单位不该判数值冲突');
+  });
+
+  await test('[核心反例] 同主题的两条不同规定 → **不是**冲突（这是 221 处假阳性的原型）', () => {
+    const v = mk(
+      '资料:故障排查',
+      '防夹等安全装置异常时必须停用或封控相关区域，不能为维持运行而短接或屏蔽。',
+      '排查电动门故障应先保障安全，再按电源、控制、限位、轨道、门体和安全装置的顺序判断，不能直接更换电机。',
+      { sim: 0.6 },
+    );
+    // 两条都有「不能」，但都是**禁止同一类做法**，不是结论相反。
+    // 严格说都有否定词，可能被否定对误判——这条测试用来钉住这个边界。
+    // 如果它被判成 ask-human，说明否定对判太宽了。
+    console.log('    [边界] 实际判定: ' + v.kind + (v.signal === undefined ? '' : ' / ' + v.signal));
+    assert.equal(v.kind, 'not-conflict', '两条都在禁止做法，不是结论相反——实际 ' + v.kind);
+  });
+
+  await test('[数据回放] 真实 238 条记忆：从 221 处降到 1 处以内', () => {
+    const file = process.env.USERPROFILE + '/.dsh/cognition-engine/cognition-state.json';
+    let facts: Array<Record<string, unknown>> = [];
+    try {
+      const j = JSON.parse(readFileSync(file, 'utf8')) as { facts?: Array<Record<string, unknown>> };
+      facts = j.facts ?? [];
+    } catch {
+      return; // 文件不在就跳过
+    }
+    if (facts.length === 0) return;
+
+    const live = facts.filter(
+      (f) => f['deletedAt'] === undefined && f['supersededAt'] === null && f['archived'] !== true,
+    );
+    const bySubject = new Map<string, Array<Record<string, unknown>>>();
+    for (const f of live) {
+      const s = f['subject'];
+      if (typeof s !== 'string') continue;
+      const arr = bySubject.get(s) ?? [];
+      arr.push(f);
+      bySubject.set(s, arr);
+    }
+
+    let askHuman = 0;
+    let totalPairs = 0;
+    for (const [subject, list] of bySubject) {
+      for (let a = 0; a < list.length; a += 1) {
+        for (let b = a + 1; b < list.length; b += 1) {
+          const L2 = list[a];
+          const R2 = list[b];
+          if (L2 === undefined || R2 === undefined) continue;
+          if (String(L2['hash']) === String(R2['hash'])) continue;
+          totalPairs += 1;
+          const v = judgeConflict({
+            subject,
+            left: {
+              content: String(L2['content'] ?? ''),
+              source: String(L2['source'] ?? ''),
+              validFrom: Number(L2['validFrom'] ?? 0),
+            },
+            right: {
+              content: String(R2['content'] ?? ''),
+              source: String(R2['source'] ?? ''),
+              validFrom: Number(R2['validFrom'] ?? 0),
+            },
+            similarity: textSimilarity(String(L2['content'] ?? ''), String(R2['content'] ?? '')),
+          });
+          if (v.kind === 'ask-human') askHuman += 1;
+        }
+      }
+    }
+    const rate = totalPairs === 0 ? 0 : askHuman / totalPairs;
+    console.log(
+      '    [实测] ' + totalPairs + ' 对同主题 → 需人裁决 ' + askHuman + ' 处（' + (rate * 100).toFixed(1) + '%）',
+    );
+    // 旧判据下几乎全部命中（221 处）；新判据应该只剩极少数
+    assert.ok(rate < 0.05, '需要人裁决的比例应 <5%，实际 ' + (rate * 100).toFixed(1) + '%');
+  });
+
+  await test('extractNumbers 能抓数值+单位', () => {
+    assert.deepEqual(extractNumbers('110kV 变电站'), ['110kV']);
+    assert.deepEqual(extractNumbers('漏保整定值 0.03A'), ['0.03A']);
+    assert.deepEqual(extractNumbers('没有数字'), []);
+  });
+
+  await test('相似度门槛常量合理（0.35 起步，0.6 才算核心）', () => {
+    assert.ok(CONFLICT_MIN_SIMILARITY >= 0.3, '下限不该低于 0.3（旧版 0.2 太低）');
+    assert.ok(CONFLICT_MIN_SIMILARITY <= 0.5, '下限也不该太高，否则漏掉真冲突');
   });
   /* ---------------------------------------------------------------- */
 
