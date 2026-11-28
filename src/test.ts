@@ -7955,6 +7955,44 @@ async function main(): Promise<void> {
     assert.ok(kept.length > 0, '不能把所有记录都过滤掉');
   });
   /* ---------------------------------------------------------------- */
+  section('[117] FEED-04：三层知识的转化规则');
+
+  await test('规则文档存在且包含三条禁止', () => {
+    const file = 'docs/knowledge-layers.md';
+    assert.equal(existsSync(file), true, 'docs/knowledge-layers.md 不能丢');
+    const doc = readFileSync(file, 'utf8');
+    // 依据 MNEMA：neither reduces to the other
+    assert.ok(doc.includes('neither reduces to the other'), '要引 MNEMA 的原文');
+    // 文档里三条禁止是**表格**形式（代码注释里才是列表），所以匹配表格的 key
+    assert.ok(doc.includes('**准则 → 技能**'), '禁止①：准则不能降级成技能');
+    assert.ok(doc.includes('**技能 → 轨迹**'), '禁止②：技能不能合成轨迹');
+    assert.ok(doc.includes('**轨迹 → 准则（直接）**'), '禁止③：轨迹不能直接变准则');
+    // 单向链的两个门槛
+    assert.ok(doc.includes('multiple successful trajectories'), '轨迹→技能要引原文');
+    assert.ok(doc.includes('2+ times'), '门槛 2 条要引项目先例');
+  });
+
+  await test('三个模块的文件头都有交叉引用（改代码的人能看到规则）', () => {
+    const files = ['src/skill.ts', 'src/success_trace.ts', 'src/playbook.ts'];
+    for (const f of files) {
+      const src = readFileSync(f, 'utf8');
+      // 只看文件头 120 行内
+      const head = src.split(String.fromCharCode(10)).slice(0, 120).join(String.fromCharCode(10));
+      assert.ok(head.includes('docs/knowledge-layers.md'), f + ' 的文件头要指向规则文档');
+      assert.ok(head.includes('neither reduces to the other'), f + ' 的文件头要引 MNEMA');
+    }
+  });
+
+  await test('三层各自的 store 不互相 import（层不还原成层）', () => {
+    // MNEMA: neither reduces to the other
+    // 具体：skill.ts 不许 import success_trace / playbook 的「存」类
+    const skill = readFileSync('src/skill.ts', 'utf8');
+    assert.equal(skill.includes('SuccessTraceStore'), false, 'skill 不该依赖轨迹存储');
+    const trace = readFileSync('src/success_trace.ts', 'utf8');
+    assert.equal(trace.includes('SkillStore'), false, '轨迹不该依赖技能存储');
+    assert.equal(trace.includes('PlaybookStore'), false, '轨迹不该依赖准则存储');
+  });
+  /* ---------------------------------------------------------------- */
 
   console.log('');
 
