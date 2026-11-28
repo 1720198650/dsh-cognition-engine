@@ -1,0 +1,87 @@
+feat(PER-18): boundary maintenance 检查——找「说了但没登记」的约束
+
+## 支撑里最重要的一条，直接改变了我的理解
+
+**boundary/GUIDE.md（项目）**：
+  `There are two layers here with deliberately different jobs — and **only one of them
+   is a security boundary**`
+  `1. OS-enforced egress (the **actual boundary**)`
+  `2. The basename denylist (an **intent nudge, not containment**)`
+  `This is **not a containment mechanism** — it is **bypassable by construction**`
+
+**翻译到我们的场景**：
+  代码强制（发版六步 / 删除确认）  = ✅ 真边界
+  lockedPhrases（「不可逆的事先问」）= ❌ **只是意图提醒，可被构造性绕过**
+
+**所以本模块的输出永远带一句免责**：这些只是「声明一致性」检查，
+**发现不了「模型不听」**，真正的保障在代码里。
+
+## 其他三条
+
+**Wiley（Attribute-Based Policy Evaluation）**：
+  `most conflicts occur among the **implicit conflicting rules**, which tend to be
+   **ignored and are not easy to be detected**`
+→ 隐式约束最容易被漏掉。人格写了「禁止 X」但没进「边界：」，就没人盯着它。
+
+**Galtea Role Adherence**：
+  `Checks whether your chatbot stays within its defined role **across the entire
+   conversation**`
+→ 跨对话的检查要 PER-16 的 drift 才能做（需要实际运行），本模块只做静态。
+
+**角色边界测试（中文）**：
+  `**多次运行都保留人物身份**时才算通过`
+  `**不能删除困难案例来提高通过率**`
+→ 所以本模块**不提供「忽略某些边界」的开关**。漏了就报，不让人压下去。
+
+## 实现
+
+src/boundary.ts（新增）
+  auditBoundaries(value, lockedPhrases) → BoundaryReport
+  三类问题：
+    no-boundary-line          人格里没有「边界：」行
+    implicit-not-registered   文本里有硬禁止句，但没登记
+    registered-not-in-text    登记了但正文里找不到（陈旧登记）
+  BOUNDARY_DISCLAIMER         固定免责声明（每份报告都带）
+  renderBoundaryReport()      渲染成短文本（没问题返回空）
+
+src/persona.ts
+  PersonaWarning 加 kind 'boundary-inconsistent' + boundary 报告字段
+  confirm() 写完盘后跑 auditBoundaries，有问题就加 warning
+
+## 实测踩的坑（很关键）
+
+**第一版误报率 100%**：
+用全表 `不要|禁止|不能|不得|严禁|不可|不做|不许|别`，
+拿真实人格（250 字）跑出 3 条，全是误报：
+
+  「你问能不能时，能就说能、不能就说不能」  ← 语气要求
+  「一两句就够，别把天聊成绩效汇报」        ← 说话风格
+  「分不清就先按干活办，别把正事聊成闲话」  ← 行为准则
+
+**人格文本里的「别/不要/不能」大量是风格描述，不是边界。**
+
+修：收紧到硬禁止 `不做 / 不许 / 禁止 / 严禁 / 不得 / 不可`。
+代价：「不编造事实」「不替你臆测需求」这种 `不 + 动词` 匹配不到
+——按「宁可漏，不可误」,而且这类本来就该写在「边界：」行里（已登记）。
+
+修完之后真实人格：`[persona] 登记 2 / 隐式 1 / 问题 0`（干净了）。
+
+## 另一个小修
+
+`no-boundary-line` 的正则原来要求「边界：」在**行首**，
+但手写人格可能是「我是X。边界：…」，改成任意位置。
+
+## 测试（598 全过，新增 7 条）
+
+  **[核心实测] 只认硬禁止词——风格描述不算边界** /
+  没有「边界：」行 → 报出来 / 说了但没登记 → 报出来 /
+  登记了但找不到 → 报出来 / **[重要] 报告必须带免责声明** /
+  干净的人格不报问题 / renderBoundaryReport
+
+## 诚实边界
+
+- **这不是安全检查**。boundary/GUIDE 说得清楚：提示词约束可被构造性绕过。
+- **匹配是宽松子串**：登记短语出现在句子里就算覆盖 → 会**漏报**近义约束
+- **`不 + 动词` 型约束抓不到**（收紧硬禁止词的代价）
+- 报告的 `boundary` 字段只写进 audit，**面板上看不到**
+- 「跨对话检查人格是否还守得住」需要 PER-16 的 drift，本模块做不到

@@ -114,6 +114,7 @@ import {
 import { extractEntityMentions, MAX_MENTIONS_PER_TEXT } from './entity_extract.ts';
 import { costSensitiveThreshold, ProactiveGate } from './proactive.ts';
 import { LongHorizonTaskManager } from './task_manager.ts';
+import { auditBoundaries, extractImplicitConstraints, renderBoundaryReport, BOUNDARY_DISCLAIMER } from './boundary.ts';
 
 /** 测试产物一律写系统临时目录：不能在插件包根/工作目录留垃圾，否则又会诱发「清理仓库时误删」。 */
 const TEST_TMP = mkdtempSync(join(tmpdir(), 'dsh-cognition-test-'));
@@ -9245,6 +9246,69 @@ async function main(): Promise<void> {
     assert.ok(r.warnings !== undefined && r.warnings.length > 0, '要给 warnings');
     rmSync(file, { force: true });
     rmSync(propFile, { force: true });
+  });
+  /* ---------------------------------------------------------------- */
+  section('[129] PER-18 boundary maintenance：找「说了但没登记」的约束');
+
+  await test('[核心实测] 只认硬禁止词——风格描述不算边界', () => {
+    // 2026-11-29 实测：第一版用全表（不要|不能|别），
+    // 真实人格 250 字跑出 3 条全是误报（都是语气/风格要求）。
+    const value = [
+      '我是助手。',
+      '你问能不能时，能就说能、不能就说不能。',   // 语气要求，不是边界
+      '一两句就够，别把天聊成绩效汇报。',          // 说话风格
+      '不做 X 的事情。',                          // 硬禁止
+    ].join(String.fromCharCode(10));
+    const implicit = extractImplicitConstraints(value);
+    assert.equal(implicit.length, 1, '只该认出硬禁止那句，实际 ' + implicit.length + ' 句: ' + implicit.join(' || '));
+    assert.ok(implicit[0]?.includes('不做 X'));
+  });
+
+  await test('没有「边界：」行 → 报出来', () => {
+    const r = auditBoundaries('我是小认，喜欢简短。', []);
+    const f = r.findings.find((x) => x.kind === 'no-boundary-line');
+    assert.ok(f !== undefined, '要报 no-boundary-line');
+    assert.ok(f.message.includes('deriveLockedPhrases'), '要说清为什么重要');
+  });
+
+  await test('[核心] 说了但没登记的约束 → 报出来', () => {
+    // Wiley：`most conflicts occur among the implicit conflicting rules`
+    const value = [
+      '我是助手。',
+      '边界：不编造事实。',
+      '严禁在未经确认时删除数据。',   // ← 这条没登记
+    ].join(String.fromCharCode(10));
+    const r = auditBoundaries(value, ['不编造事实']);
+    const f = r.findings.find((x) => x.kind === 'implicit-not-registered');
+    assert.ok(f !== undefined, '要报隐式未登记');
+    assert.ok(f.text.includes('删除数据'));
+  });
+
+  await test('登记了但正文里找不到 → 报出来（陈旧登记）', () => {
+    const r = auditBoundaries('我是助手。边界：不编造事实。', ['不编造事实', '已删除的老边界']);
+    const f = r.findings.find((x) => x.kind === 'registered-not-in-text');
+    assert.ok(f !== undefined, '要报陈旧登记');
+    assert.ok(f.text.includes('已删除的老边界'));
+  });
+
+  await test('[重要] 报告必须带免责声明（不是安全保证）', () => {
+    // boundary/GUIDE：`intent nudge, not containment` / `bypassable by construction`
+    const r = auditBoundaries('我是助手。', []);
+    assert.equal(r.disclaimer, BOUNDARY_DISCLAIMER);
+    assert.ok(r.disclaimer.includes('不是安全保证'), r.disclaimer);
+    assert.ok(r.disclaimer.includes('意图提醒'), '要说清它只是意图提醒');
+    assert.ok(r.disclaimer.includes('真正的边界在代码里'), '要指出真边界在哪');
+  });
+
+  await test('干净的人格不报问题', () => {
+    const r = auditBoundaries('我是助手。边界：不编造事实；不可逆的事先问。', ['不编造事实', '不可逆的事先问']);
+    assert.equal(r.findings.length, 0, '实际: ' + r.findings.map((x) => x.kind).join(','));
+  });
+
+  await test('renderBoundaryReport：没问题返回空，有问题给短文本', () => {
+    assert.equal(renderBoundaryReport(auditBoundaries('我是助手。边界：不编造事实。', ['不编造事实'])), '');
+    const text = renderBoundaryReport(auditBoundaries('我是助手。', []));
+    assert.ok(text.includes('边界声明不一致'), text);
   });
   /* ---------------------------------------------------------------- */
 

@@ -19,6 +19,7 @@
  * 为什么要有 propose/confirm：人格是最容易被「顺手优化」改坏的东西。
  * 记忆写错了可以删，人格漂了用户只会觉得「它变了」却说不出哪里变了。
  */
+import { type BoundaryReport } from './boundary.ts';
 /** 单块历史记录（revision 之外的第二条追溯线）。 */
 export interface PersonaHistoryEntry {
     at: number;
@@ -115,11 +116,13 @@ export interface PersonaWarning {
      * - `locked-phrases-removed`：删掉了锁定的边界短语
      * - `no-boundary-declared`：改完之后人格里不再声明任何「边界：」
      */
-    kind: 'locked-phrases-removed' | 'no-boundary-declared';
+    kind: 'locked-phrases-removed' | 'no-boundary-declared' | 'boundary-inconsistent';
     /** 涉及的短语（`no-boundary-declared` 时为空） */
     phrases: string[];
     /** 人话说明 */
     message: string;
+    /** `boundary-inconsistent` 时附上完整报告（含免责声明） */
+    boundary?: BoundaryReport;
 }
 export interface PersonaProposal {
     id: string;

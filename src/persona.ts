@@ -24,6 +24,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { resolveDataFile } from './util.ts';
+import { auditBoundaries, type BoundaryReport } from './boundary.ts';
 
 /** 单块历史记录（revision 之外的第二条追溯线）。 */
 export interface PersonaHistoryEntry {
@@ -115,11 +116,13 @@ export interface PersonaWarning {
    * - `locked-phrases-removed`：删掉了锁定的边界短语
    * - `no-boundary-declared`：改完之后人格里不再声明任何「边界：」
    */
-  kind: 'locked-phrases-removed' | 'no-boundary-declared';
+  kind: 'locked-phrases-removed' | 'no-boundary-declared' | 'boundary-inconsistent';
   /** 涉及的短语（`no-boundary-declared` 时为空） */
   phrases: string[];
   /** 人话说明 */
   message: string;
+  /** `boundary-inconsistent` 时附上完整报告（含免责声明） */
+  boundary?: BoundaryReport;
 }
 
 export interface PersonaProposal {
@@ -527,6 +530,28 @@ export class PersonaStore {
           '它现在只有性格描述、没有约束——如果不是有意的，建议在 undo 窗口内撤回。',
       });
     }
+
+        // PER-18 boundary maintenance：检查「声明一致性」。
+        //
+        // ⚠️ **这不是安全检查**。依据 boundary/GUIDE（项目）：
+        // `only one of them is a security boundary` / `intent nudge, not containment`
+        // `bypassable by construction` —— 提示词约束可以被构造性绕过。
+        //
+        // 它只做一件事：找「说了但没登记」的约束。
+        // 依据 Wiley：`most conflicts occur among the **implicit conflicting rules**, which
+        // tend to be **ignored and are not easy to be detected**`。
+        const boundaryReport = auditBoundaries(proposal.value, block.lockedPhrases ?? []);
+        if (boundaryReport.findings.length > 0) {
+          warnings.push({
+            kind: 'boundary-inconsistent',
+            phrases: boundaryReport.findings.map((f) => f.text).filter((t) => t.length > 0),
+            message:
+              `边界声明有 ${boundaryReport.findings.length} 处不一致。` +
+              boundaryReport.findings.slice(0, 2).map((f) => f.message).join('；') +
+              '。⚠️ ' + boundaryReport.disclaimer,
+            boundary: boundaryReport,
+          });
+        }
 
     return { ok: true, revision: doc.revision, ...(warnings.length === 0 ? {} : { warnings }) };
   }
