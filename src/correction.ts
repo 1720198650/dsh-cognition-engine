@@ -354,20 +354,30 @@ export function buildCorrectionPrompt(input: {
    * 否则「哪条规则不可靠」这个信息就浪费了。
    */
   causedByRules?: Array<{ id: string; content: string }>;
-  /**
-   * BUDGET-02：A/B 的「Wait」段，默认关闭。
-   *
-   * **正面** s1（arXiv:2501.19393）：`appending "Wait" multiple times … leads the model
-   * to double-check`，AIME24 50%→57%——在模型想结束时追加 Wait 能让它复查。
-   *
-   * **反证** Mirage（arXiv:2506.04210, NeurIPS 2025）：`accuracy on GSM8K drops sharply
-   * from 87.3% to 70.3% as thinking tokens increase from 1,100 to 15,980`——想太多
-   * 会显著变差，且早期提升 `often illusory, stemming from increased response variance`。
-   *
-   * 两边都有硬数据，所以**不默认开**：只在 A/B 实验里按 50/50 分流，
-   * 用我们自己的数据看有没有用（见 /usage/ab）。
-   */
-  waitPrompt?: boolean;
+   /**
+    * 输出前加一段「核对清单」（FEED-05 之后的定稿：**默认开**，不再是 A/B 实验）。
+    *
+    * **正面** s1（arXiv:2501.19393）：`appending "Wait" multiple times … leads the model
+    * to double-check`，AIME24 50%→57%——在模型想结束时追加 Wait 能让它复查。
+    *
+    * **反证** Mirage（arXiv:2506.04210, NeurIPS 2025）：`accuracy on GSM8K drops sharply
+    * from 87.3% to 70.3% as thinking tokens increase from 1,100 to 15,980`。
+    *
+    * ## 为什么这条不冲突、可以默认开
+    *
+    * Mirage 罚的是「thinking tokens 变多」——模型自己乱想。
+    * 我们给的是**三条可核对的具体问题**（把「不喜欢」当「错误」、reject 理由不可核对、
+    * trigger 太宽），不是「再想想」。**约束检查 ≠ 增加思考量。**
+    *
+    * ## 为什么不再做 A/B
+    *
+    * 原来设了 50/50 分流 + `/usage/ab` 对比，但**从加进去到现在 0 条记录**。
+    * 而且 n=10 在统计上无意义：检测 5%→5.5% 需要每组几十万样本，
+    * **n=10 的 power 约 33%**（Power and Sample Size Lab：
+    * `Most A/B tests in industry fail because the sample is too small to detect anything`）。
+    * 参见 Flag Debt：`Stale flags < 10% of total`——挂着不用的开关是债，不是选项。
+    */
+   waitPrompt?: boolean;
   /**
    * LRN-17：这句话的纠正类型（先分类，再反思）。
    *
@@ -454,7 +464,7 @@ export function buildCorrectionPrompt(input: {
       : ['我上一段的输出（供对照）：', input.originalOutput, '']),
     '用户原话：',
     input.correction,
-    // BUDGET-02：A/B 实验组才加这一段。措辞刻意指向「可核对」的三件事，
+    // 核对清单（默认开）。措辞刻意指向「可核对」的三件事，
     // 而不是笼统的「再想想」——后者只会让它把同一段话重说一遍。
     ...(input.waitPrompt === true
       ? [

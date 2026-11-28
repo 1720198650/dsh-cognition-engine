@@ -40,16 +40,6 @@ export interface UsageEntry {
    * 而不是一律往上加。
    */
   hitMaxTokens?: boolean;
-  /**
-   * BUDGET-02：这次调用属于哪个 A/B 组。
-   *
-   * - `wait`：reflection prompt 末尾带了「Wait」复查段
-   * - `control`：没带
-   *
-   * 只有 A/B 开关打开时才会有这个字段。**用途是事后能分开统计两组的输出长度**，
-   * 不是用来证明「哪组更好」——质量判据靠 CPE 回归，不靠这个。
-   */
-  abGroup?: 'wait' | 'control';
 }
 
 /**

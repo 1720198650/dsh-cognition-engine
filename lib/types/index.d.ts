@@ -228,22 +228,26 @@ export interface CognitionConfig {
      */
     conditionalTools?: boolean;
     /**
-     * BUDGET-02：「Wait」复查段的 A/B 实验开关。**默认 false（不启用）**。
+     * 纠正反思时是否加「核对清单」段（`waitPrompt`）。**默认 true**。
      *
-     * 开了之后，纠正反思按时间戳奇偶 50/50 分成 wait / control 两组：
-     * wait 组在 prompt 末尾多一段「输出前把这三件事各查一遍」，control 组不加。
-     * 分组记进 usage 的 abGroup 字段，用 GET /cognition-engine/usage/ab 对比。
+     * ## 原来这是 A/B 实验开关，为什么改成默认开
      *
-     * **为什么默认关**：证据是对撞的，自己不定。
-     * - 正面 s1（arXiv:2501.19393）：appending "Wait" … leads the model to double-check，
-     *   AIME24 50%→57%
-     * - 反面 Mirage（arXiv:2506.04210, NeurIPS 2025）：GSM8K accuracy drops sharply from
-     *   87.3% to 70.3% as thinking tokens increase from 1,100 to 15,980
+     * 原来叫 `reflectWaitAb`，50/50 分流 + `/usage/ab` 对比。问题是：
+     * **从加进去到现在 0 条记录**，而且 n=10 在统计上无意义——
+     * 检测 5%→5.5% 需要每组几十万样本，`n=10 的 power 约 33%`
+     * （Power and Sample Size Lab：`Most A/B tests in industry fail because the
+     * sample is too small to detect anything`）。
      *
-     * ⚠️ 这个 A/B 只测「输出有没有变化」（长度、分组分布），
-     * **测不了「质量是否更好」**——质量要靠 CPE 回归或人工判断，别拿它冒充结论。
+     * 参见 Flag Debt 的判据：`Stale flags < 10% of total` / `Unowned flags: 0`——
+     * **挂着不用的开关是债，不是选项**。
+     *
+     * ## 为什么清单本身可以默认开
+     *
+     * 它是**三条可核对的具体问题**（把「不喜欢」当「错误」、reject 理由不可核对、
+     * trigger 太宽），不是「再想想」。Mirage 罚的是 thinking tokens 变多，
+     * **约束检查 ≠ 增加思考量**。
      */
-    reflectWaitAb?: boolean;
+    waitPromptEnabled?: boolean;
     /**
      * 是否开启风格指纹（S4）。
      *
