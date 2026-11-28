@@ -135,6 +135,82 @@ export declare const ENTITY_MAX = 2000;
 export declare function normalizeEntityName(name: string): string;
 /** 由规范化名字算实体 id。 */
 export declare function entityIdOf(name: string): string;
+/**
+ * 一条合并候选。
+ *
+ * ## 为什么「候选」和「合并」要分开
+ *
+ * **Hindsight（项目）**：
+ * > `A mention has to clear a **real bar** across these signals to merge into an existing
+ * > record. When it doesn't, Hindsight **creates a new entity rather than guessing**,
+ * > because **a duplicate is recoverable and a bad merge is not**.`
+ *
+ * 所以 `findCandidates()` **只负责找看起来像的**，`merge()` 要显式调用且必须给理由。
+ */
+export interface MergeCandidate {
+    entity: Entity;
+    /** 综合分（0~1） */
+    score: number;
+    /** 命中了哪些证据（人看的） */
+    reasons: string[];
+    /**
+     * 证据等级：
+     * - `strong`：名字归一化/别名命中——**这是唯一能自动合并的等级**
+     * - `medium`：子串包含 / 编辑距离近——**记候选，等人确认**
+     * - `weak`：只有共现/时间/类型——**只是提示，不算候选**
+     */
+    tier: 'strong' | 'medium' | 'weak';
+}
+/** 自动合并的分数门槛（只有 strong 才可能到这）。 */
+export declare const MERGE_AUTO_THRESHOLD = 0.8;
+/** 记候选的下限。低于这个不返回。 */
+export declare const MERGE_CANDIDATE_THRESHOLD = 0.5;
+/** 编辑距离上限（超过就不算「像」）。 */
+export declare const EDIT_DISTANCE_MAX = 2;
+/** 子串包含时，短名/长名的最小长度比。 */
+export declare const SUBSTRING_MIN_RATIO = 0.6;
+/**
+ * Levenshtein 编辑距离（零依赖实现）。
+ *
+ * 用**滚动数组**，空间 O(min(a,b))——名字都很短，够用。
+ */
+export declare function editDistance(a: string, b: string): number;
+/**
+/**
+ * 去掉电压等级和数字。
+ *
+ * **为什么需要**：中文站名的简称常省略电压——
+ * 「创业110kV变」的简称就是「创业变」。
+ *
+ * 这时候两者**不是连续子串**（中间隔着 `110kv`），子串判据抓不到。
+ *
+ * 实测（2026-11-28）：
+ * ```
+ * looksSimilar('创业变', '创业110kV变') → undefined（错）
+ * 去掉数字后：'创业变' vs '创业变' → 相同
+ * ```
+ *
+ * ⚠️ **只在长度都 >=2 时才用这个判据**，否则「变」「站」这种单字会被误判成同一实体。
+ */
+export declare function stripNumbers(name: string): string;
+/**
+
+ * 两个名字是不是「像」（medium 证据）。
+ *
+ * **两条独立判据，命中任一就算**：
+ * 1. **子串包含**且长度比 >= {@link SUBSTRING_MIN_RATIO}
+ *    （「创业变」在「创业110kV变」里——中文组常见「简称 + 全称」）
+ * 2. **编辑距离 <= {@link EDIT_DISTANCE_MAX}** 且**两边长度都 >=4**
+ *    （「主控楼」vs「控制楼」距离 1；但短名字距离 1 太容易误判，所以要求长度）
+ *
+ * **为什么要求长度 >=4**：两个字的名字（「甲站」vs「乙站」）距离 1 就完全不一样了。
+ *
+ * 返回 `undefined` 表示不像。
+ */
+export declare function looksSimilar(a: string, b: string): {
+    reason: string;
+    score: number;
+} | undefined;
 export declare class EntityStore {
     #private;
     readonly filePath: string;
@@ -147,6 +223,51 @@ export declare class EntityStore {
      * 返回 `undefined` 表示没有——**不猜**。
      */
     findByName(name: string): Entity | undefined;
+    /**
+     * 找合并候选（D2）。
+     *
+     * ## 只找「像的」，不做合并
+     *
+     * 返回三类：
+     * - **strong**：归一化后完全相同 / 别名命中——`resolve()` 会自动处理，这里也会返回
+     * - **medium**：子串包含 / 编辑距离近——**要人确认**
+     * - **weak**：只有共现/时间/类型信号——**只是提示**
+     *
+     * ## 为什么 medium 的分数封顶 0.79
+     *
+     * 依据 Hindsight：`a duplicate is recoverable and a bad merge is not`。
+     *
+     * **名字不完全一样的合并，风险太高**——「创业变」和「创业变电站」可能是一个，
+     * 也可能是「创业 110kV 变」和「创业 35kV 变」两条不同的记录。
+     *
+     * 所以 medium 证据**无论多强，都不能到 {@link MERGE_AUTO_THRESHOLD}**。
+     * 这不是保守，是把「不可逆的错误」挡在门外。
+     *
+     * ## 共现的作用（tie-breaker）
+     *
+     * **Hindsight**：`The 0.3 graph weight **breaks the tie**, and the fact attaches to
+     * the right Alex.`
+     *
+     * **共现加的分很少（最多 +0.1）**，只用来在两条 medium 候选里排先后。
+     *
+     * **ACL 的《Co-occurrence Graph-based Personal Name Alias Extraction》**对共现的定义是
+     * `two anchor texts containing these words **link to the same url**`——
+     * 「指向同一个东西」才是共现，不是「出现在同一段话」。
+     *
+     * 我们的近似：**两个实体的 `observationIds` 有交集**（同一条观察里都提到）。
+     * **这个近似比「同一段话」严**，但仍然不等于「指向同一个东西」——
+     * 所以它只能当 tie-breaker，不能当合并证据。
+     *
+     * @param name 要查的名字
+     * @param opts.kind 已知类型（类型冲突的会降分）
+     * @param opts.observationId 这次是在哪条观察里出现的（用于算共现）
+     * @param opts.limit 最多返回几条，默认 5
+     */
+    findCandidates(name: string, opts?: {
+        kind?: EntityKind;
+        observationId?: string;
+        limit?: number;
+    }): MergeCandidate[];
     /** 全部实体（副本）。 */
     list(): Entity[];
     /** 统计。 */
