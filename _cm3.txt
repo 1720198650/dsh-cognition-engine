@@ -1,0 +1,59 @@
+docs(plan): 新增 M14 UI 升级——把冲突裁决和记忆标记搬进对话
+
+## 用户 2026-11-28 提出
+
+「我发现放任务栏之后就懒得点开了，保留那条都不想点。
+可不可以把保留a保留b放到对话框里面。
+还有每个对话有加入记忆的在对话框加个标记？」
+
+## 这不是锦上添花，是功能能不能被用起来
+
+冲突裁决放在侧栏面板 → 用户懒得点开 → 221 处冲突一条都没裁决过。
+一个「需要人做决定」的功能，入口在用户不会去的地方，等于没做。
+
+## 已验证 DSH 支持这两个位置
+
+用 cordis_inspect_query(client/Slots) 查过真实 Slot 树：
+
+  裁决进对话        conversation.chat.turnTail   list/session
+    Ordered feature contributions before a completed Turn's action row
+
+  记忆标记(用户消息)  conversation.chat.user.before  chain/session
+    Message-source decoration owned and rendered by the user Node entry
+
+  记忆标记(工具卡片)  tool.call.toolview  keyed by wire name
+    cognition_remember 不在已占用列表里，可以注册
+
+注册方式现有代码已经在用：ctx.slots.register({ name, id, order, ... })
+
+## 顺带发现
+
+dsh-package.json 写的是 slot: "conversation.input.dock"，
+但 client.js 实际注册的是 main（keyed）+ sidebar.panellist（list）。
+
+跟「工具清单少一个」是同类问题：声明文件跟不上实现。
+
+## 三项
+
+UI-01  冲突裁决进对话（turnTail）        1    默认收起，不打断对话
+UI-02  对话记忆标记（user.before）        0.5
+UI-03  修 dsh-package.json 的 slot 字段   0.25
+
+## 设计约束（避免把对话变成审批台）
+
+1 默认收起，只在轮次末尾加一行「⚠️ 3 处记忆冲突待裁决（点开）」
+2 只在有冲突时出现，没冲突完全不渲染
+3 裁决后立即消失，不能常驻
+4 不阻塞对话
+
+如果做成每轮弹一堆按钮，比面板更糟——面板至少可以不点开。
+
+## 顺序
+
+M9-B 先做（判据三级 + 自动裁决），M14 再做（把剩下的真冲突搬进对话）。
+先让 221 处假阳性降到个位数，再谈怎么让人裁决。
+否则搬进对话的是 221 条噪音。
+
+## 总账
+
+M14 1.75 天，v7 总账 48 → 49.75 天，剩余 19.5 → 21.25 天。
