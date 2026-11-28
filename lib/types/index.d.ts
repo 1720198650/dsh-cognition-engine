@@ -216,6 +216,27 @@ export interface CognitionConfig {
      */
     skillsEnabled?: boolean;
     /**
+     * 注入时按实体聚合（UNIFY-01 / D4）。**默认 false。**
+     *
+     * ## 为什么默认关
+     *
+     * **feature-flags（项目）**：`**Safe rollout - Default off.** A new flag's default
+     * is the old behavior. Shipping the code does nothing until you deliberately turn it on.`
+     *
+     * 本项改的是**每轮注入**——改错了所有对话都受影响。所以默认关，
+     * 关掉就完全走原路径，**不产生任何差异**。
+     *
+     * ## 为什么「可能更差」是真实风险
+     *
+     * **EventSocraticKG（ACL 2026）**：`The same 15k tokens are enough to answer more
+     * often when they hold **events** than when they hold **entity summaries**
+     * (8.1% refusals against 14.8%)`。
+     *
+     * 我们的 `TemporalFact` 更像事件/命题，不是实体摘要。所以按实体聚合
+     * **可能反而把不相关的凑一起**。开之前应该先 A/B 对比，不能只看「看起来整齐」。
+     */
+    entityAggregation?: boolean;
+    /**
      * 是否开启工具条件注册（TOOLS-01）。默认 true。
      *
      * 开了之后，只在该用的场景才暴露某些工具——目前只影响 `cognition_clarify`：

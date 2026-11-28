@@ -99,6 +99,7 @@ import type { ToolCallKind } from './tool_risk.ts';
 import { emptySpend, addSpend, judgeRoundBudget, describeSpend, DEFAULT_ROUND_BUDGET, type RoundSpend } from './round_budget.ts';
 import { EntityStore } from './entity.ts';
 import { extractEntityMentions } from './entity_extract.ts';
+import { renderEntityGroups, type EntityGroup } from './entity_inject.ts';
 
 /* ------------------------------------------------------------------ */
 /* 宿主最小接口（不引入任何运行时依赖）                                 */
@@ -382,6 +383,28 @@ export interface CognitionConfig {
  * 开了之后：匹配到技能就把它渲染进 hidden note（动态段，不毁 system prompt 缓存）。
  */
 skillsEnabled?: boolean;
+
+/**
+ * 注入时按实体聚合（UNIFY-01 / D4）。**默认 false。**
+ *
+ * ## 为什么默认关
+ *
+ * **feature-flags（项目）**：`**Safe rollout - Default off.** A new flag's default
+ * is the old behavior. Shipping the code does nothing until you deliberately turn it on.`
+ *
+ * 本项改的是**每轮注入**——改错了所有对话都受影响。所以默认关，
+ * 关掉就完全走原路径，**不产生任何差异**。
+ *
+ * ## 为什么「可能更差」是真实风险
+ *
+ * **EventSocraticKG（ACL 2026）**：`The same 15k tokens are enough to answer more
+ * often when they hold **events** than when they hold **entity summaries**
+ * (8.1% refusals against 14.8%)`。
+ *
+ * 我们的 `TemporalFact` 更像事件/命题，不是实体摘要。所以按实体聚合
+ * **可能反而把不相关的凑一起**。开之前应该先 A/B 对比，不能只看「看起来整齐」。
+ */
+entityAggregation?: boolean;
   /**
    * 是否开启工具条件注册（TOOLS-01）。默认 true。
    *
@@ -673,6 +696,7 @@ function normalizeConfig(raw: unknown): ResolvedConfig {
     // CTX-13：默认关闭，见 CognitionConfig.contextNotesEnabled 的注释
     contextNotesEnabled: config.contextNotesEnabled === true,
     skillsEnabled: config.skillsEnabled === true,
+    entityAggregation: config.entityAggregation === true,
     // TOOLS-01：默认开
     conditionalTools: config.conditionalTools !== false,
     // FEED-05：默认开（显式 false 才关）。原来叫 reflectWaitAb，A/B 已删
@@ -2425,6 +2449,29 @@ installToolGate();
       // 而 hitTopicId 由 lastUserText 的主题匹配得出。用户换个话题 → 命中主题变 →
       // 命中的准则条数变 → 这一句变 → 整段 systemText 变 → prompt cache 每轮失效。
       // 恰恰是 CTX-02 要消灭的东西，从后门漏回来了。
+      // —— UNIFY-01 D4：按实体聚合（默认关）——
+      //
+      // 默认关的依据：feature-flags（项目）`Safe rollout - Default off`。
+      // 关掉时不执行抽取、不查记忆、不拼任何东西——完全走原路径。
+      let entityBlock = '';
+      if (config.entityAggregation) {
+        try {
+          const mentions = extractEntityMentions(lastUserText);
+          const groups: EntityGroup[] = [];
+          for (const m of mentions) {
+            const entity = entityStore.findByName(m.name);
+            if (entity === undefined) continue;
+            const facts = memory.recallByEntity(entity.id, 5);
+            if (facts.length === 0) continue;
+            groups.push({ entityId: entity.id, name: entity.canonical, facts });
+          }
+          entityBlock = renderEntityGroups(groups, 350);
+        } catch {
+          // fail-safe：聚合出错就当没开（不影响注入的其他部分）
+          entityBlock = '';
+        }
+      }
+      
       const fallback =
         ruleIds.length > 0
           ? '（有工作准则通过隐藏注记注入；若没看到，可用 cognition_recall 按主题查。）'
@@ -2434,7 +2481,7 @@ installToolGate();
       // （CTX-02 的账；CLM 原文 `re-prefilling after in-the-middle edits`）。
       const noteText =
         config.contextNotesEnabled && lastSessionId !== null ? contextNotes.render(lastSessionId, 300) : '';
-      const playbookAndDynamic = withAssumptions(withWiki + sourceHint + pragmaticHint + skillHint + noteText);
+      const playbookAndDynamic = withAssumptions(entityBlock + withWiki + sourceHint + pragmaticHint + skillHint + noteText);
       const stableOnly = withStance(withGaps(fallback));
       const emittedIds = [...ruleIds];
       return {

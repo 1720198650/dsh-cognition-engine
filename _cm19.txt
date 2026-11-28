@@ -1,0 +1,78 @@
+feat(UNIFY-01/D4): 按实体聚合注入（默认关）+ assertedBy 自动填
+
+## 支撑
+
+**支持它的**：
+**VLDB Workshop 2026《How Much Structure Should Agentic Graph Memory Build》**：
+  `**lightweight entity-centric memory often dominate richer construction on the
+   quality-cost frontier**`
+→ 但关键词是 **lightweight**——不要搞重的图结构，只是「把同一个东西的信息放一起」。
+
+**SpectRAG（arXiv:2610.36991）**：
+  `diversity-aware selection under a **token-budget constraint**`
+→ 聚合要考虑多样性，不能全塞一个实体。所以最多聚 2 个实体。
+
+**反对它的**（这条更重要）：
+**EventSocraticKG（ACL 2026）**：
+  `The same 15k tokens are enough to answer more often when they hold **events** than
+   when they hold **entity summaries** (8.1% refusals against 14.8%)`
+→ **「事件」比「实体摘要」有效**。我们的 TemporalFact 更像事件/命题，
+  不是实体摘要。**所以按实体聚合可能反而把不相关的凑一起。**
+
+**怎么做才安全**：
+**feature-flags（项目）**：`**Safe rollout - Default off.** A new flag's default is
+   the old behavior. Shipping the code does nothing until you deliberately turn it on.`
+   + `Ops / kill switch`
+**GitLab Feature Flags**：`Data corruption, stability degradation, performance
+   degradation, and security issues may occur if you enable a feature that's
+   disabled by default.`
+
+## 实现
+
+src/memory.ts
+  recallByEntity(entityId, limit)  按实体查活的记忆，validFrom 倒序
+  entityCoverage()                 统计有多少记忆挂了实体（迁移进度）
+
+src/entity_inject.ts（新增）
+  EntityGroup { entityId, name, facts }
+  renderEntityGroups(groups, maxChars=350)
+  上限 MAX_ENTITY_GROUPS=2 / FACTS_PER_GROUP=3 / FACT_PREVIEW_CHARS=60
+
+src/index.ts
+  配置 entityAggregation?: boolean（**默认 false**）
+  解析 entityAggregation: config.entityAggregation === true
+  开启时：抽实体 → findByName → recallByEntity → renderEntityGroups
+  **fail-safe**：聚合出错就当没开
+  拼进 dynamicText（entityBlock + withWiki + sourceHint + ...）
+
+src/tools.ts
+  **assertedBy 引擎自动填**（kind='agent' + agentId），不靠模型传
+  derivedFrom 让模型可以显式传（它知道依据哪几条原文）
+
+## 为什么 assertedBy 自动填
+
+依据 W3C PROV：`records who asserted the lineage` / `accountable assertion`。
+模型不知道自己的 id（agentId 是宿主给的），而且这是**引擎该负责的溯源**，
+不是模型的职责。
+
+kind 固定 'agent'：走到这里说明是通过工具写的。
+「用户亲口说的」靠 source: 'user' 表达——那是**内容来源**，不是**断言者**。
+
+## 测试（583 全过，新增 10 条）
+
+  recallByEntity 只返回活着的 / 空 id 返回空 / entityCoverage 比例 /
+  **renderEntityGroups 分组渲染** / **只聚 MAX_ENTITY_GROUPS 个（多样性）** /
+  空组返回空 / 长内容截断 / 预算上限 /
+  **[默认关] 源码断言必须是 === true 不能是 !== false** / assertedBy 能存
+
+## 诚实边界
+
+- **entityAggregation 默认 false，所以这个功能现在完全不生效**。
+  开之前必须先 A/B 对比（EventSocraticKG 的证据说明它可能更差）
+- **没有 A/B 框架**：现在只能手工改配置对比，没有自动分流
+- **聚合块不参与预算裁剪**：拼进 dynamicText 后可能让总长度超 700，
+  挤压 wiki/sourceHint。**开着用要先观察注入长度**
+- recallByEntity 按 validFrom 排序，不按相关度——同实体下没分高低
+- 繁体写法会是独立实体（D1 遗留）
+- **D5（迁移脚本）还没做**：238 条老记忆的 entityId 全是 undefined，
+  entityCoverage 现在应该是 0%

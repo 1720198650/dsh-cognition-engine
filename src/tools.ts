@@ -209,6 +209,29 @@ export function createTools(deps: ToolDeps) {
         // MEM-21：衰减倍率原样透传（ingest 里会夹回 1-10）。
         ...(typeof input.decay === 'number' ? { decay: input.decay } : {}),
         ...(sealed === undefined ? {} : { rawId: sealed }),
+        // UNIFY-01：断言者**引擎自动填**，不靠模型传。
+        //
+        // 依据 W3C PROV："records who asserted the lineage" / "accountable assertion"。
+        //
+        // 为什么自动填而不是让模型传：模型不知道自己的 id（agentId 是宿主给的），
+        // 而且这是**引擎该负责的溯源**，不是模型的职责。
+        //
+        // kind 固定 'agent'：走到这里说明是通过工具写的，行为主体是 agent。
+        // 「用户亲口说的」靠 `source: 'user'` 表达（那是**内容来源**，不是**断言者**）。
+        assertedBy: {
+          kind: 'agent',
+          ...(agentId === undefined ? {} : { id: agentId }),
+        },
+        // derivedFrom 让模型可以显式传（它知道依据哪几条原文）
+        ...(Array.isArray(input.derivedFrom)
+          ? {
+              derivedFrom: {
+                observationIds: (input.derivedFrom as unknown[]).filter(
+                  (x): x is string => typeof x === 'string',
+                ),
+              },
+            }
+          : {}),
         scope: scopeValue,
         ...(scopeValue === 'session' && agentId !== undefined ? { sessionId: agentId } : {}),
       } as IngestInputLike);

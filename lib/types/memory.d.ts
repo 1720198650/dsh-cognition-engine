@@ -821,6 +821,32 @@ export declare class TemporalMemoryStore {
      * 让 `cognition_state` 报出一个永远降不下来的数字。
      */
     conflicts(): Conflict[];
+    /**
+     * 按实体查记忆（UNIFY-01 / D4）。
+     *
+     * ## 为什么要这个
+     *
+     * 注入时想把「同一个实体的所有信息放一起」——但 `recall()` 是按**内容相似度**排的，
+     * 不按实体。
+     *
+     * 所以需要这个：给定 `entityId`，返回挂在它下面的所有**当前有效**记忆。
+     *
+     * ## 排序
+     *
+     * 按 `validFrom` 倒序（新的在前），同时间按 `importance` 倒序。
+     * **不按打分排**——同实体下不该再分高低，它们说的是同一件事的不同方面。
+     *
+     * ## 只返回活着的
+     *
+     * 已删除 / 已被取代 / 已归档的不返回——跟 `conflicts()` 的原则一致。
+     */
+    recallByEntity(entityId: string, limit?: number): TemporalFact[];
+    /** 统计：有多少记忆挂了实体（UNIFY-01 迁移进度）。 */
+    entityCoverage(): {
+        total: number;
+        withEntity: number;
+        ratio: number;
+    };
     stats(): MemoryStats;
     /**
      * 手动修正一条记忆：内容、主题、录入时间、有效状态。
