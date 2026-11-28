@@ -1,0 +1,66 @@
+feat(FEED-02): 技能库冷启动——手工加 5 条真实流程
+
+## 问题
+
+技能库空着，pick 永远没候选；propose 要 2 条相似轨迹，但轨迹也是空的。
+**两条空管道互相等对方先有数据。**
+
+## 支撑
+
+**Knowledge Graph Cold Start（Zenodo）**：
+  `crossing the initial adoption threshold is arguably the single hardest practical
+   problem in the entire architecture`
+  `The bootstrap strategy ... defines the minimum viable artifact`
+  → 「初始采纳门槛是最难的」，解法是「先做最小可用产物」。
+
+**Harness 知识沉淀实践（网易）**：
+  `所有产出条目初始 maturity 为 draft，后续工作流的执行会逐步验证和提升它们`
+  → 直接对应我们的 alpha=1/beta=1（成功率 0.5 = draft）+ recordOutcome 提升。
+
+**Voyager**：
+  `pick a task just above current capability — the exploration sweet spot`
+  → 技能要有难度梯度，不能全是复杂流程。
+
+## 一个不能照搬的先例（要说清）
+
+**lythoskill 的 Seed Bootstrap Pattern**：给一条 governance skill，
+它能自己发现、添加、链接其他所有技能——听起来正是我们想要的「元技能」。
+
+**但我们做不到**：它的种子是可执行代码，我们的技能是自然语言步骤，
+不能执行、不能浏览目录、不能发现新技能。冷启动必须手工。
+
+## 加了 5 条（3~7 步，有梯度）
+
+  改代码后验证        3 步   tsc → test → 看输出
+  发版流程            6 步   从准则 ctxt-00001 展开成六步
+  插件功能开发        6 步   查支撑 → 改 → 测 → deploy → 重启 → commit
+  相片文档整理        7 步   从 AGENTS.md 的完整流程
+  论文研究并入计划    7 步   抓全文 → 提取 → 对照 → 排期 → 落证据
+
+全部 pulls=0 / successRate=0.5（Beta(1,1) 先验 = draft）。
+
+**每条的步骤都有出处**（AGENTS.md / 准则本 / 证据文档），不是编的。
+
+## 验证：5/5 中，0 误匹配
+
+  「这次要发版了」          → 发版流程 (0.33)
+  「照片整理成相片素材」     → 相片文档整理 (1.00)
+  「论文研究并入升级计划」   → 论文研究并入计划 (1.00)
+  「给插件加个新功能」       → 插件功能开发 (0.67)
+  「刚改完代码帮我验证」     → 改代码后验证 (0.67)
+  「今天天气不错」           → 无匹配
+
+pick 的行为也对：
+  任务「给我这个插件加个新功能」→ 插件功能开发
+  理由「还只被用过 0 次（低于 warm-up 门槛 3）——先补齐探索，不按均值赌」
+
+这正是 FEED-02 想要的：5 条都是 0 次，bandit 先轮流探索，不按 0.5 均值随机挑。
+
+## 诚实边界
+
+- 5 条全是 draft（pulls=0），**没被用过一次，对不对完全未知**
+- 没验证「用了技能之后做得更好」——要等真用几次攒数据
+- 匹配用关键词覆盖，7 步和 3 步的技能对同一任务可能都给 0.67，
+  此时靠 bandit 的 warm-up 区分而不是「哪个更合适」——**已知的粗粒度问题**
+- **skillsEnabled 默认 false**，这 5 条现在不会被自动注入。
+  要生效得开配置，或靠 cognition_skill match 主动查
