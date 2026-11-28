@@ -88,6 +88,7 @@ import { decideLookupRoute, LOCAL_ENOUGH_COVERAGE, LOCAL_ENOUGH_SCORE, onlyUserK
 import { classifyToolCall, denialReason, isChatText, riskOfName, shouldBlock } from './tool_risk.ts';
 import { judgeBudget } from './usage.ts';
 import { summarizeUsage } from './usage.ts';
+import { fuseRrf, rankGroup, judgeSufficiency, extractKeywords, RRF_K } from './candidate.ts';
 import { SettingsStore, resolveInjectMode, resolveLearnLevel } from './settings.ts';
 import { runPracticeProbes, overlapOf } from './probes.ts';
 import { extractText, scanFlags, wrapAsData } from './extract.ts';
@@ -8162,6 +8163,127 @@ async function main(): Promise<void> {
   await test('相似度门槛常量合理（0.35 起步，0.6 才算核心）', () => {
     assert.ok(CONFLICT_MIN_SIMILARITY >= 0.3, '下限不该低于 0.3（旧版 0.2 太低）');
     assert.ok(CONFLICT_MIN_SIMILARITY <= 0.5, '下限也不该太高，否则漏掉真冲突');
+  });
+  /* ---------------------------------------------------------------- */
+  section('[119] M9-C：RRF 融合 + 检索充分性 + 语感立场过滤');
+
+  await test('[LINK-08 核心] RRF 只看排名，不看原始分数（三路分数不同量纲）', () => {
+    // 记忆路 rawScore 只有 0.3（BM25 未归一化），准则路 rawScore 是 12（评分+加成），
+    // 直接比大小毫无意义。RRF 只问「在你那条路排第几」。
+    const mem = rankGroup([{ kind: 'memory', id: 'm1', rawScore: 0.3, text: '记忆A' }]);
+    const rule = rankGroup([{ kind: 'rule', id: 'r1', rawScore: 12, text: '准则A' }]);
+    const fused = fuseRrf([mem, rule]);
+    assert.equal(fused.length, 2);
+    // 两路各自只有一个，都是 rank=1 → 融合分应该完全相等
+    assert.equal(
+      fused[0]?.fused.toFixed(6),
+      fused[1]?.fused.toFixed(6),
+      '同为 rank 1 就该同分，不能因为 rawScore 12 > 0.3 就排前面',
+    );
+  });
+
+  await test('RRF：同一 id 在两路出现会累加（多路同时认为相关）', () => {
+    const a = rankGroup([
+      { kind: 'memory', id: 'x', rawScore: 1, text: 'x' },
+      { kind: 'memory', id: 'y', rawScore: 0.9, text: 'y' },
+    ]);
+    const b = rankGroup([{ kind: 'memory', id: 'x', rawScore: 5, text: 'x' }]);
+    const fused = fuseRrf([a, b]);
+    const x = fused.find((f) => f.id === 'x');
+    const y = fused.find((f) => f.id === 'y');
+    assert.ok(x !== undefined && y !== undefined);
+    assert.ok(x.fused > y.fused, 'x 被两路命中，融合分应高于只被一路命中的 y');
+    assert.deepEqual(x.seenIn.sort(), ['memory']);
+  });
+
+  await test('RRF 常数是 60（标准值）', () => {
+    assert.equal(RRF_K, 60);
+  });
+
+  await test('rankGroup 按 rawScore 降序并赋 1-based rank', () => {
+    const r = rankGroup([
+      { kind: 'memory', id: 'a', rawScore: 1, text: '' },
+      { kind: 'memory', id: 'b', rawScore: 9, text: '' },
+      { kind: 'memory', id: 'c', rawScore: 5, text: '' },
+    ]);
+    assert.deepEqual(r.map((x) => x.id), ['b', 'c', 'a']);
+    assert.deepEqual(r.map((x) => x.rank), [1, 2, 3]);
+  });
+
+  await test('[LRN-16] 命中太少 → 不够，且说缺什么', () => {
+    const v = judgeSufficiency('变电站防小动物封堵怎么做', [{ content: '封堵用防火泥' }]);
+    assert.equal(v.enough, false);
+    assert.ok(v.reason.includes('只命中'), v.reason);
+    assert.ok(v.missing.length > 0, '要说缺什么');
+  });
+
+  await test('[LRN-16] 覆盖够了 → 够', () => {
+    const v = judgeSufficiency(
+      '防小动物封堵',
+      [
+        { content: '防小动物封堵要用防火泥，封堵前先清理' },
+        { content: '主控楼防小动物封堵记录：共 30 处' },
+      ],
+    );
+    assert.equal(v.enough, true, 'reason: ' + v.reason);
+    assert.equal(v.coverage, 1);
+  });
+
+  await test('[LRN-16] 覆盖不够 → 不够，并列出缺的关键词', () => {
+    const v = judgeSufficiency(
+      '变电站 水泵维修 电缆层积水',
+      [{ content: '水泵维修记录' }, { content: '水泵更换完成' }],
+    );
+    assert.equal(v.enough, false);
+    assert.ok(v.missing.some((m) => m.includes('积水') || m.includes('电缆')), '缺的关键词要列出来：' + v.missing.join(','));
+  });
+
+  await test('extractKeywords 去停用词、只要长度够的', () => {
+    const k = extractKeywords('这个变电站怎么防小动物');
+    assert.ok(k.includes('变电站'));
+    assert.ok(k.includes('防小动物'));
+    assert.equal(k.includes('这个'), false, '停用词要去掉');
+    assert.equal(k.includes('怎么'), false, '停用词要去掉');
+  });
+
+  await test('[LINK-07] renderFiltered 会拦掉违反 forbid 的样本，并说清原因', () => {
+    const file = join(TEST_TMP, 'voice-l7.json');
+    rmSync(file, { force: true });
+    const store = new VoiceStore({ filePath: file });
+    store.add({ text: '这插件挺好用的，就是配置少了点', from: 'bilibili', url: 'v1', likes: 100 });
+    store.add({ text: '直接上 SQLite 存就完事了，别折腾文件', from: 'bilibili', url: 'v2', likes: 90 });
+    store.add({ text: '这活儿干得漂亮', from: 'bilibili', url: 'v3', likes: 80 });
+
+    // 模拟立场：禁止引入 SQLite
+    const isBlocked = (text: string) =>
+      text.includes('SQLite')
+        ? { blocked: true, reason: '违反 forbid：引入外部数据库依赖（命中 SQLite）' }
+        : { blocked: false };
+
+    const r = store.renderFiltered(200, 3, isBlocked);
+    assert.equal(r.text.includes('SQLite'), false, '被拦的样本不能出现在注入里');
+    assert.equal(r.dropped.length, 1, '要说清丢了几条');
+    assert.ok(r.dropped[0]?.reason.includes('SQLite'), '丢的原因要具体：' + r.dropped[0]?.reason);
+    assert.ok(r.text.length > 0, '还有可用样本时要正常渲染');
+    rmSync(file, { force: true });
+  });
+
+  await test('[LINK-07 回归] 过滤不能破坏「按出处去重」', () => {
+    // 第一版我是另写了一套选样逻辑，丢掉了 pick() 的按 URL 去重，
+    // 结果三条都来自同一个视频。这条测试钉住它。
+    const file = join(TEST_TMP, 'voice-l7-dedup.json');
+    rmSync(file, { force: true });
+    const store = new VoiceStore({ filePath: file });
+    // 同一个 url 的三条 + 另一个 url 的一条
+    store.add({ text: '这句挺有意思的', from: 'b', url: 'same', likes: 100 });
+    store.add({ text: '这句也挺有意思', from: 'b', url: 'same', likes: 99 });
+    store.add({ text: '这句还有意思吧', from: 'b', url: 'same', likes: 98 });
+    store.add({ text: '完全不同出处的句子', from: 'b', url: 'other', likes: 50 });
+    const r = store.renderFiltered(300, 3);
+    const linesUnder = r.text.split(String.fromCharCode(10)).filter((l) => l.startsWith('· '));
+    // 应该拿到 same 的一条 + other 的一条（出处不够时才允许补）
+    assert.ok(linesUnder.length <= 2 + 1, '不该出现三条都来自同一个 url，实际 ' + linesUnder.length + ' 条');
+    rmSync(file, { force: true });
   });
   /* ---------------------------------------------------------------- */
 

@@ -53,11 +53,49 @@ export declare class VoiceStore {
      *
      * 全挑长句会让我说话变啰嗦，全挑同一个视频会变成那个圈子的腔调。
      */
-    pick(count?: number): VoiceSample[];
+    pick(count?: number, isBlocked?: (text: string) => boolean): VoiceSample[];
     /**
      * 渲染注入段：只给样本，不给"规则"。
      *
      * 写成规则（"说话要短"）就是套话，等于没说；给真句子才是锚。
      */
     render(maxChars?: number, count?: number): string;
+    /**
+     * 带**立场过滤**的渲染（LINK-07）。
+     *
+     * ## 为什么要过滤
+     *
+     * 语感样本是从外部语料抓的（漫游线），可能包含违反 {@link StanceItem.kind} 为
+     * `forbid` 的内容。**注入前必须拦掉**，否则等于引擎自己在教模型违规。
+     *
+     * ## 依据：sepia（项目）的做法
+     *
+     * > `a direct conflict between a persona move and the venue register is **surfaced**...`
+     * >
+     * > `name both rules in the report and **leave the choice to the user**`
+     * >
+     * > `the conflict is reported as **Persona cost:**`
+     *
+     * **关键不是「过滤掉就算」，是「说清因为哪条规则丢了什么」。**
+     * 静默丢弃会让人以为语料不够，实际是被规则挡了。
+     *
+     * ## 为什么不改 render 的签名
+     *
+     * 已有调用方拿的是 `string`。加参数改返回类型会破坏它们。
+     * 所以新增这个方法，老的 `render()` 转调它、只取 `.text`。
+     *
+     * @param maxChars 注入上限
+     * @param count 最多给几条
+     * @param isBlocked 返回 `{ blocked, reason }`。不传就不过滤。
+     */
+    renderFiltered(maxChars?: number, count?: number, isBlocked?: (text: string) => {
+        blocked: boolean;
+        reason?: string;
+    }): {
+        text: string;
+        dropped: Array<{
+            text: string;
+            reason: string;
+        }>;
+    };
 }

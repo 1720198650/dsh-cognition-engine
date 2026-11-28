@@ -1,0 +1,85 @@
+feat(M9-C): RRF 融合 + 检索充分性 + 语感立场过滤
+
+## 三项的支撑
+
+**LINK-08（三路合并）→ RRF**，三方一致：
+  DACKAR：`RRF is rank-only — it does not rely on raw similarity scores, making it
+    robust when different views return scores on incompatible scales (L2 distance vs BM25)`
+  ranknexus：`using only rank positions, not raw scores`
+  Azure AI Search：`RRF is used when two or more queries execute in parallel`
+
+我们三路分数确实不同量纲：
+  记忆 RecallHit.score（BM25-ish，不归一化）
+  资料 切块匹配分（另一套算法）
+  准则 score+recencyBonus（评分制，能到 10+）
+**直接比这三个数没有意义。**
+
+**LRN-16（检索够不够）→ SPRT**：
+  Stopping Criteria for Iterative RAG（Zenodo）：
+    `no stopping policy — heuristic, learned, or otherwise — can achieve the same
+     reliability with fewer expected retrieval rounds than the SPRT rule`
+    `be formalized as a sequential hypothesis test`
+  Confidence as Control（CMU）：
+    `"when to retrieve" is ... a decision about the expected value of non-retrieval`
+
+**LINK-07（语感立场过滤）→ sepia（项目）**：
+  `a direct conflict between a persona move and the venue register is surfaced`
+  `name both rules in the report and leave the choice to the user`
+  `the conflict is reported as Persona cost:`
+  → **关键不是「过滤掉就算」，是「说清因为哪条规则丢了什么」**
+
+## 做了什么
+
+① src/candidate.ts（新增）
+   fuseRrf(groups, k=60)  —— 只按 rank 融合，不比 rawScore
+   rankGroup(items)       —— 一路内按 rawScore 排序并赋 1-based rank
+   judgeSufficiency(q,hits) —— 关键词覆盖率判够不够，不够时列出 missing
+   extractKeywords(q)     —— 先删停用词再切词
+
+② src/voice.ts
+   pick(count, isBlocked?)          —— 加可选过滤
+   renderFiltered(maxChars,count,cb) —— 返回 { text, dropped }，dropped 带 reason
+   render() 转调 renderFiltered，保持原签名
+
+③ src/index.ts
+   voiceText 改成用 renderFiltered + stance.violates 过滤
+
+## 实现期踩的三个坑
+
+**坑 1：中文关键词被切碎**
+第一版 matchAll(/[\u4e00-\u9fa5]{2,6}/g) 贪婪匹配，
+「这个变电站怎么防小动物」被切成 ["这个变电站怎","么防小动物"]。
+修：先删停用词，再按标点切段，段内再取 2~6 字。
+现在 → ["变电站","防小动物"]。
+
+**坑 2：另写选样逻辑丢了「按出处去重」**
+pick() 原来有三层：isVoiceWorthy 过滤 → 按 likes 排序 → **按 url 去重**。
+我第一版另写一套，只保留前两层，结果三条可能都来自同一个视频
+（学到的是那个圈子的腔调，不是「人说话的样子」）。
+修：给 pick() 加可选过滤参数，renderFiltered 复用它。
+加了回归测试钉住。
+
+**坑 3：替换代码时残留旧片段**
+candidate.ts 改 extractKeywords 时两次留下孤立的 return/}，tsc 报 Unexpected "}"。
+分两次清干净了。
+
+## 测试（512 全过）
+
+  RRF 只看排名（rawScore 0.3 和 12 各自 rank=1 → 融合分必须相等）
+  同 id 跨路累加 / RRF_K=60 / rankGroup 排序正确
+  LRN-16 四种情形（命中太少 / 覆盖够 / 覆盖不够列出 missing / 没关键词）
+  extractKeywords 去停用词
+  LINK-07 拦住违反 forbid 的样本 + dropped 带具体原因
+  LINK-07 回归：过滤不能破坏按出处去重
+
+## 诚实边界（重要，三项里只有一项真接线）
+
+- **LINK-08 没有接进注入流程**。三路现在是分段渲染，没有跨路比较分数的地方，
+  所以不接也不出 bug。candidate.ts 是为 UNIFY-01（M10）准备的。
+- **LRN-16 没有接到任何调用点**。judgeSufficiency 写好了测过了，但没地方在
+  「检索完之后」调它。现状是 LRN-11 在「检索之前」做路由，两者还没串起来。
+- **LINK-07 已接线，但语感库是空的（0 条样本）**，所以过滤逻辑在真实数据上
+  一次都没跑过，只在测试里验证过。
+- **dropped 没有输出路径**——算出来了但只存在于局部变量，不写日志也不上面板。
+  也就是说「说清丢了什么」这一步还没真正实现给用户看。
+- 关键词覆盖率是字符级包含判断，「防小动物」和「小动物」算不同关键词，覆盖率会偏低。

@@ -2174,8 +2174,29 @@ installToolGate();
     const isChatTalk = isChatText(lastUserText);
     // 语感样本：放在立场之后。只给句子，不给规则——规则会变成套话。
     // 闲聊时才注入（CTX-12）。
-    const voiceText =
-      config.voiceMaxChars <= 0 || !isChatTalk ? '' : voice.render(config.voiceMaxChars, 3);
+    // LINK-07：注入前用立场（forbid）过滤语感样本。
+    //
+    // 为什么必须过滤：语感样本从外部语料抓（漫游线），可能包含违反 must-not 的内容。
+    // 不过滤等于引擎自己在教模型违规。
+    //
+    // 依据 sepia（项目）：`a direct conflict between a persona move and the venue register
+    // is **surfaced**` / `the conflict is reported as **Persona cost:**`
+    // —— 关键不是「过滤掉就算」，是**说清因为哪条规则丢了什么**。
+    //
+    // 静默丢弃会让人以为语料不够，实际是被规则挡了。所以 dropped 留下来能查。
+    const voiceResult =
+      config.voiceMaxChars <= 0 || !isChatTalk
+        ? { text: '', dropped: [] as Array<{ text: string; reason: string }> }
+        : voice.renderFiltered(config.voiceMaxChars, 3, (text) => {
+            const v = stance.violates(text);
+            return v.violates
+              ? {
+                  blocked: true,
+                  reason: `违反 forbid「${v.rule?.text ?? '?'}」（命中「${v.word ?? '?'}」）`,
+                }
+              : { blocked: false };
+          });
+    const voiceText = voiceResult.text;
     const withStance = (text: string): string => {
       const head = [stanceText, voiceText].filter((part) => part.length > 0).join('\n\n');
       return head.length === 0 ? text : `${head}\n\n${text}`;
