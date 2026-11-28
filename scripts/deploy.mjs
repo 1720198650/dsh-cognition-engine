@@ -169,22 +169,45 @@ if (!CHECK_ONLY && !NO_INSTALL) {
   if (existsSync(INSTALLED)) {
     rmSync(INSTALLED, { recursive: true, force: true });
   }
-  const pnpm = join(
-    process.env.DSH_INSTALL_DIR ?? 'D:/dsh-data/dsh/resources/app.asar/dsh/node_modules/@deepseek-ai/dsh',
-    '..', '..', '..', 'runtime', 'primary-runtime', 'dependencies', 'pnpm', 'dist', 'pnpm.mjs',
-  );
-  if (existsSync(pnpm)) {
+
+  // 找 pnpm：DSH 自带一份，位置在 <resources>/runtime/primary-runtime/dependencies/pnpm/dist/pnpm.mjs
+  //
+  // 第一次写这个脚本时踩过：我按 DSH_INSTALL_DIR（.../app.asar/dsh/node_modules/@deepseek-ai/dsh）
+  // 往上三级再拼 runtime，结果拼到了 app.asar 里面的虚拟路径，永远不存在。
+  // 正确做法是从路径里的 `app.asar` 截断，拿到 resources 目录。
+  const findPnpm = () => {
+    const installDir = process.env.DSH_INSTALL_DIR ?? '';
+    const candidates = [];
+    if (installDir.includes('app.asar')) {
+      const resources = installDir.split('app.asar')[0];
+      candidates.push(join(resources, 'runtime', 'primary-runtime', 'dependencies', 'pnpm', 'dist', 'pnpm.mjs'));
+    }
+    candidates.push(
+      'D:/dsh-data/dsh/resources/runtime/primary-runtime/dependencies/pnpm/dist/pnpm.mjs',
+      join(process.env.USERPROFILE ?? '', 'AppData', 'Local', 'pnpm', 'pnpm.cjs'),
+    );
+    for (const c of candidates) {
+      if (c.length > 0 && existsSync(c)) return c;
+    }
+    return '';
+  };
+
+  const pnpm = findPnpm();
+  if (pnpm.length > 0) {
+    info(`用 pnpm: ${pnpm}`);
     try {
       execFileSync(process.execPath, [pnpm, 'install'], { cwd: PROFILE, stdio: 'pipe', encoding: 'utf8' });
     } catch (e) {
-      fail(`pnpm install 失败：${String(e.stdout ?? e.message).slice(0, 400)}`);
+      const out = String(e.stdout ?? '') + String(e.stderr ?? '') + String(e.message ?? '');
+      fail(`pnpm install 失败：${out.slice(0, 400)}`);
     }
   } else {
-    info('没找到 pnpm，尝试 npm install');
+    info('没找到 DSH 自带的 pnpm，退回 npm install');
     try {
       execFileSync('npm', ['install'], { cwd: PROFILE, stdio: 'pipe', encoding: 'utf8', shell: true });
     } catch (e) {
-      fail(`npm install 失败：${String(e.stdout ?? e.message).slice(0, 400)}`);
+      const out = String(e.stdout ?? '') + String(e.stderr ?? '') + String(e.message ?? '');
+      fail(`npm install 失败：${out.slice(0, 400)}`);
     }
   }
   ok('安装完成');

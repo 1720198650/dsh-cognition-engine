@@ -88,6 +88,30 @@ export declare const SKILL_MATCH_MIN_COVERAGE = 0.3;
 /** 从成功轨迹提议技能时，两条轨迹的最低相似度。 */
 export declare const SKILL_MERGE_SIMILARITY = 0.85;
 /**
+ * 只用弱成功轨迹（implicitOk）时，提议技能的最低条数。
+ *
+ * **为什么弱信号要 3 条而不是 2 条**（FEED-01）：
+ *
+ * **Graft**（项目先例）：`a STRONG candidate always wins over a WEAK candidate`，
+ * 而且 `a WEAK hit requires more vector similarity than a STRONG hit because it
+ * gets less lexical/CE confirmation`——**弱信号需要更高门槛**。
+ *
+ * **MeRL（Google, ICML 2019）**：从未指定（没区分有意义的成功和偶然的成功）
+ * 的反馈里会学到**虚假的正反馈**，导致奖励黑客。
+ *
+ * 所以：strong 图 2 条相似；weak 图 3 条相似，且相似度要求更高（{@link WEAK_ONLY_SIMILARITY}）。
+ *
+ * **这是 E3 的工程判断**——论文只说「弱信号要更严」，没给「严多少」。
+ */
+export declare const WEAK_ONLY_MIN_TRACES = 3;
+/**
+ * 只用弱成功轨迹时，合并所需的相似度。
+ *
+ * 比 {@link SKILL_MERGE_SIMILARITY}（0.85）更高：0.92。
+ * 理由同上——弱信号确认更少，需要更强的相似才能认定「是同一套流程」。
+ */
+export declare const WEAK_ONLY_SIMILARITY = 0.92;
+/**
  * 技能库。纯 JSON 单文件，零外部依赖。
  */
 export declare class SkillStore {
@@ -162,6 +186,7 @@ export declare class SkillStore {
         id: string;
         task: string;
         steps: readonly string[];
+        strength?: 'strong' | 'weak';
     }>): Array<{
         name: string;
         trigger: string;

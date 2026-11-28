@@ -103,6 +103,32 @@ export const SKILL_MATCH_MIN_COVERAGE = 0.3;
 export const SKILL_MERGE_SIMILARITY = 0.85;
 
 /**
+ * 只用弱成功轨迹（implicitOk）时，提议技能的最低条数。
+ *
+ * **为什么弱信号要 3 条而不是 2 条**（FEED-01）：
+ *
+ * **Graft**（项目先例）：`a STRONG candidate always wins over a WEAK candidate`，
+ * 而且 `a WEAK hit requires more vector similarity than a STRONG hit because it
+ * gets less lexical/CE confirmation`——**弱信号需要更高门槛**。
+ *
+ * **MeRL（Google, ICML 2019）**：从未指定（没区分有意义的成功和偶然的成功）
+ * 的反馈里会学到**虚假的正反馈**，导致奖励黑客。
+ *
+ * 所以：strong 图 2 条相似；weak 图 3 条相似，且相似度要求更高（{@link WEAK_ONLY_SIMILARITY}）。
+ *
+ * **这是 E3 的工程判断**——论文只说「弱信号要更严」，没给「严多少」。
+ */
+export const WEAK_ONLY_MIN_TRACES = 3;
+
+/**
+ * 只用弱成功轨迹时，合并所需的相似度。
+ *
+ * 比 {@link SKILL_MERGE_SIMILARITY}（0.85）更高：0.92。
+ * 理由同上——弱信号确认更少，需要更强的相似才能认定「是同一套流程」。
+ */
+export const WEAK_ONLY_SIMILARITY = 0.92;
+
+/**
  * 技能库。纯 JSON 单文件，零外部依赖。
  */
 export class SkillStore {
@@ -284,9 +310,26 @@ export class SkillStore {
    * 依据是 Huang et al. 2024——没有外部反馈的自学越改越差。
    */
   proposeFromTraces(
-    traces: ReadonlyArray<{ id: string; task: string; steps: readonly string[] }>,
+    traces: ReadonlyArray<{ id: string; task: string; steps: readonly string[]; strength?: 'strong' | 'weak' }>,
   ): Array<{ name: string; trigger: string; steps: string[]; sourceTraceIds: string[] }> {
-    const usable = traces.filter((t) => t.steps.length >= 2);
+    // FEED-01：按强弱给不同门槛。
+    //
+    // strong（用户明确认可）→ 2 条相似即可
+    // weak（只是没被纠正）  → 3 条且相似度 ≥0.92
+    //
+    // 依据见 WEAK_ONLY_MIN_TRACES 的注释：Graft 说弱信号要更高门槛，
+    // MeRL 说未指定反馈会带来虚假正反馈。
+    const strong = traces.filter((t) => (t.strength ?? 'strong') === 'strong' && t.steps.length >= 2);
+    const weak = traces.filter((t) => t.strength === 'weak' && t.steps.length >= 2);
+    // 弱信号够数时也参与，但用更严的阈值（下面按组判定）
+    const usable = weak.length >= WEAK_ONLY_MIN_TRACES ? [...strong, ...weak] : strong;
+    // 只要参与集合里有任何 weak，整个合并就用更严的相似度。
+    //
+    // 为什么是「整组」而不是「逐对」：弱信号的问题是**确认不足**，
+    // 一条 weak 混进 strong 的组里，会让整组的可信度下降——
+    // 按 Graft 的做法（STRONG 优先），有弱就按弱的规矩来。
+    const anyWeak = usable.some((t) => t.strength === 'weak');
+    const threshold = anyWeak ? WEAK_ONLY_SIMILARITY : SKILL_MERGE_SIMILARITY;
     const proposals: Array<{ name: string; trigger: string; steps: string[]; sourceTraceIds: string[] }> = [];
     const used = new Set<number>();
 
@@ -294,10 +337,11 @@ export class SkillStore {
       if (used.has(i)) continue;
       const group = [usable[i]!];
       const base = usable[i]!.steps.join('；');
+      // 组里有 weak 就用更严的相似度（弱信号确认更少）
       for (let j = i + 1; j < usable.length; j += 1) {
         if (used.has(j)) continue;
         const sim = textSimilarity(base, usable[j]!.steps.join('；'));
-        if (sim >= SKILL_MERGE_SIMILARITY) {
+        if (sim >= threshold) {
           group.push(usable[j]!);
           used.add(j);
         }

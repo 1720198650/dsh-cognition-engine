@@ -1,0 +1,81 @@
+feat(FEED-01): 成功信号分级——强认可 2 条即可，弱完成要 3 条且更严
+
+## 为什么
+
+成功轨迹只认「对/没错/就是这样」，全库才 7 条且都在功能上线之前。
+想让它有数据，就得承认「用户没纠正」也是信号——**但这正是最容易出错的地方**。
+
+## 支撑
+
+**MeRL（Google, ICML 2019）《Learning to Generalize from Sparse and Underspecified
+Rewards》**（最直接）：
+  RL 代理需要从稀疏和**未指定（没有区分有意义的成功和偶然的成功）**反馈中学习。
+  由于未指定反馈，代理**会收到虚假的正反馈，导致奖励黑客**。
+
+**Noisy-TV（Zenodo 2026）**：
+  `unpredictable observations can keep receiving high reward even when they teach
+   no stable structure`——不可预测的观测也能持续拿高分。
+
+**Graft（项目先例）**：
+  `a STRONG candidate always wins over a WEAK candidate`
+  `a WEAK hit requires more vector similarity than a STRONG hit because it gets
+   less lexical/CE confirmation`
+
+**Confidence gates memory（Royal Society 2026）**：置信度门控记忆更新。
+
+**我们自己的实测（最硬）**：classifyFeedback v1 把「可以/好的/行/嗯」当确认，
+把 appliedGood 洗白了。代码注释里留着这句话。
+
+## 分级
+
+  strong（conformation：用户明确说对）→ 记轨迹，2 条相似即可提议技能
+  weak  （implicitOk：没纠正、继续说了别的）→ 记轨迹标 weak，喂重复检测，
+          **3 条且相似度 ≥0.92 才可提议技能**
+
+## 关键：没动准则评分那一层
+
+那一层本来就是三级（0.14 之前就做对了）：
+  correction → appliedBad
+  implicitOk → implicitOk（弱正，只防退役）
+  confirmation → appliedGood
+
+FEED-01 只给「成功轨迹」补分级。测试里加了源码断言兜底：
+不许出现 `kind === 'implicitOk' ? 'appliedGood'` 这种映射。
+
+## 实现期修掉的一个逻辑缺陷
+
+第一版「组里有 weak 就用 0.92」，但 groupHasWeak 只看组的第一条，
+混着 strong/weak 的组会判断错。
+
+改成：只要参与集合里有任何 weak，整个合并就用 0.92。
+理由：弱信号的问题是确认不足，一条 weak 混进来就拉低整组可信度。
+
+## 测试
+
+8 条（总数 478 全过）：
+  带 strength 默认 strong / 显式 weak 落盘后读回仍是 weak /
+  [兼容] 老数据补 strong（0.15 之前只有 confirmation 记轨迹，补 strong 是准确的）/
+  [核心] 2 条 weak 不能提议 / 3 条 weak 可以 / 2 条 strong 可以 /
+  弱门槛常量弱于强门槛 / [边界] 源码不许 implicitOk→appliedGood
+
+有一处测试自己写错了：正则匹配到了三元表达式里的相邻词
+（`kind === 'implicitOk' ? 'implicitOk' : 'appliedGood'` 是对的代码）。
+改成只匹配「判 implicitOk 却返回 appliedGood」。
+
+## 顺带：DEPLOY-01 脚本首次实战 + 修了一个 bug
+
+第一次跑 scripts/deploy.mjs 在第 4 步挂了：
+pnpm 路径按 DSH_INSTALL_DIR 上溯三级拼 runtime，拼到了 app.asar 里的虚拟路径。
+
+修：从路径里的 `app.asar` 截断拿 resources 目录，再拼 runtime/primary-runtime/...
+
+再跑全绿：
+  [1/6] build ✅  [2/6] pack 609KB / JSON 无 BOM ✅
+  [3/6] 清缓存 ✅ [4/6] install ✅
+  [5/6] 哈希自检 74/74 一致 ✅
+
+## 诚实边界
+
+两边数据现在都是 0——strong 要用户明确说「对」，weak 要 implicitOk 走通，
+都需要真实对话产生。没验证分级后轨迹质量变好（要长期数据）。
+弱信号的真实噪声率未知（不知道「换话题」里多大比例是真满意）。

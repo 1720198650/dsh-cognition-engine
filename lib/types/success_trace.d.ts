@@ -52,7 +52,42 @@
  * 那是 `successTraceLlm` 开关的事（默认关），不在本文件里。
  */
 /** 单条成功轨迹。 */
+/**
+ * 成功信号的强弱（FEED-01）。
+ *
+ * **weak 的用途有严格边界**：
+ * - ✅ 可以喂「重复工作模式检测」（那只是找重复，不产生奖励）
+ * - ❌ **不能**单独驱动技能生成（需要 strong，或 ≥2 条高度相似的 weak）
+ * - ❌ **不能**影响准则评分（这条在 applyFeedback 里已经保证：implicitOk 只防退役）
+ */
+export type SuccessStrength = 'strong' | 'weak';
 export interface SuccessTrace {
+    /**
+     * 这条轨迹有多可信（FEED-01）。
+     *
+     * - `strong`：用户**明确认可**（「对/没错/就是这样」）
+     * - `weak`：用户**没纠正、继续说了别的**（implicitOk）
+     *
+     * ## 为什么要分级（不是洁癖）
+     *
+     * **MeRL（Google, ICML 2019）《Learning to Generalize from Sparse and
+     * Underspecified Rewards》**：
+     * 从**未指定（没有区分有意义的成功和偶然的成功）**的反馈里学习，
+     * 代理**会收到虚假的正反馈，导致奖励黑客**。
+     *
+     * **Noisy-TV**（Zenodo 2026）：`unpredictable observations can keep receiving
+     * high reward even when they teach no stable structure`——不可预测的观测也能持续拿高分。
+     *
+     * **Graft**（项目先例）：`a STRONG candidate always wins over a WEAK candidate`，
+     * 而且 `a WEAK hit requires more vector similarity than a STRONG hit because it
+     * gets less lexical/CE confirmation`——**弱信号需要更高门槛**。
+     *
+     * ## 我们自己的教训（最硬的一条）
+     *
+     * `classifyFeedback` 早期把「可以/好的/行/嗯」当确认，**把 appliedGood 洗白了**。
+     * 所以「没被纠正」这种信号**只能当弱证据**，绝不能让它驱动准则评分。
+     */
+    strength: SuccessStrength;
     id: string;
     at: number;
     sessionId: string;
@@ -118,6 +153,8 @@ export declare class SuccessTraceStore {
         answer: string;
         approval: string;
         ruleIds: readonly string[];
+        /** 这条轨迹有多可信。不传按 strong 处理（老调用方语义不变）。 */
+        strength?: SuccessStrength;
     }): SuccessTrace | undefined;
     /** 最近的几条（新的在前）。 */
     recent(limit?: number): SuccessTrace[];

@@ -1,4 +1,4 @@
-﻿import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 /**
  * src/test.ts — 单元测试（Mock 测试，无网络、无数据库）
@@ -15,7 +15,7 @@ import { join, resolve } from 'node:path';
 import { TemporalMemoryStore, bm25Score, buildBm25Stats, clampDecayScale, contentHash, cosine, isCurrent, lcsSimilarity, textSimilarity, tokenize } from './memory.ts';
 import { extractSteps, MAX_TRACES, SuccessTraceStore } from './success_trace.ts';
 import { selectArm, updateArm, posteriorSpread, sampleBeta, sampleGamma } from './bandit.ts';
-import { SkillStore, matchScore, MAX_SKILLS } from './skill.ts';
+import { SkillStore, matchScore, MAX_SKILLS, WEAK_ONLY_MIN_TRACES, WEAK_ONLY_SIMILARITY } from './skill.ts';
 import { detectRepeatedPatterns, sharedKeywordsOf } from './repeat_pattern.ts';
 import { isRealUserText } from './user_text.ts';
 import { buildContrast, CONTRAST_MAX_TURN_GAP, renderContrastBlock } from './contrast.ts';
@@ -7741,6 +7741,126 @@ async function main(): Promise<void> {
     const t = new SuccessTraceStore({ filePath: join(base, 'traces.json') });
     assert.equal(t.count(), 0);
     rmSync(base, { recursive: true, force: true });
+  });
+  /* ---------------------------------------------------------------- */
+  section('[115] FEED-01：成功信号分级（强认可 vs 弱完成）');
+
+  await test('SuccessTrace 带 strength，默认 strong', () => {
+    const file = join(TEST_TMP, 'feed-strength.json');
+    rmSync(file, { force: true });
+    const store = new SuccessTraceStore({ filePath: file });
+    const t = store.record({
+      sessionId: 's1', turn: 1,
+      task: '把照片整理成相片文档',
+      answer: '- 按水印时间排序\n- 按部位配对',
+      approval: '对',
+      ruleIds: [],
+    });
+    assert.equal(t?.strength, 'strong', '不传 strength 时默认 strong（老调用方语义不变）');
+    rmSync(file, { force: true });
+  });
+
+  await test('显式传 weak 能存下来，且落盘后读回仍是 weak', () => {
+    const file = join(TEST_TMP, 'feed-weak.json');
+    rmSync(file, { force: true });
+    const store = new SuccessTraceStore({ filePath: file });
+    store.record({
+      sessionId: 's1', turn: 2,
+      task: '发版前跑完六步',
+      answer: '- 卸载验证\n- 兼容性检查\n- 发布',
+      approval: '继续',
+      ruleIds: [],
+      strength: 'weak',
+    });
+    const store2 = new SuccessTraceStore({ filePath: file });
+    const back = store2.recent(1)[0];
+    assert.equal(back?.strength, 'weak', '重开后仍是 weak');
+    rmSync(file, { force: true });
+  });
+
+  await test('[兼容] 老数据没有 strength 字段 → 补成 strong', () => {
+    // 0.15.0 之前只有 confirmation 才记轨迹，所以补 strong 是准确的，不是猜的
+    const file = join(TEST_TMP, 'feed-legacy.json');
+    rmSync(file, { force: true });
+    const now = Date.now();
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        traces: [{
+          id: 'suc-legacy', at: now, sessionId: 's', turn: 1,
+          task: '老数据里的任务', answer: '老数据里的输出',
+          approval: '对', ruleIds: [], steps: [],
+          // 故意没有 strength
+        }],
+      }),
+      'utf8',
+    );
+    const store = new SuccessTraceStore({ filePath: file });
+    const back = store.recent(1)[0];
+    assert.equal(back?.strength, 'strong', '老数据补成 strong');
+    rmSync(file, { force: true });
+  });
+
+  await test('[核心] 弱信号不够数时不能单独驱动技能生成', () => {
+    // MeRL：未指定反馈会带来虚假正反馈。Graft：WEAK 需要更高门槛。
+    const file = join(TEST_TMP, 'feed-propose-weak.json');
+    rmSync(file, { force: true });
+    const store = new SkillStore({ filePath: file });
+    const steps = ['按水印时间排序', '按部位配对', '写标题'];
+    // 只有 2 条 weak → 低于 WEAK_ONLY_MIN_TRACES(3) → 不该提议
+    const two = store.proposeFromTraces([
+      { id: 't1', task: '整理 11.27 照片', steps, strength: 'weak' },
+      { id: 't2', task: '整理 11.24 照片', steps, strength: 'weak' },
+    ]);
+    assert.equal(two.length, 0, '2 条弱轨迹不该提议技能，实际 ' + two.length);
+    rmSync(file, { force: true });
+  });
+
+  await test('弱信号够 3 条时才可以', () => {
+    const file = join(TEST_TMP, 'feed-propose-weak3.json');
+    rmSync(file, { force: true });
+    const store = new SkillStore({ filePath: file });
+    const steps = ['按水印时间排序', '按部位配对', '写标题'];
+    const three = store.proposeFromTraces([
+      { id: 't1', task: '整理 11.27 照片', steps, strength: 'weak' },
+      { id: 't2', task: '整理 11.24 照片', steps, strength: 'weak' },
+      { id: 't3', task: '整理 11.20 照片', steps, strength: 'weak' },
+    ]);
+    assert.equal(three.length, 1, '3 条弱轨迹可以提议，实际 ' + three.length);
+    rmSync(file, { force: true });
+  });
+
+  await test('强信号 2 条就够（比弱信号门槛低）', () => {
+    const file = join(TEST_TMP, 'feed-propose-strong.json');
+    rmSync(file, { force: true });
+    const store = new SkillStore({ filePath: file });
+    const steps = ['跑完整测试', '卸载验证', '发布'];
+    const two = store.proposeFromTraces([
+      { id: 't1', task: '发一次版', steps, strength: 'strong' },
+      { id: 't2', task: '再发一次版', steps, strength: 'strong' },
+    ]);
+    assert.equal(two.length, 1, '2 条强轨迹就该提议，实际 ' + two.length);
+    rmSync(file, { force: true });
+  });
+
+  await test('弱信号门槛常量符合 Graft 的精神（弱 > 强）', () => {
+    // Graft: 'a WEAK hit requires more vector similarity than a STRONG hit
+    assert.ok(WEAK_ONLY_MIN_TRACES > 2, '弱信号要更多条数，实际 ' + WEAK_ONLY_MIN_TRACES);
+    assert.ok(WEAK_ONLY_SIMILARITY > 0.85, '弱信号要更高相似度，实际 ' + WEAK_ONLY_SIMILARITY);
+  });
+
+  await test('[边界] 弱轨迹不能影响准则评分（那一层在 applyFeedback 里保证）', () => {
+    // 这条测的是设计意图：implicitOk 映射到 implicitOk，不是 appliedGood。
+    // 我们没法在这里直接调 applyFeedback（它在 index.ts 内部），
+    // 所以用「源码里不许出现 implicitOk → appliedGood」来兜底。
+    const src = readFileSync('src/index.ts', 'utf8');
+    // ⚠️ 不能简单搜「同一行里同时出现两个词」——三元表达式天然会把它们放一行：
+    //   kind === 'implicitOk' ? 'implicitOk' : 'appliedGood'
+    // 这是对的（implicitOk 走 implicitOk，其他才走 appliedGood）。
+    // 要匹配的是「判 implicitOk 却返回 appliedGood」这种错误映射。
+    const bad = /kind === 'implicitOk'\s*\?\s*'appliedGood'/.test(src);
+    assert.equal(bad, false, 'implicitOk 绝不能映射到 appliedGood');
   });
   /* ---------------------------------------------------------------- */
 
