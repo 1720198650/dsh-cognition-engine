@@ -110,6 +110,7 @@ import {
   ReflectionWorker,
   extractContradictions,
 } from './reflection.ts';
+import { extractEntityMentions, MAX_MENTIONS_PER_TEXT } from './entity_extract.ts';
 import { costSensitiveThreshold, ProactiveGate } from './proactive.ts';
 import { LongHorizonTaskManager } from './task_manager.ts';
 
@@ -8855,6 +8856,119 @@ async function main(): Promise<void> {
     console.log('    [实测] ' + hit + '/' + short.length + ' 个简称认出来了');
     assert.ok(hit >= 4, '至少认出 4/5，实际 ' + hit);
     rmSync(file, { force: true });
+  });
+  /* ---------------------------------------------------------------- */
+  section('[125] UNIFY-01 D3：写入时自动抽实体 + 三个新字段');
+
+  await test('[核心] 抽取器能认出真实站名和设备', () => {
+    const m1 = extractEntityMentions('梧岗220kV变防小动物封堵，32 组前后配对');
+    assert.ok(m1.some((x) => x.name.includes('梧岗220kV变')), '要认出站名：' + m1.map((x) => x.name).join(','));
+
+    const m2 = extractEntityMentions('#2主变102开关及1021刀闸清扫');
+    assert.ok(m2.length >= 2, '要认出设备：' + m2.map((x) => x.name).join(','));
+  });
+
+  await test('[实测发现] 抽到就挖掉，避免抽垃圾', () => {
+    // 踩过：『创业110kV变电动大门』——STATION 抽到『创业110kV变』后，
+    // PLACE 又从剩余文本抽出『变电动大门』。
+    const m = extractEntityMentions('创业110kV变电动大门故障排查');
+    assert.equal(m.length, 1, '只该抽出一个，实际：' + m.map((x) => x.name).join(',') );
+    assert.ok(m[0]?.name.includes('创业110kV变'));
+  });
+
+  await test('[实测发现] 通用房间名不算独立实体', () => {
+    // 每个站都有「高压室」，当实体会让所有站的高压室合并成一个。
+    const m = extractEntityMentions('10kV高压室风机更换，换风机5个');
+    assert.equal(m.length, 0, '通用房间名不该抽：' + m.map((x) => x.name).join(','));
+  });
+
+  await test('无关内容抽不出实体', () => {
+    assert.equal(extractEntityMentions('这个插件的配置项太少了').length, 0);
+    assert.equal(extractEntityMentions('今天天气不错').length, 0);
+    assert.equal(extractEntityMentions('').length, 0);
+  });
+
+  await test('一条记忆最多挂几个实体（上限）', () => {
+    assert.ok(MAX_MENTIONS_PER_TEXT >= 1 && MAX_MENTIONS_PER_TEXT <= 5);
+    const many = extractEntityMentions('创业110kV变 梧岗220kV变 塘南110kV变 小蓝220kV变 梦山500kV变');
+    assert.ok(many.length <= MAX_MENTIONS_PER_TEXT, '不能超上限，实际 ' + many.length);
+  });
+
+  await test('[核心] TemporalFact 支持 entityId/assertedBy/derivedFrom', () => {
+    const store = new TemporalMemoryStore({ now: () => 10_000 });
+    const f = store.ingest({
+      content: '带实体的记忆',
+      subject: '测试',
+      entityId: 'ent-abc123',
+      assertedBy: { kind: 'user', id: 'tce' },
+      derivedFrom: { observationIds: ['vrb-1', 'vrb-2'] },
+    });
+    assert.equal(f.entityId, 'ent-abc123');
+    assert.deepEqual(f.assertedBy, { kind: 'user', id: 'tce' });
+    assert.deepEqual(f.derivedFrom, { observationIds: ['vrb-1', 'vrb-2'] });
+  });
+
+  await test('[核心] 不传 entityId 时自动抽', () => {
+    const extracted: string[] = [];
+    const store = new TemporalMemoryStore({
+      now: () => 10_000,
+      onExtractEntities: (content) => {
+        extracted.push(content);
+        return ['ent-auto'];
+      },
+    });
+    const f = store.ingest({ content: '梧岗220kV变封堵', subject: '测试' });
+    assert.equal(f.entityId, 'ent-auto', '该用自动抽的');
+    assert.equal(extracted.length, 1, '回调要被调一次');
+  });
+
+  await test('显式传的 entityId 优先于自动抽', () => {
+    const store = new TemporalMemoryStore({
+      now: () => 10_000,
+      onExtractEntities: () => ['ent-auto'],
+    });
+    const f = store.ingest({ content: 'x', subject: '测试', entityId: 'ent-explicit' });
+    assert.equal(f.entityId, 'ent-explicit', '显式传的优先');
+  });
+
+  await test('[核心] fail-safe：抽实体抛异常不能挡住写入', () => {
+    // 依据 dsh-mneme：`LLM 抽取器 ... fail-safe`
+    const store = new TemporalMemoryStore({
+      now: () => 10_000,
+      onExtractEntities: () => { throw new Error('抽实体挂了'); },
+    });
+    const f = store.ingest({ content: '抽实体挂了也要能存', subject: '测试' });
+    assert.ok(f.id.length > 0);
+    assert.equal(store.get(f.id)?.content, '抽实体挂了也要能存');
+    assert.equal(f.entityId, undefined, '抽失败就没有实体，不编一个');
+  });
+
+  await test('[兼容] 老数据没有这三个字段也不影响', () => {
+    const store = new TemporalMemoryStore({ now: () => 10_000 });
+    const f = store.ingest({ content: '老式记忆', subject: '测试' });
+    assert.equal(f.entityId, undefined);
+    assert.equal(f.assertedBy, undefined);
+    assert.equal(f.derivedFrom, undefined);
+    // 关键：recall 仍然正常
+    assert.ok(store.recall('老式记忆').length > 0);
+  });
+
+  await test('落盘再 restore，三字段不丢', () => {
+    const store = new TemporalMemoryStore({ now: () => 10_000 });
+    store.ingest({
+      content: '要重开的记忆',
+      subject: '测试',
+      entityId: 'ent-xyz',
+      assertedBy: { kind: 'agent' },
+      derivedFrom: { observationIds: ['vrb-9'] },
+    });
+    const raw = [...store.all()]; // all() 返回 readonly，restore 要可变数组
+    const store2 = new TemporalMemoryStore({ now: () => 10_000 });
+    (store2 as unknown as { restore: (f: unknown[]) => void }).restore(raw);
+    const back = store2.all().find((x) => x.content === '要重开的记忆');
+    assert.equal(back?.entityId, 'ent-xyz');
+    assert.equal(back?.assertedBy?.kind, 'agent');
+    assert.deepEqual(back?.derivedFrom?.observationIds, ['vrb-9']);
   });
   /* ---------------------------------------------------------------- */
 

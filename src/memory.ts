@@ -172,6 +172,48 @@ export interface TemporalFact {
    * content 冒充（Personal Understanding：`no summary ever poses as the user's words`）。
    */
   rawId?: string;
+
+  /**
+   * 这条命题说的是哪个实体（UNIFY-01）。
+   *
+   * **为什么要从 `subject` 换成实体**：`subject` 是字符串分类（`资料:审批规则`），
+   * 不是实体。M9-B 实测后果：232 条记忆检出 221 处「冲突」，**没有一处是真的**——
+   * 因为「同 subject」只说明「同分类」，不说明「说同一件事」。
+   *
+   * 依据 caura `contradiction_detector.py`：
+   * `same_subject: true **ONLY when ... refer to the SAME real-world entity**`
+   *
+   * **可选**：抽不出来就是 undefined（D3 的抽取是正则粗抽，覆盖率有限）。
+   */
+  entityId?: string;
+
+  /**
+   * 谁断言的（UNIFY-01）。
+   *
+   * **跟 `source` 的区别**：`source` 是**类别**（user/agent/imported），
+   * 这个是**具体身份**（哪个 agent / 哪个人）。
+   *
+   * 依据 **W3C PROV for LLM Context**：
+   * `From provenance content to **accountable assertion**` /
+   * `records **who asserted** the lineage`
+   *
+   * 依据 **CIDOC CRM** 的 reification 模型（E13 Attribute Assignment）：
+   * 把「断言」本身变成实体，才能记录「谁在什么活动中断言了什么」。
+   */
+  assertedBy?: { kind: 'user' | 'agent' | 'imported'; id?: string };
+
+  /**
+   * 从哪些观察推出来的（UNIFY-01）。
+   *
+   * **跟 `rawId` 的区别**：`rawId` 是 1:1 的「关联的原文」，
+   * 这个是「**依据哪几条观察得出的结论**」——一条命题可能由多条观察合成。
+   *
+   * 为什么需要：没有它，就无法在观察被证伪时**连坐撤销命题**。
+   *
+   * 依据 **Zenodo**（数据表示的本质）：`defer proposition formation`——
+   * 不急着下结论，也就意味着「结论的依据要能追溯」。
+   */
+  derivedFrom?: { observationIds?: string[] };
 }
 
 /**
@@ -261,6 +303,12 @@ export interface IngestInput {
    * as the user's words`）。
    */
   rawId?: string;
+  /** 实体 id（UNIFY-01）。不传就自动抽（正则粗抽）。 */
+  entityId?: string;
+  /** 谁断言的（UNIFY-01）。不传就是 undefined。 */
+  assertedBy?: { kind: 'user' | 'agent' | 'imported'; id?: string };
+  /** 从哪些观察推出来的（UNIFY-01）。 */
+  derivedFrom?: { observationIds?: string[] };
 }
 
 /**
@@ -456,6 +504,18 @@ export interface MemoryOptions {
     /** OPS-02：为什么改 */
     reason?: string;
   }) => void;
+
+  /**
+   * 从记忆内容里抽实体 id（UNIFY-01 / D3）。
+   *
+   * **为什么是回调而不是直接依赖 `EntityStore`**：
+   * memory.ts 不该知道实体怎么存（那是 entity.ts 的事）。
+   * 传一个函数进来，memory 只管「调它、拿到 id、挂上去」。
+   *
+   * **必须 fail-safe**——依据 dsh-mneme 的做法（`LLM 抽取器 ... fail-safe`）：
+   * 抽实体失败绝不能挡住记忆写入。调用方要自己 try/catch，这里也会兜一层。
+   */
+  onExtractEntities?: (content: string) => string[];
 }
 
 const DEFAULT_HALF_LIFE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -824,6 +884,8 @@ export class TemporalMemoryStore {
   private readonly halfLifeMs: number;
   private readonly idPrefix: string;
   private readonly onEvent: MemoryOptions['onEvent'];
+  /** UNIFY-01 D3：从内容抽实体 id。fail-safe（失败不影响写入）。 */
+  private readonly onExtractEntities?: (content: string) => string[];
   /** 同主题自动取代阈值；<=0 关闭。 */
   private readonly autoSupersedeThreshold: number;
   private seq = 0;
@@ -833,6 +895,7 @@ export class TemporalMemoryStore {
     this.halfLifeMs = options.halfLifeMs ?? DEFAULT_HALF_LIFE_MS;
     this.idPrefix = options.idPrefix ?? 'mem';
     this.onEvent = options.onEvent;
+    this.onExtractEntities = options.onExtractEntities;
     this.autoSupersedeThreshold = options.autoSupersedeThreshold ?? DEFAULT_AUTO_SUPERSEDE_THRESHOLD;
   }
 
@@ -941,6 +1004,23 @@ export class TemporalMemoryStore {
       return { ...existing, onConflictTriggered: false };
     }
 
+    // UNIFY-01：自动抽实体（D3）。
+    //
+    // 依据 openclaw-hybrid-memory 的 Issue #154：
+    // `Currently, graph edges are only created when the agent explicitly calls
+    // memory_link.` —— 指望模型主动挂实体，实践中不可靠。所以写入时自动抽。
+    //
+    // **fail-safe**：依据 dsh-mneme（`fail-safe`），抽失败绝不能挡住写入。
+    let autoEntityId: string | undefined;
+    if (input.entityId === undefined && this.onExtractEntities !== undefined) {
+      try {
+        const ids = this.onExtractEntities(content);
+        autoEntityId = ids[0];
+      } catch {
+        /* 抽实体失败 = 没有实体，不影响写入 */
+      }
+    }
+
     const fact: TemporalFact = Object.freeze({
       id: `${this.idPrefix}-${++this.seq}-${hash.slice(0, 6)}`,
       subject,
@@ -982,6 +1062,10 @@ export class TemporalMemoryStore {
           }),
       // MEM-19：原文关联（可选）
       ...(input.rawId === undefined ? {} : { rawId: input.rawId }),
+      // UNIFY-01：实体（自动抽的优先，显式传的覆盖）
+      ...((input.entityId ?? autoEntityId) === undefined ? {} : { entityId: input.entityId ?? autoEntityId }),
+      ...(input.assertedBy === undefined ? {} : { assertedBy: input.assertedBy }),
+      ...(input.derivedFrom === undefined ? {} : { derivedFrom: input.derivedFrom }),
     });
 
     this.facts.set(fact.id, fact);
@@ -2005,6 +2089,10 @@ export class TemporalMemoryStore {
         ...(raw.decay === undefined ? {} : { decay: clampDecayScale(raw.decay) }),
         // MEM-19：原文关联（可选）
         ...(raw.rawId === undefined ? {} : { rawId: raw.rawId }),
+        // UNIFY-01：实体（restore 时从 raw 读）
+        ...(raw.entityId === undefined ? {} : { entityId: raw.entityId }),
+        ...(raw.assertedBy === undefined ? {} : { assertedBy: raw.assertedBy }),
+        ...(raw.derivedFrom === undefined ? {} : { derivedFrom: raw.derivedFrom }),
       });
       this.facts.set(fact.id, fact);
       this.tokens.set(fact.id, tokenize(this.indexText(fact)));

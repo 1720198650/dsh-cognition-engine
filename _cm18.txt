@@ -1,0 +1,89 @@
+feat(UNIFY-01/D3): 写入时自动抽实体 + TemporalFact 加三字段
+
+## 支撑
+
+**openclaw-hybrid-memory 的 Issue #154（项目）**——最直接指出问题：
+  `**Graph: Auto-linking entities at write time**`
+  `When a fact is stored, **automatically identify mentioned entities** ...
+   removing the requirement for the agent to manually call memory_link.`
+  `**Currently, graph edges are only created when the agent explicitly calls memory_link.**`
+→ 指望模型主动挂实体，实践中不可靠，必须在写入时自动抽。
+
+**Mem++（arXiv:2610.02002）**：
+  `**At ingest**, Mem++ extracts entity-relation triples **with a language model**`
+→ 它在 ingest 时抽（跟我们一样），但**用 LM**（我们零依赖用不了）。
+  反面教训：`Triples carry no date` —— 它抽的三元组没有时间，我们是双时态的。
+
+**dsh-mneme（同生态项目）**：`LLM 抽取器（... + **fail-safe**）` → 抽取失败不能挡写入。
+
+**AWS Glue Schema**：`BACKWARD ... when you need to add optional fields`
+→ 加可选字段向后兼容，老数据不用迁移。
+
+## 零依赖的抽取方案
+
+src/entity_extract.ts（新增）
+  四类模式（都要求明确后缀/结构，不乱抽）：
+    STATION  {中文2-6}{数字}kV变      创业110kV变
+    DEVICE   #?{数字}号{主变|开关|刀闸}  #2主变 / 102开关
+    MODEL    {大写2+}{-数字}           PM-170
+    PLACE    {中文2-6}{楼|室|层|沟|站|厅} 主控楼
+  黑名单（通用房间名）：高压室/主控室/电缆层/电缆沟/集控站/...
+  上限：一条记忆最多挂 MAX_MENTIONS_PER_TEXT(3) 个
+
+## 实测踩的两个坑（都改了）
+
+**坑 1：从剩余文本重复抽，产生垃圾**
+  『创业110kV变电动大门故障排查』
+  → STATION 抽到「创业110kV变」后，PLACE 又从剩余文本抽出「变电动大门」。
+  修：**每抽到一类就把它从可匹配文本里挖掉**（换成空格）。
+  现在只抽出一个「创业110kV变」。
+
+**坑 2：通用房间名不该当实体**
+  『10kV高压室风机更换』→ 抽出「高压室」
+  但每个站都有高压室，合并成一个就错了——**它是类型，不是实例**。
+  修：通用房间名进黑名单。现在抽出空（对的）。
+
+## TemporalFact 加三字段
+
+  entityId     这条命题说哪个实体（自动抽，或显式传）
+  assertedBy   { kind, id } 具体断言者（source 只是类别）
+  derivedFrom  { observationIds } 从哪几条观察推出来的
+               跟 rawId 的区别：rawId 是 1:1 关联，derivedFrom 是「依据」
+               没有它就无法在观察被证伪时连坐撤销命题
+
+## 接线
+
+src/memory.ts
+  MemoryOptions.onExtractEntities（回调，**不直接依赖 EntityStore**）
+  ingest 里调它，fail-safe（try/catch，失败就是没有实体）
+  restore 里从 raw 读回三字段
+src/index.ts
+  创建 EntityStore（cognition-entities.json，放 dataDir()）
+  extractEntityIds 回调（抽 → resolve → 返回 id）
+
+## 端到端验证
+
+  『梧岗220kV变防小动物封堵』    → ent-b4867857d76a（梧岗220kV变）
+  『创业110kV变电动大门故障排查』 → ent-b55caaba63d6（创业110kV变）
+  『这个插件的配置项太少了』      → 无（对的）
+  『#2主变102开关清扫』          → ent-b29d0579b34a（#2主变）
+  实体库 4 个（place 2 / thing 2）
+
+## 测试（573 全过，新增 11 条）
+
+  抽取真实站名和设备 / **[实测发现] 抽到就挖掉避免垃圾** /
+  **[实测发现] 通用房间名不算实体** / 无关内容抽不出 / 上限 /
+  **TemporalFact 三字段** / **不传时自动抽** / 显式传优先 /
+  **[核心] fail-safe：抽实体抛异常不能挡写入** / 老数据兼容 / 落盘 restore 不丢
+
+踩了两个自己的错：import 插进了多行 import 中间；测试里 readonly 数组传给可变参数。
+
+## 诚实边界
+
+- **正则粗抽，覆盖率有限**：只能认「有明确后缀」的词。像「珠江变」这种
+  （不带电压）抓不到，因为 `{中文}{数字}kV变` 要求有数字
+- **只挂第一个实体**（最长匹配优先），一条记忆提到多个实体时其余丢掉
+- **`assertedBy` / `derivedFrom` 还没有工具入口**——字段有了，
+  但 `cognition_remember` 还没暴露参数，**现在是死字段**（D4 补）
+- 没跑真实 238 条记忆的迁移（D5 的事）
+- 繁体写法会成独立实体（D1 遗留）

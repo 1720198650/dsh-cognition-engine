@@ -97,6 +97,8 @@ import { READ_FAILURE_OP, UNAVAILABLE_MARK, unavailableLine } from './read_failu
 import { classifyToolCall, denialReason, isChatText, shouldBlock } from './tool_risk.ts';
 import type { ToolCallKind } from './tool_risk.ts';
 import { emptySpend, addSpend, judgeRoundBudget, describeSpend, DEFAULT_ROUND_BUDGET, type RoundSpend } from './round_budget.ts';
+import { EntityStore } from './entity.ts';
+import { extractEntityMentions } from './entity_extract.ts';
 
 /* ------------------------------------------------------------------ */
 /* 宿主最小接口（不引入任何运行时依赖）                                 */
@@ -1073,9 +1075,39 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
     }
     return parts.join('\n\n');
   };
+  // —— UNIFY-01：实体层 ——
+  //
+  // 放在 memory 之前创建，因为 memory 的 onExtractEntities 要用它。
+  //
+  // 文件放 dataDir()（`~/.dsh/cognition-engine/`），跟代码目录分开——
+  // 这是 v0.9.1 / v0.10.0 两次「清理临时产物误删用户数据」换来的规矩。
+  const entityStore = new EntityStore({ filePath: join(dataDir(), 'cognition-entities.json') });
+  
+  /**
+   * 把一段内容里的实体提及解析成实体 id。
+   *
+   * **fail-safe**：任何异常都返回空数组——依据 dsh-mneme 的 `fail-safe`，
+   * 抽实体失败绝不能挡住记忆写入。
+   */
+  const extractEntityIds = (content: string): string[] => {
+    try {
+      const mentions = extractEntityMentions(content);
+      const ids: string[] = [];
+      for (const m of mentions) {
+        const { entity } = entityStore.resolve({ name: m.name, kind: m.kind });
+        if (!ids.includes(entity.id)) ids.push(entity.id);
+      }
+      return ids;
+    } catch {
+      return [];
+    }
+  };
+  
   const memory = new TemporalMemoryStore({
     halfLifeMs: config.decayHalfLifeHours * HOUR_MS,
     onEvent: (event) => audit.append(event),
+    // UNIFY-01 D3：写入时自动抽实体（fail-safe）
+    onExtractEntities: extractEntityIds,
   });
   /**
    * GUARD-02：把 `admissionRules.transient` 落到 memory。
