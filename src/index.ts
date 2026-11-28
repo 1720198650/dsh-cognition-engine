@@ -88,6 +88,7 @@ import { PlaybookStore } from './playbook.ts';
 import { TopicStore } from './topics.ts';
 import { buildDistillPrompt, parseDistillResult } from './distill.ts';
 import { createBackup, listBackups, pruneBackups, restoreBackup } from './backup.ts';
+import { VerbatimStore, renderVerbatimCitation } from './verbatim.ts';
 import { backupFileBeside, purgeJsonlBySession, redactJsonlFile, validateSessionId, verifyNoSecrets, verifySessionGone } from './purge.ts';
 import { LOG_SECRET_PATTERNS } from './purge.ts';
 import { buildSegmentPrompt, parseSegmentDigest, renderSegment } from './segment.ts';
@@ -900,6 +901,15 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
    * 首次启动种入几条用户自己的话，省得他从空白开始加；每条都能删。
    */
   const stance = new StanceStore({ filePath: join(dataDir(), 'cognition-stance.json') });
+
+  // —— MEM-19：原文封存 ——
+  //
+  // 依据 BPMA（Zenodo）：把记忆当可变事实缓存会让 `provenance is destroyed at
+  // write time`。存了原文才能回查「当时到底怎么说的」，也才能核对摘要有没有写歪。
+  //
+  // 依据 Verbatim（项目）：`stores verbatim source text, derives claims with
+  // pointers to exact spans`——本模块就是那个「指针」的落点。
+  const verbatimStore = new VerbatimStore({ filePath: join(dataDir(), 'cognition-verbatim.jsonl') });
   /**
    * 语感层：从公开讨论学「怎么说」，不学「说什么」。
    *
@@ -5783,6 +5793,39 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
   correctionChainRef = runCorrectionChain;
   route('/cognition-engine/correction/check', (url) => detectCorrection(url.searchParams.get('text') ?? ''));
   route('/cognition-engine/correction/list', (url) => ({ items: readCorrections(Number(url.searchParams.get('limit') ?? 20)) }));
+
+  // —— MEM-19：查原文 ——
+  //
+  // 两个入口：
+  //   ?id=vrb-xxx     直接按原文 id 取
+  //   ?factId=mem-xx  按记忆 id 反查它引用的原文
+  //
+  // **为什么要有这个路由**：原文的唯一价值就是「能核对」。
+  // 存了却查不到，等于没存（Personal Understanding 说的 summary debt）。
+  route('/cognition-engine/verbatim/get', (url) => {
+    const id = url.searchParams.get('id') ?? '';
+    const factId = url.searchParams.get('factId') ?? '';
+    if (id.length > 0) {
+      const record = verbatimStore.get(id);
+      return {
+        found: record !== undefined,
+        record: record ?? null,
+        citation: renderVerbatimCitation(record),
+      };
+    }
+    if (factId.length > 0) {
+      const records = verbatimStore.findByFact(factId);
+      return {
+        found: records.length > 0,
+        records,
+        // 没有原文时明确说没有，不拿 content 冒充原话
+        citation: renderVerbatimCitation(records[0]),
+      };
+    }
+    throw new Error('需要 id（vrb-xxx）或 factId（mem-xxx）');
+  });
+  
+  route('/cognition-engine/verbatim/stats', () => verbatimStore.stats());
   route(
     '/cognition-engine/correction/run',
     async (url, body) => {
@@ -7279,6 +7322,21 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
     config,
     refreshEvidence,
     sedimentObserve: (oldId, newId, reason) => observeSupersedeRef?.(oldId, newId, reason),
+    // MEM-19：封存原文，返回 rawId。
+    //
+    // 失败绝不能挡住写入——原文是「取证材料」，不是记忆本身。
+    sealVerbatim: (v) => {
+      try {
+        const record = verbatimStore.seal({
+          text: v.text,
+          kind: (v.kind === 'user' || v.kind === 'assistant' || v.kind === 'tool' ? v.kind : 'manual'),
+          ...(v.sessionId === undefined ? {} : { sessionId: v.sessionId }),
+        });
+        return record?.id;
+      } catch {
+        return undefined;
+      }
+    },
     gapRecorder: (text, context) => {
       const { gap, duplicate } = gaps.add({ text, ...(context === undefined ? {} : { context }) });
       if (!duplicate) gaps.flush();

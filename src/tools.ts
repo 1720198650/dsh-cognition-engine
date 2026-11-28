@@ -29,6 +29,13 @@ export interface ToolDeps {
   refreshEvidence?: () => void;
   /** 沉积层：一次真实取代发生时调用（旧 id → 新 id）。失败不影响记忆写入。 */
   sedimentObserve?: (oldId: string, newId: string, reason?: string) => void;
+  /**
+   * MEM-19：封存原文，返回 `rawId`（`vrb-xxx`）。
+   *
+   * **为什么由 index.ts 注入而不是 tools.ts 自己 new**：
+   * VerbatimStore 要复用同一个 filePath 和 clock，tools 拿不到 config。
+   */
+  sealVerbatim?: (input: { text: string; kind: string; sessionId?: string }) => string | undefined;
   /** 登记知识缺口。 */
   gapRecorder?: (text: string, context?: string) => { id: string; duplicate: boolean; open: number };
   /** 分项打标。 */
@@ -171,6 +178,22 @@ export function createTools(deps: ToolDeps) {
         supersedes === undefined
           ? memory.similarLive(text, optionalString(input, 'subject'), config.conflictHintThreshold ?? 0.55, 3)
           : [];
+      // MEM-19：写入时封存原文。
+      //
+      // 依据 BPMA（Zenodo）：把记忆当可变事实缓存会让
+      // `provenance is destroyed at write time`——存了原文才能回查、才能核对摘要。
+      //
+      // **这里封的是 `text` 本身**（模型准备写进记忆的那段），不是用户原话。
+      // 原因：工具拿不到「用户原话 ↔ 这条记忆」的确定映射（模型可能把三句话提炼成一条）。
+      // 封 text 至少能保证「写入时的原样」不被后来的修改覆盖。
+      // 真要存用户原话，模型可以显式传 verbatim 参数（见下）。
+      const explicitVerbatim = optionalString(input, 'verbatim');
+      const sealed = deps.sealVerbatim?.({
+        text: explicitVerbatim ?? text,
+        kind: explicitVerbatim === undefined ? 'manual' : 'user',
+        ...(agentId === undefined ? {} : { sessionId: agentId }),
+      });
+
       const fact = memory.ingest({
         content: text,
         source: optionalString(input, 'source') ?? 'agent',
@@ -185,6 +208,7 @@ export function createTools(deps: ToolDeps) {
         importance: isCorrection ? Math.max(0.85, rawImportance ?? 0) : rawImportance,
         // MEM-21：衰减倍率原样透传（ingest 里会夹回 1-10）。
         ...(typeof input.decay === 'number' ? { decay: input.decay } : {}),
+        ...(sealed === undefined ? {} : { rawId: sealed }),
         scope: scopeValue,
         ...(scopeValue === 'session' && agentId !== undefined ? { sessionId: agentId } : {}),
       } as IngestInputLike);

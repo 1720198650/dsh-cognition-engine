@@ -161,6 +161,17 @@ export interface TemporalFact {
    * 不参与 hash（改链不该改变记忆的身份）。
    */
   readonly links?: readonly MemoryLink[];
+  /**
+   * 关联的原文 id（`vrb-xxx`）。MEM-19。
+   *
+   * **为什么需要**：BPMA（Zenodo）指出 `they treat memory as a mutable cache of
+   * extracted facts, so **provenance is destroyed at write time**`。
+   * 存了原文之后，才能回查「当时到底怎么说的」，也才能核对摘要有没有写歪。
+   *
+   * **可选**：0.15.0 之前的记忆没有这个字段，渲染时要标「无原文」而不是拿
+   * content 冒充（Personal Understanding：`no summary ever poses as the user's words`）。
+   */
+  rawId?: string;
 }
 
 /**
@@ -239,6 +250,17 @@ export interface IngestInput {
    * 怎么判断短期/持久**论文没给方法**，所以这里只接受显式值，不自动推断。
    */
   decay?: number;
+  /**
+   * 原文 id（MEM-19）。指向 {@link VerbatimStore} 里封存的原文。
+   *
+   * **为什么需要**：BPMA（Zenodo）指出把记忆当可变事实缓存会让
+   * `provenance is destroyed at write time`。存了原文才能核对摘要有没有写歪。
+   *
+   * **可选**：不传就是没有原文，渲染时标「无原文」，
+   * 不拿 content 冒充原话（Personal Understanding：`no summary ever poses
+   * as the user's words`）。
+   */
+  rawId?: string;
 }
 
 /**
@@ -944,6 +966,8 @@ export class TemporalMemoryStore {
               quote: input.anchor.quote,
             }),
           }),
+      // MEM-19：原文关联（可选）
+      ...(input.rawId === undefined ? {} : { rawId: input.rawId }),
     });
 
     this.facts.set(fact.id, fact);
@@ -1929,6 +1953,8 @@ export class TemporalMemoryStore {
         // MEM-21：老状态文件没有 decay 字段——留 undefined（读时按 1），
         // 有就夹回 [1,10]，防止手改文件塞进 0 或 999。
         ...(raw.decay === undefined ? {} : { decay: clampDecayScale(raw.decay) }),
+        // MEM-19：原文关联（可选）
+        ...(raw.rawId === undefined ? {} : { rawId: raw.rawId }),
       });
       this.facts.set(fact.id, fact);
       this.tokens.set(fact.id, tokenize(this.indexText(fact)));

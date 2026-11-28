@@ -1,0 +1,86 @@
+feat(MEM-19): 原文封存——记忆能回查「当时到底怎么说的」
+
+## 问题和支撑
+
+现状：ingest() 存的是提炼后的事实，原文随即丢掉。
+想回查「当时用户怎么说的」→ 没了；摘要写歪了 → 无从核对。
+
+**BPMA（Zenodo）**——最直接：
+  `they treat memory as a mutable cache of extracted facts, so **provenance is
+   destroyed at write time** and history is destroyed at update time`
+这句话精确描述了我们的现状。
+
+**Verbatim（项目）**：
+  `stores verbatim source text, derives claims with **pointers to exact spans**`
+→ 这就是 rawId 的设计。
+
+**dual-mem（资料库 src-35）**——分层蓝图：
+  `保留 L0 原文 → 生成候选 → JEV 批量裁决 → 追加版本并链接历史`
+  L0_RAW=原始来源证据 / L1_FACT / L2_PROFILE / L3_DERIVED
+  `所有 reconcile 保留原文与版本，通过 is_latest 区分当前表示`
+
+**Personal Understanding（项目）**——硬约束：
+  `no summary ever poses as the user's words`
+  `Summary debt accounting — legacy material that lost its source is labeled`
+
+**From Verbatim to Gist（ACL 2026）**：平时用 gist，`only when decision uncertainty
+is high` 才 drill down 到 verbatim。
+
+**lost in compaction（Zenodo）**：`The bottleneck is attention capacity, not
+compression quality ... adding more preserved summaries dilutes attention`
+
+**Deeper Can Be Better（NeurIPS 2026）**：`Summarization order can determine which
+facts summaries retain` → 摘要必然丢信息，原文是唯一补偿。
+
+## 实现
+
+① src/verbatim.ts（新增）
+   VerbatimRecord { id: vrb-<hash12>, at, kind, text, hash, factIds, sessionId?, turn? }
+   VerbatimStore.seal()   —— 按 hash 去重，多条记忆共用一段原文
+   findByFact()           —— 按记忆 id 反查
+   renderVerbatimCitation() —— 没有原文时**明确说没有**，不拿 content 冒充
+
+② src/memory.ts
+   TemporalFact.rawId?: string
+   IngestInput.rawId?: string
+   ingest / restore 两处构造都带上
+
+③ src/tools.ts
+   ToolDeps.sealVerbatim 注入点
+   cognition_remember 新增 verbatim 参数
+   ingest 前封存
+
+④ src/index.ts
+   创建 VerbatimStore（cognition-verbatim.jsonl）
+   注入 sealVerbatim（失败不影响写入）
+   新增路由：
+     GET /cognition-engine/verbatim/get?id=vrb-xxx
+     GET /cognition-engine/verbatim/get?factId=mem-xx
+     GET /cognition-engine/verbatim/stats
+
+## 设计取舍
+
+- 单独 JSONL，不塞 state.json（否则 state 膨胀到几 MB 每次全读）
+- 上限 500 条，超出淘汰最旧——原文是「取证材料」不是「资产」
+- 单条上限 4000 字，超了截断但 **hash 算截断前的**（去重仍有效）
+- 原文不进注入，只在查询时取（lost in compaction：加摘要反而稀释注意力）
+
+## 测试（522 全过）
+
+  封存取回 / 同 hash 去重（两条记忆共用一段原文只存一份）/
+  按 factId 反查 / 超长截断+去重仍有效 / 超上限淘汰 / 空文本不存 /
+  **没有原文时明确说没有，不拿 content 冒充原话** /
+  有原文时标明来源类型 / 落盘再读回字段完整 /
+  TemporalFact 支持 rawId（不传就没有，不能编）
+
+## 诚实边界
+
+- **text 封的是「模型准备写进记忆的那段」，不是用户原话**。工具拿不到
+  「用户原话 ↔ 这条记忆」的确定映射。要存原话得模型显式传 verbatim——它会不会传未知
+- 老记忆（0.15 之前）没有 rawId，查原文返回「无原文」。这是诚实的，
+  但不能认为那些记忆没出处——只是我们没存
+- **没有「从原文自动派生记忆」的路径**。dual-mem 是「先存原文→生成候选→裁决」，
+  我们是「模型直接写记忆→顺手封存」，**顺序反了**，所以原文不参与生成，只用于事后核对
+- 上限 500 会淘汰：被淘汰的记忆 rawId 指不到东西，查询返回「无原文」不报错（有意的降级）
+- 没验证「存了原文之后纠正质量变好」——这次产出是「能查」，不是「变准」
+- 路由要重启才生效，只在单元测试里验证了 store 行为

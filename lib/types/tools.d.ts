@@ -18,6 +18,17 @@ export interface ToolDeps {
     refreshEvidence?: () => void;
     /** 沉积层：一次真实取代发生时调用（旧 id → 新 id）。失败不影响记忆写入。 */
     sedimentObserve?: (oldId: string, newId: string, reason?: string) => void;
+    /**
+     * MEM-19：封存原文，返回 `rawId`（`vrb-xxx`）。
+     *
+     * **为什么由 index.ts 注入而不是 tools.ts 自己 new**：
+     * VerbatimStore 要复用同一个 filePath 和 clock，tools 拿不到 config。
+     */
+    sealVerbatim?: (input: {
+        text: string;
+        kind: string;
+        sessionId?: string;
+    }) => string | undefined;
     /** 登记知识缺口。 */
     gapRecorder?: (text: string, context?: string) => {
         id: string;
