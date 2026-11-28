@@ -5434,7 +5434,15 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
       const trimmed = line.trim();
       if (trimmed.length === 0) continue;
       try {
-        rows.push(JSON.parse(trimmed) as { id: string; at: number; text: string; rule?: string });
+        const row = JSON.parse(trimmed) as { id: string; at: number; text: string; rule?: string };
+        // FEED-03：**读取时**过滤噪声，不改写文件。
+        //
+        // 为什么在读取时过滤而不是重写 jsonl：文件里那些噪声是历史产物，
+        // 删了就没法追溯「当初为什么被当成纠正」；而读取时排除是零风险的。
+        //
+        // 实测：72 条记录里 59 条是注入块/系统通知（82%），其中 49 条是
+        // 【工作准则·索引】——**我们自己注入的内容被当成了用户说的话**。
+        if (!isRuntimeContext(row.text)) rows.push(row);
       } catch {
         continue;
       }

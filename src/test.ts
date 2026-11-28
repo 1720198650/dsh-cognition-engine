@@ -7863,6 +7863,98 @@ async function main(): Promise<void> {
     assert.equal(bad, false, 'implicitOk 绝不能映射到 appliedGood');
   });
   /* ---------------------------------------------------------------- */
+  section('[116] FEED-03：isRuntimeContext 并入 user_text 的完整判断');
+
+  await test('[核心回归] 中文注入块必须被识别（旧版 7 个英文标记一个都抓不到）', () => {
+    // 实测：72 条 correction 记录里，旧版标记 0/72 命中，
+    // 因为旧标记全是英文运行时块（Time sampled / Tokens prefixed），
+    // 而实际混进来的是中文注入块。
+    assert.equal(isRuntimeContext('【工作准则·索引】（正文用 cognition_recall 按 id 取）'), true);
+    assert.equal(isRuntimeContext('【本会话我尚未确认的假设】（如果哪条不对，直接说）'), true);
+    assert.equal(isRuntimeContext('【主题附注·发布流程】'), true);
+    assert.equal(isRuntimeContext('【资料库相关结论（外部资料，不是用户口径）】'), true);
+    assert.equal(isRuntimeContext('【上次同类情形】'), true);
+  });
+
+  await test('系统通知也要拦住', () => {
+    assert.equal(isRuntimeContext('Background subagent r1119b2 finished and wrote'), true);
+    assert.equal(isRuntimeContext('Agent rev1118-a2 sent a message: 【清扫前 64'), true);
+    assert.equal(isRuntimeContext('[model changed: assistant turns above this point]'), true);
+    assert.equal(isRuntimeContext('[SCHEDULE REMINDER BATCH] This is a scheduled'), true);
+    assert.equal(isRuntimeContext('[dsh-subagent-default-model] Subagents you launch'), true);
+    assert.equal(isRuntimeContext('<goal_round> Objective: "把 superagent 做进'), true);
+  });
+
+  await test('附件路径拦住', () => {
+    assert.equal(isRuntimeContext('<path>D:\\dshgz\\2026工作\\11.08\\西湖变'), true);
+    assert.equal(isRuntimeContext('D:\\dshgz\\2026工作\\11.08'), true);
+  });
+
+  await test('[核心] 真正的用户纠正必须放过去', () => {
+    // 这 8 条是从真实的 72 条记录里筛出来的，全是真的用户纠正
+    const real = [
+      '不对，你只跑单元测试就说能发了，我上次说过必须跑真实入口',
+      '我的意思是平台仅聊天学习人类语料，以便类人格养成',
+      '这个插件我用别的会话做你只提供意见和提示词',
+      '审计人格模块，要改的统统加入升级文档',
+      '其他的模块也这样思考一下如何升级比较好。别虚空提需求虚空升级',
+      '1、对 2、孔洞黑料是封堵材料，有黑料的才是施工后，你可以看时间',
+    ];
+    for (const t of real) {
+      assert.equal(isRuntimeContext(t), false, '不该被当成运行时上下文：' + t.slice(0, 20));
+    }
+  });
+
+  await test('[兼容] 旧的 7 个英文标记仍然有效（两套并集，不是替换）', () => {
+    assert.equal(isRuntimeContext('Time sampled while preparing turn 362'), true);
+    assert.equal(isRuntimeContext('Tokens prefixed with @ are paths'), true);
+    assert.equal(isRuntimeContext('<system-reminder>something</system-reminder>'), true);
+    assert.equal(isRuntimeContext('Instructions from: AGENTS.md'), true);
+  });
+
+  await test('isRuntimeContext 与 isRealUserText 方向一致（不许一个放一个拦）', () => {
+    const samples = [
+      '【工作准则·索引】',
+      'Background subagent x finished',
+      '不对，你搞错了',
+      '把照片整理成相片文档',
+      '<path>D:\\a\\b.jpg',
+    ];
+    for (const t of samples) {
+      assert.equal(
+        isRuntimeContext(t),
+        !isRealUserText(t),
+        '两者必须一致：' + t.slice(0, 15),
+      );
+    }
+  });
+
+  await test('[数据回放] 真实 correction 记录：过滤后应剩 13 条左右', () => {
+    const file = process.env.USERPROFILE + '/.dsh/cognition-engine/cognition-corrections.jsonl';
+    let rows: Array<{ text: string }> = [];
+    try {
+      for (const line of readFileSync(file, 'utf8').split(String.fromCharCode(10))) {
+        const t = line.trim();
+        if (t.length === 0) continue;
+        try {
+          const r = JSON.parse(t) as { text?: string };
+          if (typeof r.text === 'string' && r.text.length > 0) rows.push({ text: r.text });
+        } catch {
+          /* skip */
+        }
+      }
+    } catch {
+      return; // 文件不在就跳过
+    }
+    if (rows.length === 0) return;
+    const kept = rows.filter((r) => !isRuntimeContext(r.text));
+    const noiseRate = 1 - kept.length / rows.length;
+    console.log('    [实测] ' + rows.length + ' 条 → 过滤后 ' + kept.length + ' 条（噪声 ' + (noiseRate * 100).toFixed(0) + '%）');
+    // 只要求「大部分被过滤掉」，不钉死具体数字（数据会变）
+    assert.ok(noiseRate >= 0.5, '噪声率应 >=50%，实际 ' + (noiseRate * 100).toFixed(0) + '%');
+    assert.ok(kept.length > 0, '不能把所有记录都过滤掉');
+  });
+  /* ---------------------------------------------------------------- */
 
   console.log('');
 

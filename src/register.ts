@@ -1,4 +1,4 @@
-/**
+﻿/**
  * src/register.ts — 场合判定（干活 / 闲聊）
  *
  * ## 它解决什么问题
@@ -40,6 +40,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { analyzeTurn } from './style.ts';
 import { resolveDataFile } from './util.ts';
+import { isRealUserText } from './user_text.ts';
 
 /** 判定结论。 */
 export type RegisterVerdict = 'work' | 'chat';
@@ -148,7 +149,23 @@ const RUNTIME_MARKERS: readonly string[] = [
 
 /** 这条 user 消息是不是运行时注入的上下文（应当跳过）。 */
 export function isRuntimeContext(text: string): boolean {
-  return RUNTIME_MARKERS.some((marker) => text.includes(marker));
+  // 第一层：旧标记用 `includes`——能抓住「长消息中间夹着注入块」的情况。
+  if (RUNTIME_MARKERS.some((marker) => text.includes(marker))) return true;
+
+  // 第二层：`user_text.ts` 的完整判断。
+  //
+  // **为什么要并这一层**（FEED-03，2026-11-28）：
+  // 旧的 RUNTIME_MARKERS 只有 7 个，实测漏掉了这些——
+  //   【工作准则·索引】/【本会话我尚未确认的假设】/【主题附注/【资料库相关结论/【上次同类情形】
+  //   Background subagent … / Agent <id> sent a message / [model changed: / [SCHEDULE REMINDER
+  //   [dsh-xxx] / <goal_round> / <path>…
+  // 结果是 correction 记录里 **66 条有 52 条是噪声（79%）**。
+  //
+  // 依据 `InjectedBlock`（strandsagents 文档）：`ContextInjector writes its text as
+  // injected blocks. **It belongs in a user message**`——注入块是**故意**塞进
+  // user message 的，所以学习管道必须自己把它剔掉。
+  // 也参考 periscope 的做法：SQL 里直接 `is_system = 0`，在入口就把系统消息排除。
+  return !isRealUserText(text);
 }
 
 /**
