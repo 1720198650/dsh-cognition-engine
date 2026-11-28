@@ -213,3 +213,6 @@
 
 | **MAGE-03** | **Thompson bandit**：sampleGamma(Marsaglia–Tsang) / sampleBeta / selectArm / updateArm / posteriorSpread，纯数学零依赖 | ✅ **已完成** | MAGE（2605.10064, NeurIPS 2026）附录 G（bandit 零 LLM）+ 附录 D（cap 30/12）；bayesian-cortex（Beta 工程验证）。多臂老虎机理论 | 8 条数学测试；**Explore 实测：均值相同时样本少的臂胜率 55.2%** |
 
+
+| **LRN-18** | **重复工作模式检测**：3 次以上同类任务 → 候选清单（**只记录不执行**）；另产出共用噪声过滤 `src/user_text.ts` | ✅ **已完成** | Deep Personalization（repeated work patterns，F1 0.12-0.19→0.35-0.48）。**「3」四处独立来源**：AceClaw（3+序列 3+次）/ memorylane / 专利 JP5928165B2 δ=3 / ServiceNow。pi-session-pattern-miner 先例：identify 不执行 | 466 测试；实测 939 条滤掉 425 噪声后检出 2 个真模式（16 次「查论文支撑」） |
+
