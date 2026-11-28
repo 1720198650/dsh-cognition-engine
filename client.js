@@ -2296,8 +2296,14 @@ window.__ModuleLoader__.load({
             h('div', { style: S.itemTitle }, '检测到 ' + conflicts.length + ' 处冲突（同主题同时有效的互斥记忆）'),
             h('div', { style: S.meta }, '两条都还活着，说明谁对没说清。选一条保留，另一条会被标为失效并记下理由。'),
             ...conflicts.map((c) => {
-              const left = byId.get(c.leftId) || { id: c.leftId, content: '（当前列表未包含）' };
-              const right = byId.get(c.rightId) || { id: c.rightId, content: '（当前列表未包含）' };
+              // ⚠️ `byId` 只索引**当前页**的记忆，而 conflicts 是全量的。
+              // 原来 fallback 到「（当前列表未包含）」，结果整屏都是空条目——
+              // 用户看到一堆「A:（当前列表未包含）B:（当前列表未包含）」，根本没法裁决。
+              // （2026-11-28 用户截图指出）
+              //
+              // 现在后端直接带 leftPreview / rightPreview，优先用它。
+              const left = byId.get(c.leftId) || { id: c.leftId, content: c.leftPreview || '（取不到原文，可能是已删除的记忆）' };
+              const right = byId.get(c.rightId) || { id: c.rightId, content: c.rightPreview || '（取不到原文，可能是已删除的记忆）' };
               // 只显示前 80 字：真实记忆动辄两三百字，全铺开会把裁决按钮挤到屏幕外。
               // 完整原文留在 title 里，鼠标悬停可看。
               const preview = (text) => {

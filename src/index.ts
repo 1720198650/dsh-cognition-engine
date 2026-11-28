@@ -3082,6 +3082,11 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
     ...buildDetail({ memory, taskManager }),
     /** 同主题互斥事实对：面板「记忆」页签顶部据此显示「标记取代」，让人裁决。 */
     memoryConflicts: memory.conflicts().map((item) => ({
+      // ⚠️ 必须带上两侧内容。原来只给 id，前端拿分页的 byId 去查，
+      // 查不到就显示「（当前列表未包含）」——用户看到的是一堆空条目，
+      // 根本没法裁决（2026-11-28 用户截图指出）。
+      leftPreview: memory.get(item.leftId)?.content.slice(0, 120) ?? '',
+      rightPreview: memory.get(item.rightId)?.content.slice(0, 120) ?? '',
       subject: item.subject,
       leftId: item.leftId,
       rightId: item.rightId,
