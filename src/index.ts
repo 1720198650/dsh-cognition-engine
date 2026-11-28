@@ -40,6 +40,8 @@ import { StanceStore } from './stance.ts';
 import { ContextNoteStore } from './context_note.ts';
 import { MAX_TRACES, SuccessTraceStore } from './success_trace.ts';
 import { SkillStore } from './skill.ts';
+import { detectRepeatedPatterns } from './repeat_pattern.ts';
+import { isRealUserText } from './user_text.ts';
 import { buildContrast, CONTRAST_MAX_TURN_GAP } from './contrast.ts';
 import type { ContrastEvidence } from './contrast.ts';
 import { shouldExposeClarify } from './tool_when.ts';
@@ -6728,6 +6730,55 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
         caveat:
           '轨迹里的 steps 是从助手最终输出按规则抽的动作线索，不是模型真实推理步骤（拿不到 CoT）。' +
           '别当 CoT 用，只能当「这类任务上次大致做了什么」的参照。',
+      };
+    });
+
+    // LRN-18：重复工作模式（只读分析，不改任何东西）
+    route('/cognition-engine/repeat-patterns', (url) => {
+      const minRaw = Number(url?.searchParams?.get('min') ?? 3);
+      const minOccurrences = Number.isFinite(minRaw) ? Math.max(2, Math.min(20, minRaw)) : 3;
+      const rows: Array<{ at: number; text: string; verdict?: string }> = [];
+      let noise = 0;
+      let total = 0;
+      try {
+        const file = join(dataDir(), 'cognition-register.jsonl');
+        if (existsSync(file)) {
+          for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+            const trimmed = line.trim();
+            if (trimmed.length === 0) continue;
+            total += 1;
+            try {
+              const r = JSON.parse(trimmed) as { at?: unknown; excerpt?: unknown; verdict?: unknown };
+              if (typeof r.at !== 'number' || typeof r.excerpt !== 'string' || r.excerpt.length === 0) continue;
+              // 只留真用户消息（注入块/系统通知/路径都不算说话）
+              if (!isRealUserText(r.excerpt)) {
+                noise += 1;
+                continue;
+              }
+              if (r.verdict === 'chat' || r.verdict === 'gap') continue;
+              rows.push({
+                at: r.at,
+                text: r.excerpt,
+                ...(typeof r.verdict === 'string' ? { verdict: r.verdict } : {}),
+              });
+            } catch {
+              /* 坏行跳过 */
+            }
+          }
+        }
+      } catch {
+        /* 文件不在就当空 */
+      }
+      const patterns = detectRepeatedPatterns(rows, { minOccurrences, maxMessages: 800 });
+      return {
+        sourceMessages: rows.length,
+        noiseSkipped: noise,
+        totalRecords: total,
+        minOccurrences,
+        patterns,
+        note:
+          '只记录不执行：这里是候选清单，没有任何东西被自动创建或修改。' +
+          '「重复 3 次」不等于「该自动化」——有些事每次都要人判断（比如发版），机器只负责把重复指出来。',
       };
     });
     route('/cognition-engine/usage/ab', () => {
