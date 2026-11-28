@@ -87,6 +87,40 @@ export interface PersonaDocument {
     };
 }
 /** 待确认的修改提案。 */
+/**
+ * confirm 的返回结果。
+ *
+ * ## `warnings` 是什么
+ *
+ * 有些改动**允许生效**，但必须让调用方看见——比如「删掉锁定的边界短语」。
+ *
+ * ## 为什么不用 `ok: false`
+ *
+ * 用户 2026-11-29 明确要求 `lockedPhrases` **默认不锁**。所以删掉边界短语
+ * 不再是被拒绝的非法操作，而是**合法但值得记录**的操作。
+ *
+ * ## 但「不拒绝」不等于「静默」
+ *
+ * **Silent Inversion（Zenodo）**：
+ * > `at the typical operating range of compression tools, **92 to 100 percent of
+ * > negation instructions were executed with the prohibition silently removed**`
+ *
+ * **禁令在编辑过程中被静默删除，是实测 92%~100% 的事。**
+ * 所以哪怕默认不锁，也必须留下痕迹——`warnings` + audit + history（可 undo）。
+ */
+export interface PersonaWarning {
+    /**
+     * 警告类型。
+     *
+     * - `locked-phrases-removed`：删掉了锁定的边界短语
+     * - `no-boundary-declared`：改完之后人格里不再声明任何「边界：」
+     */
+    kind: 'locked-phrases-removed' | 'no-boundary-declared';
+    /** 涉及的短语（`no-boundary-declared` 时为空） */
+    phrases: string[];
+    /** 人话说明 */
+    message: string;
+}
 export interface PersonaProposal {
     id: string;
     at: number;
@@ -99,6 +133,30 @@ export interface PersonaStoreOptions {
     filePath?: string;
     proposalPath?: string;
     now?: () => number;
+    /**
+     * 是否**强制**锁住边界短语（`lockedPhrases`）。**默认 false（不锁）**。
+     *
+     * ## 用户 2026-11-29 的决定
+     *
+     * 「默认不锁」——删掉边界短语不再被拒绝，只记警告 + 审计 + 可 undo。
+     *
+     * ## 为什么这个默认值有风险（证据在，不是我感觉）
+     *
+     * **Silent Inversion（Zenodo）**：`92 to 100 percent of negation instructions
+     * were executed with the prohibition **silently removed**`。
+     *
+     * **Persona Adherence Jailbreak**：人格层是攻击面——
+     * `the model's **optimization for role fidelity frequently overrides its
+     * foundational safety alignment**`。
+     *
+     * **Mind the GAP（arXiv:2602.16943）**：加强约束确实有效——
+     * `Safety-reinforced prompts improve all six models substantially:
+     * Claude reaches 95% [93, 97] and GPT-5.2 rises from 31% to 73%`。
+     *
+     * 所以：**默认不锁是用户的选择，但每一条保护措施都不能省**
+     * （warnings + audit + history）。
+     */
+    strictBoundaries?: boolean;
 }
 /**
  * 人格块存储。
@@ -116,6 +174,12 @@ export declare class PersonaStore {
     private loaded;
     /** 最近一次写盘失败原因；成功写盘后清空。 */
     private saveError;
+    /**
+     * 是否强制锁边界短语。**默认 false（不锁）**——用户 2026-11-29 的决定。
+     *
+     * 只在 `confirm()` 的守门处用：true 时拒绝删锁定短语，false 时放行但记 warning。
+     */
+    private readonly strictBoundaries;
     constructor(options?: PersonaStoreOptions);
     /** 读文件。文件不存在或格式不对都当作「没有人格」，不抛错。 */
     loadSync(): boolean;
@@ -166,6 +230,7 @@ export declare class PersonaStore {
     confirm(id: string, by?: 'user' | 'system'): {
         ok: boolean;
         reason?: string;
+        warnings?: PersonaWarning[];
         revision?: number;
     };
     /**

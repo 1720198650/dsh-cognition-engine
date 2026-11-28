@@ -87,6 +87,41 @@ export interface PersonaDocument {
 }
 
 /** 待确认的修改提案。 */
+/**
+ * confirm 的返回结果。
+ *
+ * ## `warnings` 是什么
+ *
+ * 有些改动**允许生效**，但必须让调用方看见——比如「删掉锁定的边界短语」。
+ *
+ * ## 为什么不用 `ok: false`
+ *
+ * 用户 2026-11-29 明确要求 `lockedPhrases` **默认不锁**。所以删掉边界短语
+ * 不再是被拒绝的非法操作，而是**合法但值得记录**的操作。
+ *
+ * ## 但「不拒绝」不等于「静默」
+ *
+ * **Silent Inversion（Zenodo）**：
+ * > `at the typical operating range of compression tools, **92 to 100 percent of
+ * > negation instructions were executed with the prohibition silently removed**`
+ *
+ * **禁令在编辑过程中被静默删除，是实测 92%~100% 的事。**
+ * 所以哪怕默认不锁，也必须留下痕迹——`warnings` + audit + history（可 undo）。
+ */
+export interface PersonaWarning {
+  /**
+   * 警告类型。
+   *
+   * - `locked-phrases-removed`：删掉了锁定的边界短语
+   * - `no-boundary-declared`：改完之后人格里不再声明任何「边界：」
+   */
+  kind: 'locked-phrases-removed' | 'no-boundary-declared';
+  /** 涉及的短语（`no-boundary-declared` 时为空） */
+  phrases: string[];
+  /** 人话说明 */
+  message: string;
+}
+
 export interface PersonaProposal {
   id: string;
   at: number;
@@ -100,6 +135,30 @@ export interface PersonaStoreOptions {
   filePath?: string;
   proposalPath?: string;
   now?: () => number;
+  /**
+   * 是否**强制**锁住边界短语（`lockedPhrases`）。**默认 false（不锁）**。
+   *
+   * ## 用户 2026-11-29 的决定
+   *
+   * 「默认不锁」——删掉边界短语不再被拒绝，只记警告 + 审计 + 可 undo。
+   *
+   * ## 为什么这个默认值有风险（证据在，不是我感觉）
+   *
+   * **Silent Inversion（Zenodo）**：`92 to 100 percent of negation instructions
+   * were executed with the prohibition **silently removed**`。
+   *
+   * **Persona Adherence Jailbreak**：人格层是攻击面——
+   * `the model's **optimization for role fidelity frequently overrides its
+   * foundational safety alignment**`。
+   *
+   * **Mind the GAP（arXiv:2602.16943）**：加强约束确实有效——
+   * `Safety-reinforced prompts improve all six models substantially:
+   * Claude reaches 95% [93, 97] and GPT-5.2 rises from 31% to 73%`。
+   *
+   * 所以：**默认不锁是用户的选择，但每一条保护措施都不能省**
+   * （warnings + audit + history）。
+   */
+  strictBoundaries?: boolean;
 }
 
 const DEFAULT_BUDGET = { persona: 600, human: 500, total: 1100 };
@@ -139,6 +198,12 @@ export class PersonaStore {
   private loaded = false;
   /** 最近一次写盘失败原因；成功写盘后清空。 */
   private saveError: string | undefined;
+  /**
+   * 是否强制锁边界短语。**默认 false（不锁）**——用户 2026-11-29 的决定。
+   *
+   * 只在 `confirm()` 的守门处用：true 时拒绝删锁定短语，false 时放行但记 warning。
+   */
+  private readonly strictBoundaries: boolean;
 
   constructor(options: PersonaStoreOptions = {}) {
     this.filePath =
@@ -148,6 +213,7 @@ export class PersonaStore {
         ? resolveDataFile('cognition-persona-proposals.json')
         : resolve(options.proposalPath);
     this.clock = options.now ?? (() => Date.now());
+    this.strictBoundaries = options.strictBoundaries === true;
   }
 
   /** 读文件。文件不存在或格式不对都当作「没有人格」，不抛错。 */
@@ -378,7 +444,7 @@ export class PersonaStore {
   }
 
   /** 用户确认提案 → 真正写入。硬规则 2 在这里守门：lockedPhrases 不许丢。 */
-  confirm(id: string, by: 'user' | 'system' = 'user'): { ok: boolean; reason?: string; revision?: number } {
+  confirm(id: string, by: 'user' | 'system' = 'user'): { ok: boolean; reason?: string; warnings?: PersonaWarning[]; revision?: number } {
     this.loadSync();
     const doc = this.doc;
     if (doc === undefined) return { ok: false, reason: '没有已加载的人格文件' };
@@ -387,11 +453,33 @@ export class PersonaStore {
     const proposal = this.proposals[index]!;
     const block = doc.blocks[proposal.label];
     const missing = (block.lockedPhrases ?? []).filter((phrase) => !proposal.value.includes(phrase));
+    const warnings: PersonaWarning[] = [];
     if (missing.length > 0) {
-      // 违反硬规则 2 的提案永远不可能通过，直接丢掉，避免它一直挂在待办里
-      this.proposals.splice(index, 1);
-      this.#saveProposals();
-      return { ok: false, reason: `锁定的边界被删掉了：${missing.join('、')}——边界不能被悄悄改` };
+      //
+      // 用户 2026-11-29 要求「默认不锁」——删掉边界短语不再被拒绝。
+      //
+      // **但绝不静默**。依据 Silent Inversion（Zenodo）：
+      // `92 to 100 percent of negation instructions were executed with the
+      // prohibition **silently removed**` —— 静默删除禁令是实测最危险的那种。
+      //
+      // 所以这里分两路：
+      //   strictBoundaries=true  → 保持原来的拒绝（用户显式要锁）
+      //   strictBoundaries=false → **允许放行，但记 warning**（默认）
+      if (this.strictBoundaries) {
+        // 违反硬规则 2 的提案永远不可能通过，直接丢掉，避免它一直挂在待办里
+        this.proposals.splice(index, 1);
+        this.#saveProposals();
+        return { ok: false, reason: `锁定的边界被删掉了：${missing.join('、')}——当前配置开启了强制锁（strictBoundaries）` };
+      }
+      warnings.push({
+        kind: 'locked-phrases-removed',
+        phrases: missing,
+        message:
+          `这次改动删掉了 ${missing.length} 条边界短语：${missing.join('、')}。` +
+          `已放行（strictBoundaries=false），但记进了审计，可用 undo 撤回。` +
+          `⚠️ 依据 Persona Adherence Jailbreak：人格层是攻击面，` +
+          `「角色一致性会压过安全对齐」。`,
+      });
     }
     const beforeValue = block.value;
     const beforeHash = hashText(beforeValue);
@@ -425,7 +513,22 @@ export class PersonaStore {
       return { ok: false, reason: `写入失败，改动已回退：${this.lastSaveError ?? '未知错误'}` };
     }
     this.#saveProposals();
-    return { ok: true, revision: doc.revision };
+    // 改完之后检查：人格里还有没有声明边界。
+    //
+    // **为什么这条重要**：Silent Inversion 说禁令最容易被「编辑」吃掉。
+    // 删掉「边界：」那一行之后，人格可能就只剩性格描述，没有任何约束了——
+    // 这跟「改掉某一条边界」是两回事，得让调用方看见。
+    if (deriveLockedPhrases(proposal.value).length === 0) {
+      warnings.push({
+        kind: 'no-boundary-declared',
+        phrases: [],
+        message:
+          '改完之后这个人格块里不再声明任何「边界：」。' +
+          '它现在只有性格描述、没有约束——如果不是有意的，建议在 undo 窗口内撤回。',
+      });
+    }
+
+    return { ok: true, revision: doc.revision, ...(warnings.length === 0 ? {} : { warnings }) };
   }
 
   /**

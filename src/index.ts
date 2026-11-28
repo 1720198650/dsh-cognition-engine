@@ -355,6 +355,32 @@ export interface CognitionConfig {
   personaFile?: string;
   /** 是否注入人格块（文件存在才生效），默认 true。 */
   personaEnabled?: boolean;
+
+  /**
+   * 是否**强制**锁住人格里的边界短语（`lockedPhrases`）。**默认 false（不锁）**。
+   *
+   * ## 用户 2026-11-29 的决定
+   *
+   * 「默认不锁」——删掉边界短语不再被拒绝，只记 warning + 审计 + 可 undo。
+   *
+   * ## 这个默认值有风险，证据在
+   *
+   * **Silent Inversion（Zenodo）**：
+   * > `92 to 100 percent of negation instructions were executed with the
+   * > prohibition **silently removed**`
+   *
+   * **Persona Adherence Jailbreak**：人格层是攻击面——
+   * > `the model's **optimization for role fidelity frequently overrides its
+   * > foundational safety alignment**`
+   *
+   * **Mind the GAP（arXiv:2602.16943）**：加强约束确实有效——
+   * > `Safety-reinforced prompts improve all six models substantially:
+   * > Claude reaches 95% [93, 97] and GPT-5.2 rises from 31% to 73%`
+   *
+   * 所以：**默认不锁是用户的选择，但每一条保护措施都不能省**
+   * （warnings + 审计 + undo）。要恢复保护就把这项设成 true。
+   */
+  strictBoundaries?: boolean;
   /**
    * 是否开启「模型自己的 context 注记」（CTX-13）。**默认关闭**。
    *
@@ -702,6 +728,8 @@ function normalizeConfig(raw: unknown): ResolvedConfig {
         ? config.personaFile
         : undefined,
     personaEnabled: config.personaEnabled !== false,
+    // PER-18：默认不锁（用户 2026-11-29 决定）。设 true 恢复强制锁。
+    strictBoundaries: config.strictBoundaries === true,
     // CTX-13：默认关闭，见 CognitionConfig.contextNotesEnabled 的注释
     contextNotesEnabled: config.contextNotesEnabled === true,
     skillsEnabled: config.skillsEnabled === true,
@@ -1058,6 +1086,7 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
   // 人格块（S3）：轻人格，文件不存在就等于没启用，注入段不占 token
   const persona = new PersonaStore({
     ...(config.personaFile === undefined ? {} : { filePath: config.personaFile }),
+    strictBoundaries: config.strictBoundaries === true,
   });
 
   // 风格指纹（S4）：只落统计量，不落原文
@@ -7396,7 +7425,24 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
     );
     route(
       '/cognition-engine/persona/confirm',
-      (url) => persona.confirm(url.searchParams.get('id') ?? '', 'user'),
+      (url) => {
+        const result = persona.confirm(url.searchParams.get('id') ?? '', 'user');
+        // PER-18：边界短语被删时写审计。
+        //
+        // **不锁但必须可追溯**——依据 Silent Inversion：禁令最容易在「编辑」
+        // 过程中被静默删除（实测 92%~100%）。
+        if (result.ok && result.warnings !== undefined) {
+          for (const w of result.warnings) {
+            audit.append({
+              op: `persona.${w.kind}`,
+              detail: w.message.slice(0, 200),
+              subject: w.phrases.join(',').slice(0, 100),
+              origin: 'user_interface',
+            });
+          }
+        }
+        return result;
+      },
       { method: 'POST' },
     );
     route(

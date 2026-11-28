@@ -188,6 +188,31 @@ export interface CognitionConfig {
     /** 是否注入人格块（文件存在才生效），默认 true。 */
     personaEnabled?: boolean;
     /**
+     * 是否**强制**锁住人格里的边界短语（`lockedPhrases`）。**默认 false（不锁）**。
+     *
+     * ## 用户 2026-11-29 的决定
+     *
+     * 「默认不锁」——删掉边界短语不再被拒绝，只记 warning + 审计 + 可 undo。
+     *
+     * ## 这个默认值有风险，证据在
+     *
+     * **Silent Inversion（Zenodo）**：
+     * > `92 to 100 percent of negation instructions were executed with the
+     * > prohibition **silently removed**`
+     *
+     * **Persona Adherence Jailbreak**：人格层是攻击面——
+     * > `the model's **optimization for role fidelity frequently overrides its
+     * > foundational safety alignment**`
+     *
+     * **Mind the GAP（arXiv:2602.16943）**：加强约束确实有效——
+     * > `Safety-reinforced prompts improve all six models substantially:
+     * > Claude reaches 95% [93, 97] and GPT-5.2 rises from 31% to 73%`
+     *
+     * 所以：**默认不锁是用户的选择，但每一条保护措施都不能省**
+     * （warnings + 审计 + undo）。要恢复保护就把这项设成 true。
+     */
+    strictBoundaries?: boolean;
+    /**
      * 是否开启「模型自己的 context 注记」（CTX-13）。**默认关闭**。
      *
      * 开了之后模型可以调 `cognition_context action=note` 往自己的 hidden note 里

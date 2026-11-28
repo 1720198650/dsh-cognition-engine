@@ -1821,7 +1821,7 @@ async function main(): Promise<void> {
     rmSync(propFile, { force: true });
   });
 
-  await test('人格块：agent 不能改 human 块，lockedPhrases 不许删', () => {
+  await test('人格块：agent 不能改 human 块；lockedPhrases 默认不锁但必须告警', () => {
     const file = join(TEST_TMP, 'persona-guard.json');
     const propFile = join(TEST_TMP, 'persona-guard-props.json');
     rmSync(file, { force: true });
@@ -1849,13 +1849,25 @@ async function main(): Promise<void> {
     assert.ok(blocked.rejected !== undefined, 'agent 改 human 必须被拒');
     assert.equal(store.pending().length, 0);
 
-    // 硬规则 2：把锁定的边界删掉 → 确认时拒绝
+    // PER-18 用户 2026-11-29 决定：**默认不锁**。
+    // 删掉锁定边界不再是「拒绝」，而是「放行 + warnings」。
+    // 但**绝不静默**——依据 Silent Inversion：禁令最容易在编辑时被静默删除（92%~100%）。
     const bad = store.propose({ label: 'persona', value: '我是小认，很聪明。', by: 'user' });
     assert.ok(bad.proposal !== undefined);
-    const rejected = store.confirm(bad.proposal!.id, 'user');
-    assert.equal(rejected.ok, false);
-    assert.ok((rejected.reason ?? '').includes('不编造事实'), '拒绝理由要指出被删的边界');
-    assert.equal(store.document?.revision, 1, '拒绝后 revision 不能变');
+    const allowed = store.confirm(bad.proposal!.id, 'user');
+    assert.equal(allowed.ok, true, '默认不锁，应该放行');
+    assert.equal(store.document?.revision, 2, '放行后 revision 要变');
+
+    // warnings 必须有，而且要说清删了什么
+    assert.ok(allowed.warnings !== undefined, '**必须返回 warnings（不能静默）**');
+    const removed = allowed.warnings!.find((w) => w.kind === 'locked-phrases-removed');
+    assert.ok(removed !== undefined, '要有 locked-phrases-removed 警告');
+    assert.ok(removed.phrases.includes('不编造事实'), '要指出被删的是哪条：' + removed.phrases.join(','));
+    assert.ok(removed.message.includes('审计'), 'message 要说清已记审计：' + removed.message);
+
+    // 而且这个人格现在完全没有边界声明了 → 还应该有 no-boundary-declared
+    const noBoundary = allowed.warnings!.find((w) => w.kind === 'no-boundary-declared');
+    assert.ok(noBoundary !== undefined, '改完没边界了要额外警告');
 
     // 正常提案 → 用户确认 → 生效
     const good = store.propose({ label: 'persona', value: '我是小认，直接务实。边界：不编造事实。', by: 'agent' });
@@ -1864,13 +1876,13 @@ async function main(): Promise<void> {
     assert.equal(store.document?.blocks.persona.value.includes('直接务实'), false, '未确认不能生效');
     const ok = store.confirm(good.proposal!.id, 'user');
     assert.equal(ok.ok, true);
-    assert.equal(ok.revision, 2);
+    assert.equal(ok.revision, 3, '上一步放行已经用了 2，这次是 3');
     assert.ok(store.document!.blocks.persona.value.includes('直接务实'));
     assert.equal(store.pending().length, 0);
-    assert.equal(store.document!.blocks.persona.history.length, 1, '要留下改动历史');
+    assert.equal(store.document!.blocks.persona.history.length, 2, '两次 confirm 各留一条历史（第一次放行删边界也算改动）');
     // 重新加载：revision 与内容都要落盘
     const reloaded = new PersonaStore({ filePath: file, proposalPath: propFile });
-    assert.equal(reloaded.document?.revision, 2);
+    assert.equal(reloaded.document?.revision, 3);
     assert.ok(reloaded.document!.blocks.persona.value.includes('直接务实'));
     rmSync(file, { force: true });
     rmSync(propFile, { force: true });
@@ -9165,6 +9177,74 @@ async function main(): Promise<void> {
     assert.ok(head.includes('verbatim: {'), 'verbatim 要在 schema 里声明');
     assert.ok(head.includes('derivedFrom: {'), 'derivedFrom 要在 schema 里声明');
     assert.ok(head.includes('observationIds'), '要说清 derivedFrom 的结构');
+  });
+  /* ---------------------------------------------------------------- */
+  section('[128] PER-18：默认不锁，但 strictBoundaries=true 能恢复强制锁');
+
+  await test('[核心] strictBoundaries: true → 删边界短语被拒绝（老行为）', () => {
+    const file = join(TEST_TMP, 'persona-strict.json');
+    const propFile = join(TEST_TMP, 'persona-strict-props.json');
+    rmSync(file, { force: true });
+    rmSync(propFile, { force: true });
+    writeFileSync(
+      file,
+      JSON.stringify({
+        schema: 'cognition.persona',
+        version: 1,
+        revision: 1,
+        updatedAt: 1,
+        budget: { persona: 200, human: 200, total: 400 },
+        blocks: {
+          persona: { label: 'persona', limit: 200, value: '我是小认。边界：不编造事实。', lockedPhrases: ['不编造事实'], history: [] },
+          human: { label: 'human', limit: 200, value: '中文为主。', history: [] },
+        },
+      }),
+      'utf8',
+    );
+    const store = new PersonaStore({
+      filePath: file,
+      proposalPath: propFile,
+      now: () => 6000,
+      strictBoundaries: true,   // ← 显式要锁
+    });
+    store.loadSync();
+    const bad = store.propose({ label: 'persona', value: '我是小认，很聪明。', by: 'user' });
+    const rejected = store.confirm(bad.proposal!.id, 'user');
+    assert.equal(rejected.ok, false, 'strictBoundaries=true 时要拒绝');
+    assert.ok((rejected.reason ?? '').includes('不编造事实'), '理由要指出被删的边界');
+    assert.equal(store.document?.revision, 1, '拒绝后 revision 不能变');
+    rmSync(file, { force: true });
+    rmSync(propFile, { force: true });
+  });
+
+  await test('[默认] 不传 strictBoundaries → 放行 + warnings', () => {
+    const file = join(TEST_TMP, 'persona-default.json');
+    const propFile = join(TEST_TMP, 'persona-default-props.json');
+    rmSync(file, { force: true });
+    rmSync(propFile, { force: true });
+    writeFileSync(
+      file,
+      JSON.stringify({
+        schema: 'cognition.persona',
+        version: 1,
+        revision: 1,
+        updatedAt: 1,
+        budget: { persona: 200, human: 200, total: 400 },
+        blocks: {
+          persona: { label: 'persona', limit: 200, value: '我是小认。边界：不编造事实。', lockedPhrases: ['不编造事实'], history: [] },
+          human: { label: 'human', limit: 200, value: '中文为主。', history: [] },
+        },
+      }),
+      'utf8',
+    );
+    const store = new PersonaStore({ filePath: file, proposalPath: propFile, now: () => 6000 });
+    store.loadSync();
+    const bad = store.propose({ label: 'persona', value: '我是小认，很聪明。', by: 'user' });
+    const r = store.confirm(bad.proposal!.id, 'user');
+    assert.equal(r.ok, true, '默认不锁 → 放行');
+    assert.ok(r.warnings !== undefined && r.warnings.length > 0, '要给 warnings');
+    rmSync(file, { force: true });
+    rmSync(propFile, { force: true });
   });
   /* ---------------------------------------------------------------- */
 
