@@ -42,3 +42,8 @@ _research/
 .DS_Store
 Thumbs.db
 *.sha256
+
+# npm pack 产物：**不进版本控制**，但 profile 的依赖指向它。
+# 所以每次「重装/一键安装验证」前必须先跑 `npm pack`，否则
+# DSH 启动时会报 `cannot resolve profile bundle`（2026-11-28 实测踩过）。
+*.tgz

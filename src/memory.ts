@@ -1883,6 +1883,25 @@ export class TemporalMemoryStore {
         workspaceId: raw.workspaceId ?? null,
         sessionId: raw.sessionId ?? null,
         archived: raw.archived ?? false,
+        // ⚠️ 这两个必须补默认值，否则是**静默失败**。
+        //
+        // `isCurrent()` 里写的是 `fact.supersededAt === null`——
+        // 缺字段时是 `undefined`，`undefined === null` 为 **false**，
+        // 这条记忆就被判成「已被取代」，**strict 模式（默认）永久召回不到**，
+        // 而 `all()` / `associative` 还能看到它。用户只会觉得「它怎么不记得了」，
+        // 没有任何报错。
+        //
+        // 实测撞到：手工构造一条缺 supersededAt 的旧数据，
+        // recall 返回 0 条，all() 返回 1 条，visible(strict)=false。
+        //
+        // activation 同理：缺了会让 score 算出 NaN，排序直接乱掉。
+        supersededAt: raw.supersededAt ?? null,
+        activation: raw.activation ?? 0,
+        // lastAccessedAt 同理：decay() 里算 `now - fact.lastAccessedAt`，
+        // 缺字段就是 NaN，**整条打分变 NaN，排序直接失效**（NaN 比较恒 false）。
+        // 退到 recordedAt 而不是 clock()：老数据的真实最后访问时间不可知，
+        // 用记录时间当保守估计，至少不会凭空「刷新」它的新鲜度。
+        lastAccessedAt: raw.lastAccessedAt ?? raw.recordedAt ?? this.clock(),
         // MEM-21：老状态文件没有 decay 字段——留 undefined（读时按 1），
         // 有就夹回 [1,10]，防止手改文件塞进 0 或 999。
         ...(raw.decay === undefined ? {} : { decay: clampDecayScale(raw.decay) }),

@@ -1,8 +1,8 @@
-{
+﻿{
   "manifest_version": 2,
   "type": "plugin",
   "id": "1720198650/dsh-cognition-engine",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "channel": "stable",
   "name": "认知引擎 Cognition Engine",
   "description": "给 AI 装一个会作废、会记账、会自我纠错的长期记忆。双时态记忆 + 人定主题 + 准则本 + 立场判据 + 语感，自动学习，零依赖纯本地 JSON，联网功能默认关。",
@@ -95,7 +95,8 @@
       "cognition_state",
       "cognition_reflect",
       "cognition_clarify",
-      "manage_long_task"
+      "manage_long_task",
+      "cognition_skill"
     ]
   }
 }

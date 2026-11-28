@@ -1,4 +1,118 @@
-# 更新报告
+﻿# 更新报告
+
+## v0.15.0（2026-11-28）— 能查准、能学进去：M7 + M13 + M8 全量落地
+
+> 本版把升级计划 v7 的 **M7（能查准）、M13（上下文自管）、M8（能学进去）** 三个里程碑
+> 共 20+ 项一次性收进。每项都有论文/项目支撑，证据文档在 `docs/evidence-*.md`。
+>
+> **同时修了 3 个发版前检查抓到的真问题**（见末尾「发版前检查的产出」）。
+
+---
+
+### 一、能查准（M7）
+
+| 项 | 变化 | 依据 |
+|---|---|---|
+| **MEM-15** | 记忆建链：同主题/高相似条目互相挂 `links`，召回时一跳传播 | HippoRAG（2405.14831）简化 PPR |
+| **MEM-17** | 双时态检索修正：`strict` / `historical` / `belief` / `associative` 四口径分清 | — |
+| **MEM-18** | 跨主题近重复抑制（MMR 阈值 0.85），`RecallMeta.suppressedNearDuplicates` 可见 | — |
+| **MEM-20** | 新增 `recallByTime()`：按时间找，**不算相似度**（与语义检索分开） | 双检索原语 |
+| **MEM-21** | 记忆衰减倍率 `decay` 1–10，**只乘在半衰期上**，默认 1 = 行为不变 | — |
+| **RET-10** | 一跳扩展 `expandOneHop()`：最多 2 条、每条 ≤60 字、只走活链 | CMI（2610.36308）：扩太多反而降准确率 45%→32% |
+| **LINK-05** | 召回时校验出处锚：`ok` / `gone` / `unverified`，失效来源标出来，不静默 served | memcite / CIMA |
+| **LINK-06** | 出处锚三种类型（turn / path / url）分开校验 | — |
+| **TOOLS-01** | 工具条件注册：`cognition_clarify` 只在消息可能歧义时暴露 | 30-50+ 工具会掉选择准确率 |
+
+### 二、上下文自管（M13，CLM 借鉴）
+
+| 项 | 变化 |
+|---|---|
+| **CTX-13** | `ContextNoteStore`：模型可往会话注记本追加「这段该保留 / 这段可以丢」，走 hidden note 不进 system prompt |
+| **CTX-14** | 查自己的本地缓存：`/cognition-engine/cache/stats`，命中率可查 |
+| **CTX-15** | token 预算台账：`/cognition-engine/usage/budget` |
+
+依据 **CLM（arXiv:2609.37725）**：`treating the context as a file`（11.4% 准确率 / 21.5% FLOPs）。
+
+### 三、能学进去（M8）—— 本版最大一块
+
+| 项 | 变化 | 依据 |
+|---|---|---|
+| **LRN-11** | 先查自己再联网：本地检索分三路 —— 够用就用 / 不够就联网 / **只有用户知道就问** | Self-RAG + DiscoBench |
+| **REF-08** | 引擎级「AI 不能压过用户」：`shouldDeferToUser()`，user → agent 的覆盖被拒 | 谄媚率 57.91% |
+| **BUDGET-01** | **改成了「预算可测量化」**：usage 记 `maxTokens`/`hitMaxTokens`，`judgeBudget()` 给 verdict。**judge 预算保持 2000 不动**（实测 4 次输出仅 155–183 字），deepresearch 600/1000→2500 | s1；**Mirage（2506.04210）：超阈值反而退化，GSM8K 87.3%→70.3%** |
+| **BUDGET-02** | A/B 基础设施（Wait 自检）。**默认关**，50/50 分流，`/usage/ab` 明说「每组至少 10 条才有参考意义」 | s1 vs Mirage 两边都有硬数据，所以不默认开 |
+| **LRN-17** | **纠正四分类**：替换型 / 判据型 / 意图型 / 非纠正（+ 分不清兜底）。分类结果进反思 prompt | DiscoBench（2606.27669）：检测≠澄清 |
+| **PRISM-02** | 追问前算成本比：`shouldAskForClarification()`，只有「误报代价>2倍且 confidence<0.5」才不问 | PRISM（2602.01532）C_FA vs C_FN |
+| **LRN-10** | **对比证据**：纠正时找「用户上次认可、且中间没再被纠正」的轮次，对比两次注入的准则差集 → 分清「准则有问题」vs「场景用错」 | Deep Personalization §3.3；ExpeL（2308.10144） |
+| **MAGE-01** | 准则注入新近度轮转：`lastInjectedTurn` 持久化 + `min(4, 0.4×间隔)` 加成。**当前 4 条 eligible 全覆盖，本机制不触发**，是给「涨到 5 条」装的保险 | MAGE（2605.10064）定理 2 |
+| **MAGE-02** | **成功轨迹**：用户明确认可时记「任务 + 那次输出 + 生效准则 + 动作线索」，存独立 JSON。`/success-traces` 可查，带 caveat 说明 **steps 不是 CoT** | AWM（只从成功轨迹提炼）；Subgoal-aware（2610.31307）；Success Leaves Detours（2609.22120） |
+| **LRN-12a** | **技能层**：多步骤流程固化成 skill，工具 `cognition_skill`（list/match/pick/record/add/propose）。**技能是自然语言步骤，不是可执行代码** | Voyager（2305.16291）：3.3x / 15.3x |
+| **MAGE-03** | **Thompson bandit** 选技能：`sampleGamma`(Marsaglia–Tsang) / `sampleBeta` / `selectArm` / `updateArm`。纯数学零依赖 | MAGE 附录 G（bandit 零 LLM）+ bayesian-cortex（Beta 工程验证） |
+| **LRN-18** | **重复工作模式检测**：3 次以上同类任务 → 候选清单（**只记录不执行**）。`/repeat-patterns` 可查 | Deep Personalization（repeated work patterns）；**「3」四处独立来源**：AceClaw / memorylane / 专利 JP5928165B2 / ServiceNow |
+
+### 四、PRISM-01：边界才多想一步
+
+`ProactiveGate` 加 slow margin δ=0.1：分数落在判定边界带内时标 `needsSlowCheck`。
+**不是全场加思考，只对边界用例**——PRISM Table 9：δ=0.10 时 F1 +5.06pp 而 token 只 +6%。
+
+### 五、两个共用的基础设施
+
+| 文件 | 作用 |
+|---|---|
+| `src/user_text.ts` | **「这真的是用户说的话吗」过滤**。注入块 / system 通知 / 附件路径都不算说话。实测 939 条 register 里 **45% 是噪声**（「工作准则·索引」被统计成用户说了 93 次） |
+| `src/contrast.ts` | 对比证据的纯函数（两次注入的准则差集） |
+
+---
+
+### 发版前检查的产出（三个真问题）
+
+**① 卸载验证抓到的：tgz 不在，DSH 冷启动会崩**
+
+`profile/package.json` 的依赖是 `file:D:/dshgz/cognition-engine/dsh-cognition-engine-0.14.0.tgz`，
+但这个 tgz **不在版本控制也没声明忽略**，被清理后 DSH 启动报：
+
+```
+dsh: cannot resolve profile bundle "dsh-cognition-engine"
+```
+
+**修**：`.gitignore` 加 `*.tgz` 并注明「每次重装前必须先 `npm pack`」。
+
+**② 兼容性检查抓到的：缺字段 → 记忆静默消失**
+
+`isCurrent()` 写的是 `fact.supersededAt === null`——缺字段时是 `undefined`，
+`undefined === null` 为 **false**，这条记忆被判「已被取代」，**strict（默认模式）永久召回不到**，
+而 `all()` 还看得到。**没有任何报错，用户只会觉得「它怎么不记得了」。**
+
+`decay()` 里的 `now - fact.lastAccessedAt` 同理 → `NaN` → 打分失效。
+
+**修**：`restore()` 补 `supersededAt ?? null` / `activation ?? 0` / `lastAccessedAt ?? recordedAt`。
+（真实数据 232/232 全有这些字段，所以本次升级不受影响——这是防御性修复。）
+
+**③ 工具清单不同步**
+
+`dsh-package.json` 的 `plugin.tools` 只有 8 个，缺 `cognition_skill`；
+README 标题写「七个工具」，实际 9 个。
+
+**修**：两个都补齐。
+
+---
+
+### 测试
+
+**470 条单元测试全过**（本版新增约 70 条）。新增的回归测试专门锁住上面那两个静默失败。
+
+### 诚实边界
+
+- `LRN-11` 只验证了**路由决策**，真实联网抓取没端到端跑
+- `BUDGET-02` 的 A/B **从没真跑过**（默认关，0 条 wait/control 记录）
+- `CTX-14` 真实缓存数据仍 `sampled=0`
+- `CLN-06/07` 真实删除只跑过 dryRun
+- `TOOLS-01` 的宿主侧隐藏靠 `cordis_inspect_query` 读 API 验证，**没在真实 turn 里观察到工具消失**
+- `MAGE-01` 当前**不改变任何输出**（eligible 只有 4 条，预算够装）
+- `LRN-12a` 技能库**是空的**，`LRN-10` 成功轨迹 `count=0`——功能通了但没真实数据
+- `OPS-03` 真实失败路径、`GUARD-04` chat 模式未验证
+
+---
 
 ## 未发布 — 记忆模块 v5 的 P0（Anthropic 分层记忆 + dreaming）
 

@@ -7667,6 +7667,82 @@ async function main(): Promise<void> {
     assert.deepEqual(detectRepeatedPatterns([{ at: 1, text: '只有一条足够长的用户消息内容' }]), []);
   });
   /* ---------------------------------------------------------------- */
+  section('[114] 兼容性：旧数据缺字段不能静默消失');
+
+  await test('[核心回归] 缺 supersededAt 的旧数据必须能被 strict 召回', () => {
+    // 这是发版前兼容性检查抓到的真 bug：
+    // isCurrent() 里写的是 `fact.supersededAt === null`，缺字段时是 undefined，
+    // `undefined === null` 为 false → 这条记忆被判「已取代」→
+    // **strict（默认模式）永久召回不到**，但 all() / associative 还看得到。
+    // 用户只会觉得「它怎么不记得了」，没有任何报错。
+    const store = new TemporalMemoryStore();
+    const now = Date.now();
+    (store as unknown as { restore: (f: unknown[]) => void }).restore([
+      {
+        id: 'mem-legacy',
+        subject: '相片文档',
+        content: '相片文档整理必须一格一图，每行独立标题',
+        tags: [],
+        validFrom: now - 86400000,
+        validTo: null,
+        recordedAt: now - 86400000,
+        score: 1,
+        importance: 0.5,
+        source: 'user',
+        scope: 'global',
+        links: [],
+        hash: 'legacy01',
+        // 关键：故意不给 supersededAt / activation
+      },
+    ]);
+    const fact = store.all()[0] as unknown as Record<string, unknown>;
+    assert.equal(fact.supersededAt, null, 'restore 要补成 null，不是留 undefined');
+    assert.equal(fact.activation, 0, 'restore 要补成 0');
+    const hits = store.recall('相片文档整理', { limit: 3 });
+    assert.equal(hits.length, 1, 'strict 模式必须召回得到，实际 ' + hits.length + ' 条');
+  });
+
+  await test('缺 activation 时 score 不能是 NaN', () => {
+    const store = new TemporalMemoryStore();
+    const now = Date.now();
+    (store as unknown as { restore: (f: unknown[]) => void }).restore([
+      {
+        id: 'mem-noact',
+        subject: '测试',
+        content: '这条记忆故意没有 activation 字段用来验证打分',
+        tags: [], validFrom: now - 1000, validTo: null,
+        recordedAt: now - 1000, score: 1, importance: 0.5,
+        source: 'user', scope: 'global', links: [], hash: 'noact01',
+      },
+    ]);
+    const hits = store.recall('activation 字段验证', { limit: 3 });
+    assert.ok(hits.length > 0, '要召回得到');
+    assert.ok(Number.isFinite(hits[0]!.score), 'score 不能是 NaN，实际 ' + hits[0]!.score);
+  });
+
+  await test('新 store 在文件不存在时当空库（升级第一天的状态）', () => {
+    const base = join(TEST_TMP, 'compat-empty-' + Date.now());
+    const s = new SkillStore({ filePath: join(base, 'skills.json') });
+    s.loadSync();
+    assert.equal(s.all().length, 0);
+    const t = new SuccessTraceStore({ filePath: join(base, 'traces.json') });
+    assert.equal(t.count(), 0);
+  });
+
+  await test('损坏 JSON 不拖垮启动（三个 store 都要当空库）', () => {
+    const base = join(TEST_TMP, 'compat-broken-' + Date.now());
+    mkdirSync(base, { recursive: true });
+    for (const name of ['skills.json', 'traces.json']) {
+      const f = join(base, name);
+      writeFileSync(f, '{ this is not json', 'utf8');
+    }
+    const s = new SkillStore({ filePath: join(base, 'skills.json') });
+    assert.equal(s.all().length, 0);
+    const t = new SuccessTraceStore({ filePath: join(base, 'traces.json') });
+    assert.equal(t.count(), 0);
+    rmSync(base, { recursive: true, force: true });
+  });
+  /* ---------------------------------------------------------------- */
 
   console.log('');
 
