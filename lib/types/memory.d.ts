@@ -200,6 +200,46 @@ export interface TemporalFact {
     derivedFrom?: {
         observationIds?: string[];
     };
+    /**
+     * 依据失效标记（连坐撤销）。
+     *
+     * ## 这是什么
+     *
+     * 当这条命题的 `derivedFrom` 里某条观察被删除/淘汰时，
+     * **不是删掉命题，而是标记它「依据不足」**。
+     *
+     * ## 依据
+     *
+     * **PALIMPSEST（Zenodo）**：
+     * > `justification- and assumption-based truth maintenance **withdraw conclusions
+     * > whose premises are withdrawn** [Doyle, 1979]`
+     * >
+     * > `maintain which conclusions remain supported when premises are withdrawn`
+     *
+     * **arXiv:2610.05732《Provenance-Aware Cascading Memory Invalidation》**：
+     * > `**Removing ... cascading traversal drives affected recall to 0.00**`
+     * >
+     * > `while **raising stale-in-context from 0.34 to 0.37 and 0.41**`
+     *
+     * **不做连坐的两个后果都有实测**：受影响召回降到 0，过期内容留在上下文里。
+     *
+     * **TMS 的经典原则（Doyle 1979 / de Kleer）**：
+     * > `sentence marked IN or OUT (**avoid deleting**)`
+     * > `retracts only **relevant** conclusions`
+     *
+     * **「标记不删」** —— 这也是 `defer proposition destruction` 的另一面：
+     * 不急着下结论，也就不急着销毁结论。依据回来了还能恢复。
+     */
+    stale?: {
+        /** 标记时间 */
+        at: number;
+        /** 为什么失效（人话） */
+        reason: string;
+        /** 具体缺了哪几个依据 id */
+        missing: string[];
+        /** 失效程度：全部依据都没了 / 只缺一部分 */
+        severity: 'all' | 'partial';
+    };
 }
 /**
  * 一条出链。权重给 MEM-17 的检索传播用（简化版 HippoRAG PPR：
@@ -886,6 +926,21 @@ export declare class TemporalMemoryStore {
     }>;
     /** 软删除：任何召回口径都不再返回，数据保留，可恢复。 */
     softDelete(id: string): boolean;
+    /**
+     * 公开入口：观察层（verbatim）淘汰时调用，触发连坐。
+     *
+     * 为什么需要这个：`softDelete` 删的是**记忆 id**（`mem-xxx`），
+     * 而 `derivedFrom.observationIds` 存的是**观察 id**（`vrb-xxx`）。
+     * 观察层的淘汰（`VerbatimStore` 的 500 条上限）不经过 `softDelete`，
+     * 所以要单独一个入口。
+     */
+    markStaleByObservations(goneObservationIds: readonly string[], reason?: string): number;
+    /** 有多少条被标了「依据不足」（给面板/统计用）。 */
+    staleCount(): {
+        total: number;
+        all: number;
+        partial: number;
+    };
     /** 恢复一条软删除的记忆。 */
     restoreDeleted(id: string): boolean;
     /**

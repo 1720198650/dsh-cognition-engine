@@ -214,6 +214,47 @@ export interface TemporalFact {
    * 不急着下结论，也就意味着「结论的依据要能追溯」。
    */
   derivedFrom?: { observationIds?: string[] };
+
+  /**
+   * 依据失效标记（连坐撤销）。
+   *
+   * ## 这是什么
+   *
+   * 当这条命题的 `derivedFrom` 里某条观察被删除/淘汰时，
+   * **不是删掉命题，而是标记它「依据不足」**。
+   *
+   * ## 依据
+   *
+   * **PALIMPSEST（Zenodo）**：
+   * > `justification- and assumption-based truth maintenance **withdraw conclusions
+   * > whose premises are withdrawn** [Doyle, 1979]`
+   * >
+   * > `maintain which conclusions remain supported when premises are withdrawn`
+   *
+   * **arXiv:2610.05732《Provenance-Aware Cascading Memory Invalidation》**：
+   * > `**Removing ... cascading traversal drives affected recall to 0.00**`
+   * >
+   * > `while **raising stale-in-context from 0.34 to 0.37 and 0.41**`
+   *
+   * **不做连坐的两个后果都有实测**：受影响召回降到 0，过期内容留在上下文里。
+   *
+   * **TMS 的经典原则（Doyle 1979 / de Kleer）**：
+   * > `sentence marked IN or OUT (**avoid deleting**)`
+   * > `retracts only **relevant** conclusions`
+   *
+   * **「标记不删」** —— 这也是 `defer proposition destruction` 的另一面：
+   * 不急着下结论，也就不急着销毁结论。依据回来了还能恢复。
+   */
+  stale?: {
+    /** 标记时间 */
+    at: number;
+    /** 为什么失效（人话） */
+    reason: string;
+    /** 具体缺了哪几个依据 id */
+    missing: string[];
+    /** 失效程度：全部依据都没了 / 只缺一部分 */
+    severity: 'all' | 'partial';
+  };
 }
 
 /**
@@ -1231,6 +1272,11 @@ export class TemporalMemoryStore {
     // 删掉「取代者」而不让「被取代者」回到 current，会让后者永远悬空：
     // supersededBy 指向一条已经不在的记录，既不生效也说不清为什么。
     this.#reviveOrphansOf(id);
+    // 连坐撤销（UNIFY-01）：依赖这条记录作为「依据」的命题，标「依据不足」。
+    //
+    // **标但不删**——TMS 的经典原则 `sentence marked IN or OUT (avoid deleting)`。
+    // 依据回来了还能恢复；删了就没了。
+    this.#markDependentsStale([id], `依据 ${id} 被删除`);
     this.facts.delete(id);
     this.tokens.delete(id);
     const bucket = this.bySubject.get(fact.subject);
@@ -1993,7 +2039,84 @@ export class TemporalMemoryStore {
     // 它们的 supersededBy 指向一条不存在的记录，于是永远不生效、也永远说不清为什么。
     // 正确语义：取代者被删 → 被取代者回到 current。
     this.#reviveOrphansOf(id);
+    // 连坐撤销（UNIFY-01）：依赖这条记录作为「依据」的命题，标「依据不足」。
+    //
+    // **标但不删**——TMS 的经典原则 `sentence marked IN or OUT (avoid deleting)`。
+    // 依据回来了还能恢复；删了就没了。
+    //
+    // PALIMPSEST：`withdraw conclusions whose premises are withdrawn`。
+    // arXiv:2610.05732：不做级联 → 受影响召回降到 0.00、过期内容留在上下文。
+    this.#markDependentsStale([id], `依据 ${id} 被删除`);
     return true;
+  }
+
+  /**
+   * 依据失效连坐：把依赖了 `goneIds` 的命题标「依据不足」。
+   *
+   * ## 判定
+   *
+   * - **全部依据都失效** → `severity: 'all'`（强标记，注入时要提示）
+   * - **只缺一部分** → `severity: 'partial'`（弱标记，仅记录）
+   *
+   * 为什么分两档：ftl-reasons 的 `all antecedents must be IN` 是严格的，
+   * 但我们的 `derivedFrom` 是**软依据**（观察不是严格的逻辑前提），
+   * 全按严格标准会把太多命题标死。
+   *
+   * **只标不删**——TMS：`sentence marked IN or OUT (avoid deleting)`。
+   *
+   * @returns 标记了几条
+   */
+  #markDependentsStale(goneIds: readonly string[], reason: string): number {
+    if (goneIds.length === 0) return 0;
+    const gone = new Set(goneIds);
+    let marked = 0;
+    for (const [factId, fact] of this.facts) {
+      if (fact.deletedAt !== undefined) continue;
+      const deps = fact.derivedFrom?.observationIds;
+      if (deps === undefined || deps.length === 0) continue;
+      const missingNow = deps.filter((d) => gone.has(d));
+      if (missingNow.length === 0) continue;
+      // **累积**：已有的 missing 要带上，否则分两次删永远到不了 'all'。
+      // （踩过：第一次删标记 partial 且 missing=[o1]，第二次删只算 [o2]，
+      //  两条都删了却还是 partial——因为没合并历史。）
+      const prevMissing = fact.stale?.missing ?? [];
+      const missing = [...new Set([...prevMissing, ...missingNow])];
+      const severity: 'all' | 'partial' = missing.length >= deps.length ? 'all' : 'partial';
+      this.facts.set(
+        factId,
+        Object.freeze({
+          ...fact,
+          stale: { at: this.clock(), reason, missing, severity },
+        }),
+      );
+      marked += 1;
+    }
+    return marked;
+  }
+
+  /**
+   * 公开入口：观察层（verbatim）淘汰时调用，触发连坐。
+   *
+   * 为什么需要这个：`softDelete` 删的是**记忆 id**（`mem-xxx`），
+   * 而 `derivedFrom.observationIds` 存的是**观察 id**（`vrb-xxx`）。
+   * 观察层的淘汰（`VerbatimStore` 的 500 条上限）不经过 `softDelete`，
+   * 所以要单独一个入口。
+   */
+  markStaleByObservations(goneObservationIds: readonly string[], reason = '观察已淘汰'): number {
+    return this.#markDependentsStale(goneObservationIds, reason);
+  }
+
+  /** 有多少条被标了「依据不足」（给面板/统计用）。 */
+  staleCount(): { total: number; all: number; partial: number } {
+    let all = 0;
+    let partial = 0;
+    for (const fact of this.facts.values()) {
+      if (fact.deletedAt !== undefined) continue;
+      if (fact.stale === undefined) continue;
+      if (fact.stale.severity === 'all') all += 1;
+      else partial += 1;
+    }
+    return { total: all + partial, all, partial };
   }
 
   /**

@@ -226,6 +226,24 @@ export declare function createTools(deps: ToolDeps): readonly [{
                 type: string;
                 description: string;
             };
+            verbatim: {
+                type: string;
+                description: string;
+            };
+            derivedFrom: {
+                type: string;
+                description: string;
+                properties: {
+                    observationIds: {
+                        type: string;
+                        items: {
+                            type: string;
+                        };
+                    };
+                };
+                required: string[];
+                additionalProperties: boolean;
+            };
         };
     };
     output: {
