@@ -216,15 +216,15 @@ export interface CognitionConfig {
      */
     skillsEnabled?: boolean;
     /**
-     * 注入时按实体聚合（UNIFY-01 / D4）。**默认 false。**
+     * 注入时按实体聚合（UNIFY-01 / D4）。**默认 `'auto'`**：实体覆盖率达到 10% 时自动打开（用户 2026-11-28 要求）。
      *
      * ## 为什么默认关
      *
      * **feature-flags（项目）**：`**Safe rollout - Default off.** A new flag's default
      * is the old behavior. Shipping the code does nothing until you deliberately turn it on.`
      *
-     * 本项改的是**每轮注入**——改错了所有对话都受影响。所以默认关，
-     * 关掉就完全走原路径，**不产生任何差异**。
+     * 本项改的是**每轮注入**——改错了所有对话都受影响。所以：
+     * 关闭时完全走原路径，**不产生任何差异**；`'auto'` 只在覆盖率达到阈值时才启用。
      *
      * ## 为什么「可能更差」是真实风险
      *
@@ -235,7 +235,7 @@ export interface CognitionConfig {
      * 我们的 `TemporalFact` 更像事件/命题，不是实体摘要。所以按实体聚合
      * **可能反而把不相关的凑一起**。开之前应该先 A/B 对比，不能只看「看起来整齐」。
      */
-    entityAggregation?: boolean;
+    entityAggregation?: boolean | 'auto';
     /**
      * 是否开启工具条件注册（TOOLS-01）。默认 true。
      *

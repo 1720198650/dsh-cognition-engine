@@ -1,4 +1,4 @@
-﻿/**
+/**
  * src/index.ts — cognition-engine 的 DSH（Cordis）插件总入口
  *
  * 导出形式：`export function apply(ctx, config)` + `export const inject = ['tools']`。
@@ -385,15 +385,15 @@ export interface CognitionConfig {
 skillsEnabled?: boolean;
 
 /**
- * 注入时按实体聚合（UNIFY-01 / D4）。**默认 false。**
+ * 注入时按实体聚合（UNIFY-01 / D4）。**默认 `'auto'`**：实体覆盖率达到 10% 时自动打开（用户 2026-11-28 要求）。
  *
  * ## 为什么默认关
  *
  * **feature-flags（项目）**：`**Safe rollout - Default off.** A new flag's default
  * is the old behavior. Shipping the code does nothing until you deliberately turn it on.`
  *
- * 本项改的是**每轮注入**——改错了所有对话都受影响。所以默认关，
- * 关掉就完全走原路径，**不产生任何差异**。
+ * 本项改的是**每轮注入**——改错了所有对话都受影响。所以：
+ * 关闭时完全走原路径，**不产生任何差异**；`'auto'` 只在覆盖率达到阈值时才启用。
  *
  * ## 为什么「可能更差」是真实风险
  *
@@ -404,7 +404,7 @@ skillsEnabled?: boolean;
  * 我们的 `TemporalFact` 更像事件/命题，不是实体摘要。所以按实体聚合
  * **可能反而把不相关的凑一起**。开之前应该先 A/B 对比，不能只看「看起来整齐」。
  */
-entityAggregation?: boolean;
+entityAggregation?: boolean | 'auto';
   /**
    * 是否开启工具条件注册（TOOLS-01）。默认 true。
    *
@@ -589,7 +589,7 @@ entityAggregation?: boolean;
 type ResolvedConfig = Required<
   Omit<
     CognitionConfig,
-    'tasksFile' | 'stateFile' | 'playbookFile' | 'topicsFile' | 'personaFile' | 'lockToken' | 'llmProvider' | 'llmModel' | 'injectMode'
+    'tasksFile' | 'stateFile' | 'playbookFile' | 'topicsFile' | 'personaFile' | 'lockToken' | 'llmProvider' | 'llmModel' | 'injectMode' | 'entityAggregation'
   >
 > & {
   tasksFile?: string;
@@ -607,6 +607,15 @@ type ResolvedConfig = Required<
   injectionOnly: boolean;
   agentsFileSync: boolean;
   agentsFilePath: string;
+  /**
+   * 实体聚合的三态（UNIFY-01 D4/D5）。
+   *
+   * 从 `entityAggregation` 归一化而来：
+   *   true    → on
+   *   false   → off
+   *   其他    → auto（覆盖率 >= 10% 才开，用户 2026-11-28 要求）
+   */
+  entityAggregationMode: 'on' | 'off' | 'auto';
 };
 
 export const name = 'cognition-engine';
@@ -696,8 +705,13 @@ function normalizeConfig(raw: unknown): ResolvedConfig {
     // CTX-13：默认关闭，见 CognitionConfig.contextNotesEnabled 的注释
     contextNotesEnabled: config.contextNotesEnabled === true,
     skillsEnabled: config.skillsEnabled === true,
-    entityAggregation: config.entityAggregation === true,
-    // TOOLS-01：默认开
+    // 三态：on（显式开）/ off（显式关）/ auto（达到阈值才开）
+    entityAggregationMode:
+      config.entityAggregation === true
+        ? ('on' as const)
+        : config.entityAggregation === false
+          ? ('off' as const)
+          : ('auto' as const),
     conditionalTools: config.conditionalTools !== false,
     // FEED-05：默认开（显式 false 才关）。原来叫 reflectWaitAb，A/B 已删
     waitPromptEnabled: config.waitPromptEnabled !== false,
@@ -1126,6 +1140,58 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
       return [];
     }
   };
+
+  /** 实体覆盖率达到这个比例，`auto` 模式才启用聚合（用户 2026-11-28 要求）。 */
+  const ENTITY_AGGREGATION_THRESHOLD = 0.1;
+
+  // 覆盖率缓存：`entityCoverage()` 要遍历所有记忆，每轮算太浪费。
+  // 5 分钟一次够了——覆盖率不会急剧变化。
+  let coverageCache: { at: number; ratio: number } | undefined;
+  const getEntityCoverageRatio = (): number => {
+    const now = Date.now();
+    if (coverageCache !== undefined && now - coverageCache.at < 5 * 60_000) {
+      return coverageCache.ratio;
+    }
+    try {
+      const ratio = memory.entityCoverage().ratio;
+      coverageCache = { at: now, ratio };
+      return ratio;
+    } catch {
+      return 0;
+    }
+  };
+
+  /**
+   * 聚合到底开不开。
+   *
+   * - `on`：显式开
+   * - `off`：显式关
+   * - `auto`：覆盖率 >= 阈值才开（用户 2026-11-28 要求）
+   *
+   * **自动打开时写日志**——依据 feature-flags 的 `kill switch` 思路：
+   * 自动生效的东西必须可观测，否则出问题没人知道它什么时候开的。
+   */
+  const shouldAggregateEntities = (): boolean => {
+    const mode = config.entityAggregationMode;
+    if (mode === 'off') return false;
+    if (mode === 'on') return true;
+    const ratio = getEntityCoverageRatio();
+    if (ratio >= ENTITY_AGGREGATION_THRESHOLD) {
+      // 只在**第一次**跨过阈值时记一次，不要每轮刷屏
+      if (autoAggregationLogged === false) {
+        autoAggregationLogged = true;
+        ctx.logger?.info?.(
+          `cognition-engine: 实体覆盖率达到 ${(ratio * 100).toFixed(1)}% ` +
+            `(>= ${(ENTITY_AGGREGATION_THRESHOLD * 100).toFixed(0)}%)，` +
+            `自动启用 entityAggregation。要关掉请配 entityAggregation: false`
+        );
+      }
+      return true;
+    }
+    return false;
+  };
+  let autoAggregationLogged = false;
+
   
   const memory = new TemporalMemoryStore({
     halfLifeMs: config.decayHalfLifeHours * HOUR_MS,
@@ -2454,7 +2520,7 @@ installToolGate();
       // 默认关的依据：feature-flags（项目）`Safe rollout - Default off`。
       // 关掉时不执行抽取、不查记忆、不拼任何东西——完全走原路径。
       let entityBlock = '';
-      if (config.entityAggregation) {
+      if (shouldAggregateEntities()) {
         try {
           const mentions = extractEntityMentions(lastUserText);
           const groups: EntityGroup[] = [];
