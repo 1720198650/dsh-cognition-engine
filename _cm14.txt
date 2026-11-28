@@ -1,0 +1,87 @@
+feat(OPS-06): 每轮成本上限（撞上限暂停不失败）+ PRISM-04 选择性花
+
+## 问题
+
+引擎会「额外」调模型和联网（纠正链的反思、纠正后自动联网），
+这些不受一轮对话的预算约束。异常情况下会悄悄烧掉几十次调用，而且没人知道。
+
+## 「降级而不是失败」有四条独立支撑
+
+**Economic Circuit Breaker（Zenodo）**：
+  `Graceful Cost-Driven Degradation`
+  `the highest-volume consumer of EXPLORATORY operations is the **first workload to
+   yield budget to critical operations**`
+
+**verdity budget_enforcer（项目）**：
+  `when spend crosses thresholds, the orchestrator **degrades rather than errors or
+   overspends**`
+
+**tardigrade-ai（项目）**：
+  `Collect **partial results** instead of crashing`
+  `Hard budget cap with degradation or stop`
+
+**SK-QUAL-013（项目）**——措辞最准：
+  `Capacity-honest budget stop: a rate-limit breaker wall **pauses the run**, it never
+   scores no_sql`
+→ 撞上限返回「我因为容量停了」，不抛错、不装死。
+
+## 金额用「分」的依据
+
+**OrcaRouter（项目）**：
+  `cap_cost 防火牆裁決是一個**每執行的花費斷路器**`
+  `cap_cost_cents 為 500（**分**）`  ← 整数分，避免浮点累加误差
+
+**但我们不算真实金额**：usage.jsonl 只记 promptChars/outputChars，
+**没有 token 数，更没有单价**。不知道单价就不编——
+  调用次数 ✅ 主限额
+  字符数    ✅ 主限额
+  金额(分)  ⚠️ 结构留好，单价没配就是 0（0 不是免费，是不知道）
+
+## PRISM-04：主公式不用，只借 slow margin
+
+主公式 `p_accept ≥ C_FA/(C_FA + p_need·C_FN)` → **不用**。
+论文自己的 Table 2：`Fixed threshold dominates when p_need is uncalibrated`，
+我们没做概率校准。
+
+但 Table 9 的 slow margin 可用：
+  δ=0       F1 83.09%  token 510
+  δ=0.10    F1 88.15%  token 541（+6%）
+  δ=0.15    F1 85.x    更多
+→ 只在边界窄带内多花，F1 +5、token 只 +6%。
+
+## 实现
+
+src/round_budget.ts（新增）
+  RoundSpend { turn, calls, chars, cents }
+  RoundBudgetConfig { maxCalls=3, maxChars=20000, maxCents? }
+  judgeRoundBudget() → allow / degrade(70%) / pause(100%)，**三档都不抛错**
+  nearDecisionBoundary(margin, delta=0.1) → PRISM-04
+  formatCents() / addSpend()（不可变）/ describeSpend()
+
+src/index.ts
+  per-key 花费表（sessionId#turn）
+  runCorrectionChain 开头查预算，撞上限返回 { paused: true, pauseReason }
+  lastCorrectionAt 之后记账
+
+## 一个设计取舍
+
+默认上限 3 次时**没有降级区间**：ceil(3×0.7)=3 已撞上限 → 直接 pause。
+3 次太少，分档没意义。降级要在大上限（如 10 次）下才体现。
+测试里写清了，避免以后误以为降级坏了。
+
+## 测试（537 全过）
+
+  撞上限是 pause 不是 fail / 未到阈值 allow / 70% degrade（用 10 次上限测）/
+  字符超限也 pause / 配了金额超了也 pause /
+  **金额用整数分（formatCents(500)='¥5.00'，10+20=30 精确）** /
+  addSpend 不变入参 / PRISM-04 δ=0.1 边界 / describeSpend / 默认值
+
+## 诚实边界
+
+- **不算真实金额**，cents 永远是 0 除非用户配 maxCents。
+  目前实际约束的是调用次数和字符数
+- **接线只有纠正链一处**。importFromSearch（联网）还没接——那才是大头
+- **_global 记账不分会话**，多会话同时跑会互相消耗
+- budgetTurn 按分钟算，粒度很粗（但比按进程生命周期好）
+- **nearDecisionBoundary 没接到任何地方**——PRISM-04 目前是能力就绪、未使用
+- 没验证「撞上限之后体验变好」，因为 3 次/轮几乎不可能触发

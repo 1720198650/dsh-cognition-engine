@@ -96,6 +96,7 @@ import { pickEffort } from './effort.ts';
 import { READ_FAILURE_OP, UNAVAILABLE_MARK, unavailableLine } from './read_failure.ts';
 import { classifyToolCall, denialReason, isChatText, shouldBlock } from './tool_risk.ts';
 import type { ToolCallKind } from './tool_risk.ts';
+import { emptySpend, addSpend, judgeRoundBudget, describeSpend, DEFAULT_ROUND_BUDGET, type RoundSpend } from './round_budget.ts';
 
 /* ------------------------------------------------------------------ */
 /* 宿主最小接口（不引入任何运行时依赖）                                 */
@@ -5482,12 +5483,65 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
     return rows.slice(-Math.max(1, limit)).reverse();
   };
   let lastCorrectionAt = 0;
+  // —— OPS-06：每轮成本上限 ——
+  //
+  // 依据 Economic Circuit Breaker（Zenodo）：`Graceful Cost-Driven Degradation`，
+  // 高消耗的操作要**第一个让出预算**给关键操作。
+  //
+  // 依据 SK-QUAL-013（项目）：`a rate-limit breaker wall **pauses the run**,
+  // it never scores no_sql`——撞上限是**暂停**，不是失败。
+  //
+  // 依据 verdity budget_enforcer：`degrades rather than errors or overspends`。
+  //
+  // 按 sessionId 记；turn 变了就重置（一轮一个新账）。
+  const roundSpends = new Map<string, RoundSpend>();
+  const spendKey = (sessionId: string | undefined, turn: number): string =>
+    `${sessionId ?? '_global'}#${turn}`;
+  
+  /** 本轮还能不能再花（三档，都不抛错）。 */
+  const checkRoundBudget = (sessionId: string | undefined, turn: number, label: string) => {
+    const key = spendKey(sessionId, turn);
+    const spend = roundSpends.get(key) ?? emptySpend(turn);
+    const verdict = judgeRoundBudget(spend, DEFAULT_ROUND_BUDGET);
+    if (verdict.action !== 'allow') {
+      ctx.logger?.warn?.(
+        `cognition-engine: ${label} 被预算拦下（${verdict.action}）：${verdict.reason}` +
+          ` [${describeSpend(spend)}]`,
+      );
+      // 只清掉这个 key 之外的旧 key，防止无限增长（保留最近 200 个）
+      if (roundSpends.size > 200) {
+        const first = roundSpends.keys().next();
+        if (!first.done) roundSpends.delete(first.value);
+      }
+    }
+    return verdict;
+  };
+  
+  /** 记一笔花费。 */
+  const chargeRoundBudget = (sessionId: string | undefined, turn: number, delta: { calls?: number; chars?: number }) => {
+    const key = spendKey(sessionId, turn);
+    const spend = roundSpends.get(key) ?? emptySpend(turn);
+    roundSpends.set(key, addSpend(spend, delta));
+  };
+  
   const runCorrectionChain = async (text: string): Promise<Record<string, unknown>> => {
+    // OPS-06：先看预算。撞上限就暂停（不失败），返回一个可读的结果。
+    //
+    // 注意：这里用 `_global` 而不是 sessionId，因为 runCorrectionChain 的签名
+    // 没有 sessionId（路由和事件两处都在调）。会话级的精确记账留到以后。
+    const budgetTurn = Math.floor(Date.now() / 60_000); // 按分钟当「一轮」，简单且不会串
+    const budgetVerdict = checkRoundBudget(undefined, budgetTurn, '纠正链');
+    if (budgetVerdict.action === 'pause') {
+      return { corrected: true, paused: true, pauseReason: budgetVerdict.reason };
+    }
+    
     const signal = detectCorrection(text);
     if (!signal.corrected) return { corrected: false };
     const now = Date.now();
     if (now - lastCorrectionAt < 10 * 60 * 1000) return { corrected: true, skipped: '冷却中（10 分钟内只跑一次）' };
     lastCorrectionAt = now;
+    // OPS-06：记一笔（一次纠正链 = 一次额外调用）
+    chargeRoundBudget(undefined, budgetTurn, { calls: 1 });
     const toggles = autoToggles();
 
     // ── MOD-02：先把「上一轮注入的准则」标成「导致这次纠正」 ─────────────
