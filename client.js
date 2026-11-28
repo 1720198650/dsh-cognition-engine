@@ -6,6 +6,10 @@
  * 计数每 2 秒轮询 /cognition-engine/state；明细只在展开时拉 /cognition-engine/detail。
  * 设置页可以清空数据、开关真模型、上锁并填口令。全部走 HTTP，不进模型上下文。
  */
+
+// ⚠️ 构建标记：用于肉眼确认「面板加载的是哪一版 client.js」。
+// 调试用——每次 build 后这个时间戳会变，面板上能看到就说明是这一版。
+const CLIENT_BUILD = "2026-11-28 09:18";
 window.__ModuleLoader__.load({
   id: 'dsh-cognition-engine',
   factory(require) {
@@ -2293,7 +2297,7 @@ window.__ModuleLoader__.load({
           const conflictBlock = conflicts.length === 0 ? null : h(
             'div',
             { style: S.item },
-            h('div', { style: S.itemTitle }, '检测到 ' + conflicts.length + ' 处冲突（同主题同时有效的互斥记忆）'),
+            h('div', { style: S.itemTitle }, '检测到 ' + conflicts.length + ' 处冲突（同主题同时有效的互斥记忆）[' + CLIENT_BUILD + ']'),
             h('div', { style: S.meta }, '两条都还活着，说明谁对没说清。选一条保留，另一条会被标为失效并记下理由。'),
             ...conflicts.map((c) => {
               // ⚠️ `byId` 只索引**当前页**的记忆，而 conflicts 是全量的。

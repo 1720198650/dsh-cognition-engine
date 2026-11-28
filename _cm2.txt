@@ -1,0 +1,47 @@
+feat(DEPLOY-01): 一键部署脚本，带哈希自检
+
+## 为什么
+
+2026-11-28 发 0.15.0 那天，「改了但没生效」发生了两次：
+  ① 改源码没 build/pack/install → 用户说「这不还是在吗」
+  ② 重装了但页面还是旧的 → 用户说「依然还在」
+
+两次都是手工五步（build → pack → 清 store → install → 重启）里某步漏了或没验证。
+
+## 核心不是「做完五步」，是第 6 步哈希自检
+
+文件时间对、包版本对，都不能证明内容对——pnpm store 会按「包名+版本」
+复用缓存，同版本号不重新解包（实测踩过）。
+
+所以最后逐个比对：repo 的 lib/*.js + client.js 与 node_modules 里的
+同名文件 sha256 是否完全一致。有一个不一致就非零退出并列出是哪些。
+
+## 用法
+
+  node scripts/deploy.mjs              完整部署
+  node scripts/deploy.mjs --check      只自检，不部署
+  node scripts/deploy.mjs --no-install build+pack+自检，不动 profile
+
+## 实测
+
+第一次跑 --check 报「缺失 lib/eval.js, lib/test.js」——
+因为 manifest 没跟 package.json 的 files 白名单对齐（这两个是故意排除的）。
+修完再跑：
+
+  比对 74 个文件：一致 74，不一致 0，缺失 0
+  CLIENT_BUILD = 2026-11-28 09:18
+  版本: 0.15.0
+
+**这个结果说明：装进去的文件完全正确**（含 client.js 和 lib/index.js）。
+所以用户看到旧界面不是安装问题，是页面没重新加载 client.js。
+
+## 顺带加的东西
+
+client.js 加 CLIENT_BUILD 常量（构建时间戳），显示在冲突区块标题里：
+  检测到 221 处冲突（同主题同时有效的互斥记忆）[2026-11-28 09:18]
+
+目的是「肉眼能确认加载的是哪一版」，不用再猜。
+
+## 计划
+
+用户 2026-11-28 指定加进 M9-A：M9 5 → 5.25 天，v7 总账 47.75 → 48 天。
