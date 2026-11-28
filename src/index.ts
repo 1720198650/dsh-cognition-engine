@@ -1,4 +1,4 @@
-/**
+﻿/**
  * src/index.ts — cognition-engine 的 DSH（Cordis）插件总入口
  *
  * 导出形式：`export function apply(ctx, config)` + `export const inject = ['tools']`。
@@ -38,6 +38,7 @@ import { LearningQueue, candidatesFromPoints, checkAnchor } from './learning.ts'
 import { RevisionLog, markAuto, shouldAutoRevise, unmarkAuto } from './autorevise.ts';
 import { StanceStore } from './stance.ts';
 import { ContextNoteStore } from './context_note.ts';
+import { MAX_TRACES, SuccessTraceStore } from './success_trace.ts';
 import { buildContrast, CONTRAST_MAX_TURN_GAP } from './contrast.ts';
 import type { ContrastEvidence } from './contrast.ts';
 import { shouldExposeClarify } from './tool_when.ts';
@@ -893,6 +894,14 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
   const contextNotes = new ContextNoteStore({
     filePath: join(dataDir(), 'cognition-context-notes.json'),
   });
+
+  /**
+   * MAGE-02：成功轨迹库。用户明确认可时记一条「任务 + 那次输出 + 生效准则」。
+   *
+   * 为什么单独存：它是**参照样本**，不是事实。混进记忆库会让检索变脏
+   * （一条「这次配对对了」被当事实召回没意义）。
+   */
+  const successTraces = new SuccessTraceStore();
   if (stance.list().length === 0) {
     try {
       stance.add({ kind: 'goal', text: '让对话和工作更利落：工作→反馈→提升自动完成，人只提需求和反驳', origin: '用户原话 2026-11-19' });
@@ -2345,7 +2354,7 @@ installToolGate();
    * **单次纠正不降级**：累计 appliedBad ≥ 3 且 > appliedGood 才进入 disputed
    * （ReasoningBoost 的结论：判官只有 72.7% 准确，70–90% 噪声下性能不敏感）。
    */
-  const applyFeedback = (kind: FeedbackKind, ids: string[], message: string): void => {
+  const applyFeedback = (kind: FeedbackKind, ids: string[], message: string, sessionId?: string): void => {
     if (kind === 'neutral' || ids.length === 0) return;
     // MOD-11：三档权重。
     //   correction  → appliedBad（强负）
@@ -2361,6 +2370,38 @@ installToolGate();
         /* 单条失败不影响其余 */
       }
     }
+  // MAGE-02：用户明确认可时，把「这次任务 + 那次输出 + 生效准则」存成一条成功轨迹。
+  //
+  // 依据 AWM：`only induces workflows from *successful* trajectories`——
+  // 只从成功轨迹提炼。MAGE 附录 F：success memory 要带子步骤分解，
+  // 否则它跟普通 few-shot 例子没区别。
+  //
+  // **只对 confirmation 记**：implicitOk 是「用户没纠正」这种弱信号，
+  // 拿它当成功样板会把噪声放大成参照（跟 classifyFeedback 当初那个坑同源）。
+  if (kind === 'confirmation') {
+    try {
+      const lastAssistant = lastAssistantTexts.get(sessionId ?? '');
+      const trace = successTraces.record({
+        sessionId: sessionId ?? '',
+        turn: lastAssistant?.turn ?? 0,
+        task: lastUserText,
+        answer: lastAssistant?.text ?? '',
+        approval: message,
+        ruleIds: ids,
+      });
+      if (trace !== undefined) {
+        audit.append({
+          op: 'success-trace.recorded',
+          id: trace.id,
+          subject: trace.ruleIds.join(','),
+          origin: 'agent_tool',
+          detail: `步骤 ${trace.steps.length} 条：${trace.steps.slice(0, 2).join(' / ')}`,
+        });
+      }
+    } catch {
+      /* 记轨迹失败绝不能挡住打分 */
+    }
+  }
     void playbook.flush();
   };
 
@@ -2389,7 +2430,7 @@ installToolGate();
         /* 留痕失败不挡主流程 */
       }
     }
-    applyFeedback(kind, verdict.ruleIds, message);
+    applyFeedback(kind, verdict.ruleIds, message, latest.sessionId);
     return { kind, scored: verdict.ruleIds };
   };
 
@@ -2399,7 +2440,7 @@ installToolGate();
       const rendered = renderInjectedContext();
       return { ruleIds: rendered.ruleIds, chars: rendered.chars };
     },
-    onFeedback: (kind, ids, reaction) => applyFeedback(kind, ids, reaction),
+    onFeedback: (kind, ids, reaction, sessionId) => applyFeedback(kind, ids, reaction, sessionId),
   });
   /** 是否真的收到过 session/event：面板用它区分「闭环在跑」和「事件没挂上」。 */
   let turnTrackingSeen = false;
@@ -2663,7 +2704,7 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
                 const prev = injectionLog.latest(sessionId);
                 if (prev !== undefined && (prev.verdict === undefined || prev.verdict === 'pending')) {
                   const verdict = injectionLog.markVerdict(sessionId, prev.turn, 'implicitOk');
-                  if (verdict.ruleIds.length > 0) applyFeedback('implicitOk', verdict.ruleIds, text);
+                  if (verdict.ruleIds.length > 0) applyFeedback('implicitOk', verdict.ruleIds, text, sessionId);
                 }
               }
             } catch {
@@ -6618,6 +6659,22 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
      * - wait 组输出是否明显更长（长多少）
      * - 两组触顶率（wait 组经常触顶 = Wait 段把预算吃光了，是硬伤）
      */
+    // MAGE-02：成功轨迹（用户明确认可时记下的「任务 + 那次输出 + 生效准则」）
+    route('/cognition-engine/success-traces', (url) => {
+      const limitRaw = Number(url?.searchParams?.get('limit') ?? 10);
+      const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(MAX_TRACES, limitRaw)) : 10;
+      const traces = successTraces.recent(limit);
+      return {
+        count: successTraces.count(),
+        returned: traces.length,
+        traces,
+        // 这条必须一直带着：轨迹里只有「助手最终输出」，没有完整 CoT。
+        // 谁把它当推理过程用，就会得出错误结论。
+        caveat:
+          '轨迹里的 steps 是从助手最终输出按规则抽的动作线索，不是模型真实推理步骤（拿不到 CoT）。' +
+          '别当 CoT 用，只能当「这类任务上次大致做了什么」的参照。',
+      };
+    });
     route('/cognition-engine/usage/ab', () => {
       const rows: Array<Record<string, unknown>> = [];
       try {
@@ -7807,6 +7864,10 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
   );
   return disposeAll;
 }
+
+
+
+
 
 
 

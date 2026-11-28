@@ -13,6 +13,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { TemporalMemoryStore, bm25Score, buildBm25Stats, clampDecayScale, contentHash, cosine, isCurrent, lcsSimilarity, textSimilarity, tokenize } from './memory.ts';
+import { extractSteps, MAX_TRACES, SuccessTraceStore } from './success_trace.ts';
 import { buildContrast, CONTRAST_MAX_TURN_GAP, renderContrastBlock } from './contrast.ts';
 import { shouldDeferToUser } from './memory.ts';
 import { GapStore } from './gaps.ts';
@@ -7190,6 +7191,124 @@ async function main(): Promise<void> {
     console.log('    [实测] eligible=' + eligible.length + ' 注入=' + r.ruleIds.length + ' 全覆盖=' + covered);
     // 不硬断言 covered===true（数据会变），但要求两者关系可解释
     assert.ok(r.ruleIds.length <= Math.max(eligible.length, 4), '注入数不该超过 eligible 数');
+  });
+
+  /* ---------------------------------------------------------------- */
+  section('[110] MAGE-02：成功轨迹（成功也要沉淀）');
+
+  await test('extractSteps 抽列表项 / 命令 / 文件路径', () => {
+    const text = [
+      '改好了。做了三件事：',
+      '',
+      '1. 在 src/playbook.ts 加了 recencyBonus 方法',
+      '2. index.ts 里把 currentTurn 传下去',
+      '3. 跑 `npm run build` 通过',
+    ].join(String.fromCharCode(10));
+    const steps = extractSteps(text);
+    assert.ok(steps.length >= 3, '至少三条，实际 ' + steps.length);
+    assert.ok(steps.some((s) => s.includes('recencyBonus')), '要抽到列表项');
+    assert.ok(steps.some((s) => s.includes('npm run build')), '要抽到命令');
+  });
+
+  await test('[回归] 中文路径不能被截断', () => {
+    // 实测踩过：原来的 \w 不含中文，D:\dshgz\2026工作\... 在「2026」处断掉
+    const text = '成品在 D:\\dshgz\\2026工作\\11.27\\2026.11.27文明生产相片素材.docx';
+    const steps = extractSteps(text);
+    assert.ok(steps.length > 0, '要抽到路径');
+    assert.ok(
+      steps.some((s) => s.includes('2026工作') && s.includes('.docx')),
+      '中文目录名要完整保留，实际抽到：' + JSON.stringify(steps),
+    );
+  });
+
+  await test('[回归] 短条目被长条目包含时要去掉', () => {
+    // 实测：'在 src/playbook.ts 加了方法'（列表项）和 'src/playbook.ts'（路径规则）
+    // 会同时出现，后者纯冗余
+    const text = [
+      '- 在 src/playbook.ts 加了 recencyBonus 方法',
+      '所以改了 src/playbook.ts',
+    ].join(String.fromCharCode(10));
+    const steps = extractSteps(text);
+    const bare = steps.filter((s) => s.trim() === 'src/playbook.ts');
+    assert.equal(bare.length, 0, '裸露的路径不该单独留一条，实际：' + JSON.stringify(steps));
+  });
+
+  await test('没有步骤的输出抽不到东西（不硬编）', () => {
+    assert.deepEqual(extractSteps('结论：这个方案可行。不用改。'), []);
+    assert.deepEqual(extractSteps(''), []);
+    assert.deepEqual(extractSteps('   '), []);
+  });
+
+  await test('record：空任务或空认可不造垃圾记录', () => {
+    const file = join(TEST_TMP, 'suc-empty.json');
+    rmSync(file, { force: true });
+    const store = new SuccessTraceStore({ filePath: file });
+    assert.equal(store.record({ sessionId: 's', turn: 1, task: '', answer: 'x', approval: '对', ruleIds: [] }), undefined, '空任务不记');
+    assert.equal(store.record({ sessionId: 's', turn: 1, task: '做某件事', answer: 'x', approval: '', ruleIds: [] }), undefined, '空认可不记');
+    assert.equal(store.count(), 0);
+    rmSync(file, { force: true });
+  });
+
+  await test('record：存进去能读出来，且带步骤', () => {
+    const file = join(TEST_TMP, 'suc-ok.json');
+    rmSync(file, { force: true });
+    const store = new SuccessTraceStore({ filePath: file });
+    const t = store.record({
+      sessionId: 's1',
+      turn: 42,
+      task: '把照片配成前后对',
+      answer: '- 先按水印时间排序\n- 再按部位配对\n- 最后逐张核对',
+      approval: '对，就是这样',
+      ruleIds: ['ctxt-00001', 'ctxt-00005', 'ctxt-00001'],
+    });
+    assert.ok(t !== undefined);
+    assert.equal(t.turn, 42);
+    assert.deepEqual(t.ruleIds, ['ctxt-00001', 'ctxt-00005'], '准则要去的重');
+    assert.ok(t.steps.length >= 2, '步骤要抽到，实际 ' + t.steps.length);
+
+    // 重新打开能读到（确认真的落盘了）
+    const store2 = new SuccessTraceStore({ filePath: file });
+    const back = store2.recent(5);
+    assert.equal(back.length, 1);
+    assert.equal(back[0]?.task, '把照片配成前后对');
+    rmSync(file, { force: true });
+  });
+
+  await test('FIFO 上限：不会无限增长', () => {
+    const file = join(TEST_TMP, 'suc-fifo.json');
+    rmSync(file, { force: true });
+    const store = new SuccessTraceStore({ filePath: file });
+    for (let i = 0; i < MAX_TRACES + 12; i += 1) {
+      store.record({
+        sessionId: 's',
+        turn: i,
+        task: '第 ' + i + ' 个任务：这件事做得还行吧',
+        answer: '- 做了第 ' + i + ' 件事',
+        approval: '对',
+        ruleIds: [],
+      });
+    }
+    assert.equal(store.count(), MAX_TRACES, '超上限要丢最旧的');
+    const recent = store.recent(1);
+    assert.ok(recent[0]?.task.includes('第 ' + (MAX_TRACES + 11) + ' 个任务'), '留的应该是最新的');
+    rmSync(file, { force: true });
+  });
+
+  await test('[隔离性] 成功轨迹不写进记忆库和准则本', () => {
+    // 这是设计约束：轨迹是「参照样本」不是事实，混进检索会污染。
+    // 用只读方式确认：SuccessTraceStore 不 import memory / playbook
+    const src = readFileSync('src/success_trace.ts', 'utf8');
+    assert.equal(src.includes("from './memory.ts'"), false, '不该依赖 memory');
+    assert.equal(src.includes("from './playbook.ts'"), false, '不该依赖 playbook');
+  });
+
+  await test('坏文件不阻塞：JSON 损坏时按空库继续', () => {
+    const file = join(TEST_TMP, 'suc-broken.json');
+    rmSync(file, { force: true });
+    writeFileSync(file, '{ this is not json', 'utf8');
+    const store = new SuccessTraceStore({ filePath: file });
+    assert.equal(store.count(), 0, '坏文件按空库处理，不抛异常');
+    rmSync(file, { force: true });
   });
 
   /* ---------------------------------------------------------------- */

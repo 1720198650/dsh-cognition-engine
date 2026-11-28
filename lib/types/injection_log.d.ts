@@ -265,7 +265,7 @@ export interface TurnFeedbackHooks {
     /** 开新轮时调一次，取这一轮将要注入的准则。 */
     injection(): InjectionBudget;
     /** 判出非中性反馈时调一次；ruleIds 是**被测那一轮**注入的准则。 */
-    onFeedback(feedback: FeedbackKind, ruleIds: string[], reaction: string): void;
+    onFeedback(feedback: FeedbackKind, ruleIds: string[], reaction: string, sessionId: string): void;
 }
 /**
  * 用宿主真实轮次推进「注入 → 反馈」状态机。

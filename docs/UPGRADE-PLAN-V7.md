@@ -117,7 +117,7 @@
 | 顺序 | id | 事项 | 成本 | 依据 |
 |---|---|---|---|---|
 | **M1** | **MAGE-01 覆盖轮转** | 新近度加成 `min(4, 0.4×间隔)` + `markInjected` 持久化上次轮次，防止准则数超过字符预算时底部条目被饿死 | 0.5 | **MAGE（2605.10064）bounded coverage gap** + **A（审计：4/10 条准则从未注入，460 次 vs 0 次）** |
-| **M2** | **MAGE-02 成功记忆带子步骤** | 用户认可时存「任务 + 关键步骤 + 结果」，不是只打 appliedGood 分数 | 0.5 | **MAGE 附录 F**：success memory 存 (skill_name, step_output) 元组，这是它区别于 few-shot 的地方 |
+| **M2** | **MAGE-02 成功轨迹** ✅ | 用户认可时存「任务 + 那次输出 + 生效准则 + 动作线索」；`steps` 是规则抽取的**动作线索，不是 CoT** | 0.5 | **MAGE 附录 F**：success memory 存 (skill_name, step_output) 元组，这是它区别于 few-shot 的地方 |
 | 18 | **LRN-11** | 三选一：本地够用/联网/先判断该搜还是该问 | 1 | Self-RAG + DiscoBench |
 | 19 | **REF-08** | 引擎级「AI 不能压过用户」 | 0.5 | 谄媚 57.91% |
 | 20 | **BUDGET-01** | **实际做成了「预算可测量化」**：usage 加 `maxTokens`/`hitMaxTokens`，新增 `/usage/budget` 给 verdict。**judge 保持 2000 不动**（实测 4 次输出仅 155–183 字），deepresearch 600/1000→2500（实测最长 948 字，确实紧） | 0.5 | s1；**但 Mirage（2506.04210）：超过阈值反而退化，GSM8K 87.3%→70.3%** |
@@ -167,7 +167,7 @@
 > | 项 | 做什么 | 增量 | 排序理由 |
 > |---|---|---|---|
 > | **MAGE-01** | 覆盖轮转：**新近度加成**（MAGE 式 1 的语义反转版）+ `markInjected` 持久化 | 0.5 | ✅ **已完成**。⚠️ 但要说清：**当前真实库不触发**——eligible 只有 4 条，预算正好装下，全覆盖；这是给「eligible 涨到 5 条」装的保险。我先前判定的「死锁」是统计口径错误，见 evidence-mage.md 第六节 |
-> | **MAGE-02** | 成功记忆带子步骤分解，不只打 appliedGood | 0.5 | 紧接 MAGE-01，同属「学习信号」一类，一起做省一趟 |
+> | **MAGE-02** | 成功轨迹：`src/success_trace.ts`，confirmation 时记「任务+输出+准则+动作线索」 | 0.5 | ✅ **已完成**。支撑：AWM（只从成功轨迹提炼）、2610.31307（子目标粒度）、2609.22120（不能照抄整条）。⚠️ **`steps` 不是 CoT**，拿不到推理过程 |
 > | **MAGE-03** | skill-level routing bandit（Thompson，零 LLM） | +0.5（并入 LRN-12a） | 挂 LRN-12a：技能层本来就要做路由，bandit 是它的算法 |
 > | **MAGE-04** | 四子图（cap/task/exp/env）分法 | 并入 UNIFY-01(M10) | 不单列：UNIFY-01 就是统一实体骨架，MAGE 给的是分法参考 |
 >
@@ -337,6 +337,7 @@
 | 3 | **CLN-05 日志裁剪** | 0.5 | 磁盘不再无限涨 |
 
 **合计 2 天。**
+
 
 
 

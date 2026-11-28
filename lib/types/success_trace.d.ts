@@ -1,0 +1,128 @@
+/**
+ * src/success_trace.ts — 成功轨迹（MAGE-02）
+ *
+ * ## 为什么要有这个
+ *
+ * 用户认可时，我们现在只做一件事：给准则打一个 `appliedGood` 的分。
+ * **分打完了，什么都没留下。** 下次遇到同类任务，没法拿它当参照。
+ *
+ * 依据：
+ *
+ * - **AWM（Agent Workflow Memory）**：`AWM_online only induces workflows from
+ *   *successful* trajectories, gated by an LM evaluator. Failed trajectories are
+ *   discarded.`——**只从成功轨迹提炼**，这是「成功也要沉淀」最直接的项目证据。
+ *
+ * - **MAGE（arXiv:2605.10064）附录 F**：一条 success memory 存四个 payload——
+ *   原问题（verbatim）、冻结 learner 的原始 CoT（有字符上限）、正确答案、
+ *   以及多步任务的 `(skill_name, step_output)` 元组。
+ *   原文：`The decomposition field is the channel that lets a future similar
+ *   multi-step question retrieve not only "here is a question-answer pair" but
+ *   "here is the full reasoning trace and the sub-step pattern that worked,"
+ *   which is what distinguishes the success-memory channel from ordinary few-shot
+ *   exemplars.`
+ *
+ * - **Subgoal-aware Memory Graph（arXiv:2610.31307）**：粒度依据——
+ *   `Single-step actions are often too fine-grained to carry meaningful semantics,
+ *   since the success of an individual action does not necessarily imply progress
+ *   towards the overall goal. In contrast, whole trajectories are often too
+ *   coarse-grained and difficult to reuse across different tasks.`
+ *   它把子目标定义为 `consecutive actions sharing a single intent`。
+ *   SPA-Bench 上成功率 **+11.11%**。
+ *
+ * - **Success Leaves Detours（arXiv:2609.22120）**：成功轨迹里也有
+ *   `failures, loops, and detours`；要有 `entry conditions, ordered
+ *   state–action–effect steps, and completion and failure predicates`。
+ *   AUC **+30.0%**、Final-3 **+40.5%**。
+ *
+ * ## ⚠️ 我们只能做到一半，必须写清
+ *
+ * | 论文要的 | 我们有没有 | 原因 |
+ * |---|---|---|
+ * | 原任务（verbatim） | ✅ | 用户上一条消息 |
+ * | 推理轨迹 / CoT | ❌ **拿不到** | 我们没有逐轮 CoT 存档 |
+ * | 正确答案 | ✅ | 助手那次输出（截断） |
+ * | `(skill_name, step_output)` 子步骤 | ⚠️ **只能规则抽取** | 见下 |
+ * | 入口条件 / 完成谓词 | ⚠️ 部分（从准则的 boundaryEnvs 推） | |
+ *
+ * **子步骤是「弱版本」**：从助手最终输出里按规则抽「做了什么」
+ * （列表项、文件路径、命令、顺序词）。这**不是**模型真实推理步骤，
+ * 只是「可复用的动作线索」。用的时候别当成 CoT。
+ *
+ * 想要真子步骤，得在认可时调一次模型回看自己的输出提炼——
+ * 那是 `successTraceLlm` 开关的事（默认关），不在本文件里。
+ */
+/** 单条成功轨迹。 */
+export interface SuccessTrace {
+    id: string;
+    at: number;
+    sessionId: string;
+    turn: number;
+    /** 任务：用户上一条消息（截断）。 */
+    task: string;
+    /** 助手那次被认可的输出（截断）。**不是完整 CoT。** */
+    answer: string;
+    /** 用户的认可原话。 */
+    approval: string;
+    /** 当时生效的准则 id。 */
+    ruleIds: string[];
+    /**
+     * 弱子步骤：从 {@link answer} 里按规则抽出的「做了什么」。
+     *
+     * **别当推理步骤用。** 这是动作线索（改了哪个文件、跑了什么命令、分了几个点），
+     * 按 Subgoal-aware（2610.31307）的粒度要求，它连「连续动作共享一个意图」都算不上。
+     */
+    steps: string[];
+}
+/** 单条轨迹最多留多少字符（task / answer 各自）。 */
+export declare const TRACE_TEXT_CAP = 600;
+/** 每条轨迹最多抽几个步骤。 */
+export declare const MAX_STEPS = 6;
+/** 单步最长字符。 */
+export declare const STEP_CHARS = 80;
+/** 文件里最多留多少条（FIFO，多了丢最旧）。 */
+export declare const MAX_TRACES = 50;
+/**
+ * 从一段输出里抽「做了什么」。
+ *
+ * 抽三类线索（按可信度降序）：
+ * 1. **命令**：`npm run build`、`git commit` 这类——最能说明做了什么
+ * 2. **文件路径**：`src/playbook.ts`、`D:\...`——说明动了哪里
+ * 3. **列表项**：`- xxx` / `1. xxx`——说明分了几个点
+ *
+ * 去重、截断、保持出现顺序。**这不是推理轨迹**，是动作线索。
+ */
+export declare function extractSteps(text: string): string[];
+/**
+ * 成功轨迹库。纯 JSON 单文件，零外部依赖。
+ *
+ * 为什么单独一个文件、不并进记忆库：它是**参照样本**，不是事实。
+ * 混进记忆检索会污染（一条「这次配对对了」被当成事实召回没意义）。
+ */
+export declare class SuccessTraceStore {
+    #private;
+    constructor(options?: {
+        filePath?: string;
+        now?: () => number;
+    });
+    get filePath(): string;
+    loadSync(): void;
+    /**
+     * 记一条成功轨迹。
+     *
+     * @returns 新轨迹；给了空任务或空认可时返回 undefined（不静默造垃圾记录）
+     */
+    record(input: {
+        sessionId: string;
+        turn: number;
+        task: string;
+        answer: string;
+        approval: string;
+        ruleIds: readonly string[];
+    }): SuccessTrace | undefined;
+    /** 最近的几条（新的在前）。 */
+    recent(limit?: number): SuccessTrace[];
+    /** 总条数。 */
+    count(): number;
+    /** 清空（测试/维护用）。 */
+    clear(): void;
+}

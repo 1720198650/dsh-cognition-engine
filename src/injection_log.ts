@@ -626,7 +626,7 @@ export interface TurnFeedbackHooks {
   /** 开新轮时调一次，取这一轮将要注入的准则。 */
   injection(): InjectionBudget;
   /** 判出非中性反馈时调一次；ruleIds 是**被测那一轮**注入的准则。 */
-  onFeedback(feedback: FeedbackKind, ruleIds: string[], reaction: string): void;
+  onFeedback(feedback: FeedbackKind, ruleIds: string[], reaction: string, sessionId: string): void;
 }
 
 interface TurnSlot {
@@ -705,7 +705,9 @@ export class TurnFeedbackTracker {
       }
       const kind = classifyFeedback(reaction);
       const verdict = this.log.markVerdict(sessionId, prev.turn, kind);
-      if (verdict.ruleIds.length > 0) this.hooks.onFeedback(kind, verdict.ruleIds, reaction.slice(0, 60));
+      if (verdict.ruleIds.length > 0) {
+        this.hooks.onFeedback(kind, verdict.ruleIds, reaction.slice(0, 60), sessionId);
+      }
     }
 
     // 本轮注入也落一行：万一下一轮永远不来（关窗/断电），数据不至于丢。
@@ -733,4 +735,5 @@ export class TurnFeedbackTracker {
     return cur === undefined ? undefined : { turn: cur.turn, ruleIds: [...cur.ruleIds], chars: cur.chars };
   }
 }
+
 
