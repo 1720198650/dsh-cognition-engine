@@ -1,4 +1,4 @@
-/**
+﻿/**
  * src/playbook.ts — 准则本（Playbook）
  *
  * 把记忆蒸馏成一份常驻上下文的「工作准则」。设计依据：
@@ -22,6 +22,24 @@ import { resolveDataFile, resolveUserPath } from './util.ts';
 /* 类型                                                                 */
 /* ------------------------------------------------------------------ */
 
+/**
+ * MAGE-01：新近度加成的 λ（每轮加多少分）。
+ *
+ * 依据 MAGE（arXiv:2605.10064）式 (1) 的 `λ > 0`，但**具体值是我们的**：
+ * effectiveScore 区间约 [-3, 13]，λ=0.4 时隔 10 轮 +4，
+ * 刚好够追平 legacy=3 的条目，又压不过有 appliedGood 的高价值条目。
+ * **E3：0.4 是我按分数区间定的，论文没给这个数。**
+ */
+const RECENCY_LAMBDA = 0.4;
+
+/**
+ * MAGE-01：新近度加成的上限。
+ *
+ * 为什么要有上限：没有上限的话，隔 100 轮就是 +40，
+ * 一条从没被检验过的准则会把所有高价值准则挤掉——那不是「公平轮转」，
+ * 是「用最差的换掉最好的」。上限 4 = 追平 legacy 的最大值。
+ */
+const RECENCY_BONUS_CAP = 4;
 export const PLAYBOOK_SECTIONS = ['约定', '坑', '状态', '未分类'] as const;
 export type PlaybookSection = (typeof PLAYBOOK_SECTIONS)[number];
 
@@ -149,6 +167,18 @@ export interface PlaybookEntry {
    * 「一次纠正不等于永久规矩」。要升成正式准则，得再来一次印证或用户明说。
    */
   tentative?: boolean;
+  /**
+   * MAGE-01：最近一次被注入的轮次号。
+   *
+   * 为什么必须持久化这个数：MAGE（arXiv:2605.10064）的 recency-weighted round-robin
+   * 是 `s(t) = n_fail(t) + λ·(k − k_last(t))`——**k_last 是存下来的**，不是推算的。
+   *
+   * 之前试过用「helpful+harmful===0」当代理，失败了：effectiveScore 对新条目已给了
+   * 中性分 5（Beta 先验），冷门条目的分数**不低**，问题在组顺序而不是分数。
+   *
+   * 缺省 undefined = 从没注入过。向后兼容：老数据没有这个字段，按 0 处理。
+   */
+  lastInjectedTurn?: number;
   /** 何时生效；null 表示不限。 */
   validFrom: number | null;
   /** 何时失效；null 表示长期有效。P3 才会自动生成。 */
@@ -1263,6 +1293,58 @@ export class PlaybookStore {
   }
 
   /**
+   * MAGE-01：新近度加成。
+   *
+   * 依据 MAGE（arXiv:2605.10064）式 (1)：
+   *   s(t) = n_fail(t) + λ·(k − k_last(t)),  λ > 0
+   * 定理 2（Bounded Coverage Gap）的证明关键：冷门条目隔 g 轮后 s ≥ λg，
+   * 只要 λg 超过热门条目的上限，它就一定被选中。
+   *
+   * **语义反转**：MAGE 的 n_fail 是「失败次数，越多越该补」，
+   * 我们的 effectiveScore 是「越好分越高，越高越该用」。方向相反，
+   * 所以不能照搬 `+λ·recency`。我们这里 recency 加成只做一件事：
+   * **保证久未注入的条目有机会被检验**，不追求压倒高价值条目。
+   *
+   * 参数（E3，按我们自己的分数区间定）：
+   * - effectiveScore 区间约 [-3, 13]（base 0-10 + legacy -3~3）
+   * - λ = 0.4，隔 10 轮 +4（够追平 legacy=3 的条目）
+   * - 上限 4：再久也不超过，避免冷门条目无脑霸榜
+   */
+  private recencyBonus(entry: PlaybookEntry, currentTurn?: number): number {
+    if (currentTurn === undefined || !Number.isFinite(currentTurn)) return 0;
+    const last = entry.lastInjectedTurn ?? 0;
+    const gap = Math.max(0, currentTurn - last);
+    return Math.min(RECENCY_BONUS_CAP, RECENCY_LAMBDA * gap);
+  }
+
+  /**
+   * MAGE-01：记录这批准则在本轮被注入了，供下一轮算 recency。
+   *
+   * 为什么不放在 render 里做：render 必须保持纯函数（历史教训：
+   * 渲染里写盘会让面板轮询也产生副作用）。所以由调用方在注入完成后回写。
+   *
+   * 返回实际更新的条数（0 表示没有匹配的条目，不静默当成功）。
+   */
+  markInjected(ruleIds: readonly string[], turn: number): number {
+    if (!Number.isFinite(turn) || ruleIds.length === 0) return 0;
+    let changed = 0;
+    for (const id of ruleIds) {
+      const entry = this.entryRef(id);
+      if (entry === undefined) continue;
+      // 只前进不后退：乱序回写（并发/补写）不会把已记录的时间顶回过去
+      if (entry.lastInjectedTurn !== undefined && entry.lastInjectedTurn >= turn) continue;
+      entry.lastInjectedTurn = turn;
+      entry.updatedAt = this.clock();
+      changed += 1;
+    }
+    if (changed > 0) {
+      this.renderCache.clear();
+      void this.flush();
+    }
+    return changed;
+  }
+
+  /**
    * 分项打标。
    *
    * 只有 appliedGood / appliedBad / userCorrected 会影响降级判断——
@@ -1487,6 +1569,14 @@ export class PlaybookStore {
     budget?: number,
     topicName?: (id: string) => string | undefined,
     filter?: (entry: PlaybookEntry) => boolean,
+    /**
+     * MAGE-01：当前轮次号。传了才启用新近度加成。
+     *
+     * 加了它之后，久未被注入的准则在排序里获得 `min(4, 0.4×间隔)` 加成，
+     * 目的是打破「从没注入 → 分数追不上 → 永远不注入」的死锁。
+     * **不传就完全保持旧行为**（所有调用方默认不受影响）。
+     */
+    currentTurn?: number,
   ): { text: string; omitted: number; ruleIds: string[] } {
     const maxChars = Math.max(120, Math.round(budget ?? this.maxChars));
     // 证据链断裂的条目不注入——但不是删除，前提恢复后它会自动回来
@@ -1499,6 +1589,11 @@ export class PlaybookStore {
     if (active.length === 0) return { text: '', omitted: 0, ruleIds: [] };
 
     const score = (entry: PlaybookEntry): number => this.effectiveScore(entry);
+    // MAGE-01：注入排序专用——基础分 + 新近度加成。
+    // 不能改 effectiveScore 本身：它还被 active 排序、淘汰判断共用，
+    // 加 recency 会污染那些语义（淘汰最弱的准则不该受注入间隔影响）。
+    const scoreForInject = (entry: PlaybookEntry): number =>
+      score(entry) + this.recencyBonus(entry, currentTurn);
     // 用主题分组：每个条目挂在它的第一个主题下；没有主题的进「未归类」
     const groups = new Map<string, { title: string; list: PlaybookEntry[] }>();
     for (const entry of active) {
@@ -1517,8 +1612,18 @@ export class PlaybookStore {
     let used = 0;
     let total = 0;
 
-    for (const group of groups.values()) {
-      const list = group.list.sort((a, b) => score(b) - score(a));
+    // MAGE-01：**组也要按最高分排序**。
+    //
+    // 上一轮失败的关键：只做组内提权没用——组按插入顺序处理，
+    // 未归类组排最后，字符预算耗尽时整组被跳过，ctxt-00010/11 永远进不来。
+    // 冷门条目拿到 recency 加成后组最高分变高，组才会被提前处理。
+    const orderedGroups = [...groups.values()].sort((a, b) => {
+      const maxA = a.list.reduce((m, e) => Math.max(m, scoreForInject(e)), Number.NEGATIVE_INFINITY);
+      const maxB = b.list.reduce((m, e) => Math.max(m, scoreForInject(e)), Number.NEGATIVE_INFINITY);
+      return maxB - maxA;
+    });
+    for (const group of orderedGroups) {
+      const list = group.list.sort((a, b) => scoreForInject(b) - scoreForInject(a));
       if (list.length === 0) continue;
 
       const lines: string[] = [];
@@ -1600,6 +1705,12 @@ export class PlaybookStore {
     now: number = this.clock(),
     topicName?: (id: string) => string | undefined,
     filter?: (entry: PlaybookEntry) => boolean,
+    /**
+     * MAGE-01 的轮次号。**索引模式不用它**——索引没有条数/预算截断，
+     * 所有 active 条目都会输出，不存在「冷门条目被截掉」的死锁。
+     * 只为跟 renderSectionWithIds 保持同一签名，方便缓存层统一透传。
+     */
+    _currentTurn?: number,
   ): { section: string; ruleIds: string[] } {
     const active = this.active(now)
       .filter((entry) => entry.evidence?.status !== 'orphaned')
@@ -1657,6 +1768,7 @@ export class PlaybookStore {
     now: number = this.clock(),
     topicName?: (id: string) => string | undefined,
     filter?: (entry: PlaybookEntry) => boolean,
+    currentTurn?: number,
   ): { section: string; ruleIds: string[] } {
     const selfCheck = this.renderSelfCheck(now);
     const header = '【工作准则】（由记忆蒸馏，累计 helpful/harmful）';
@@ -1673,7 +1785,7 @@ export class PlaybookStore {
     // 给「另有 N 条省略」预留空间，否则提示自己会把总长顶出预算
     const hintReserve = 32;
     const detail = hasBody
-      ? this.renderDetailed(now, this.maxChars - overhead - hintReserve, topicName, filter)
+      ? this.renderDetailed(now, this.maxChars - overhead - hintReserve, topicName, filter, currentTurn)
       : { text: '', omitted: 0, ruleIds: [] as string[] };
     const body = detail.text;
     const omittedHint = detail.omitted > 0 ? `（另有 ${detail.omitted} 条准则因预算省略）` : '';
@@ -1707,12 +1819,14 @@ export class PlaybookStore {
     topicName?: (id: string) => string | undefined;
     filter?: (entry: PlaybookEntry) => boolean;
     indexOnly?: boolean;
+    currentTurn?: number;
   }): { section: string; ruleIds: string[]; cached: boolean } {
     const active = this.active(input.now).filter(
       (entry) => input.filter === undefined || input.filter(entry),
     );
     const fp = [
       String(input.indexOnly === true),
+      String(input.currentTurn ?? ''),
       String(this.maxChars),
       String(this.maxEntries),
       ...active
@@ -1744,8 +1858,8 @@ export class PlaybookStore {
     // 前者不截断、后者按 maxChars 截断，导致 ruleIds 多报没进正文的准则。
     const rendered =
       input.indexOnly === true
-        ? this.renderIndexOnlyWithIds(input.now, input.topicName, input.filter)
-        : this.renderSectionWithIds(input.now, input.topicName, input.filter);
+        ? this.renderIndexOnlyWithIds(input.now, input.topicName, input.filter, input.currentTurn)
+        : this.renderSectionWithIds(input.now, input.topicName, input.filter, input.currentTurn);
     const section = rendered.section;
     const ruleIds = [...rendered.ruleIds];
 
@@ -1801,3 +1915,4 @@ export class PlaybookStore {
       .sort((a, b) => score(a) - score(b) || a.updatedAt - b.updatedAt)[0];
   }
 }
+

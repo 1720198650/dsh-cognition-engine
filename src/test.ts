@@ -7054,6 +7054,145 @@ async function main(): Promise<void> {
   });
 
   /* ---------------------------------------------------------------- */
+  section('[109] MAGE-01：覆盖轮转（新近度加成）');
+
+  await test('默认不传 currentTurn：行为完全不变', () => {
+    const file = join(TEST_TMP, 'mage-off.json');
+    rmSync(file, { force: true });
+    const store = new PlaybookStore({ filePath: file, maxChars: 400 });
+    for (const n of ['一', '二', '三', '四', '五', '六']) {
+      store.addManual({ content: `第${n}条准则：这条写得足够长，用来看预算截断时到底谁被挤掉`, section: '约定' });
+    }
+    const noTurn = store.renderDetailed(Date.now(), undefined, undefined, undefined, undefined);
+    const withTurn = store.renderDetailed(Date.now(), undefined, undefined, undefined, 5);
+    // 都没注入记录时，传不传 currentTurn 结果一样（bonus 对所有人相同，都被 cap）
+    assert.deepEqual(noTurn.ruleIds, withTurn.ruleIds, '没有注入历史时两者一致');
+    assert.ok(noTurn.ruleIds.length < 6, '预算 400 装不下 6 条，必然截断');
+    rmSync(file, { force: true });
+  });
+
+  await test('[核心] 底部条目靠新近度加成能挤进来', () => {
+    const file = join(TEST_TMP, 'mage-on.json');
+    rmSync(file, { force: true });
+    // 注意：6 条内容必须**主题完全不同**，否则会被去重合并成一条
+    // （第一版测试就是为了这个失败：内容太像，只加进去 1 条）。
+    const store = new PlaybookStore({ filePath: file, maxChars: 400 });
+    const ids: string[] = [];
+    const topics: Array<[string, string]> = [
+      ['发版流程：功能上线前要跑卸载验证和兼容性检查，不能直接推', '约定'],
+      ['文档整理：每张照片一行，标题行与内容行一一对应不要合并', '文档整理'],
+      ['数据库：插件必须零外部依赖，记忆只存纯 JSON 文件', '架构'],
+      ['电缆封堵：按电缆挂牌编号分组，没有清单就先向用户索取', '相片'],
+      ['照片配对：同机位同部位才能成对，跨景别宁可各自单列', '相片'],
+      ['电压等级：先查运维班组名单表，水印只作交叉验证', '相片'],
+    ];
+    for (const [content, section] of topics) {
+      const r = store.addManual({ content, section });
+      if (r.entry !== undefined) ids.push(r.entry.id);
+    }
+    assert.equal(ids.length, 6, '六条主题不同的准则都该加进去');
+
+    // 第 1 轮：谁都不知道
+    const r1 = store.renderDetailed(Date.now(), undefined, undefined, undefined, 1);
+    store.markInjected(r1.ruleIds, 1);
+    const firstRound = new Set(r1.ruleIds);
+    const neverIn1 = ids.filter((id) => !firstRound.has(id));
+    assert.ok(neverIn1.length > 0, '第 1 轮必然有没进榜的');
+
+    // 跑 20 轮，每轮都回写。没进榜的条目新近度会一直涨。
+    const everSeen = new Set<string>(r1.ruleIds);
+    for (let t = 2; t <= 20; t += 1) {
+      store.clearRenderCache();
+      const r = store.renderDetailed(Date.now(), undefined, undefined, undefined, t);
+      for (const id of r.ruleIds) everSeen.add(id);
+      store.markInjected(r.ruleIds, t);
+    }
+    // 20 轮之后，6 条都应该轮到过（否则就是永久饿死）
+    assert.equal(everSeen.size, 6, '20 轮内 6 条都该轮到过，实际只有 ' + everSeen.size + ' 条');
+    rmSync(file, { force: true });
+  });
+
+  await test('加成有上限：不会让冷门条目无限霸榜', () => {
+    const rb = (store: PlaybookStore) =>
+      (store as unknown as { recencyBonus: (e: unknown, t?: number) => number }).recencyBonus;
+    const file = join(TEST_TMP, 'mage-cap.json');
+    rmSync(file, { force: true });
+    const store = new PlaybookStore({ filePath: file });
+    const r = store.addManual({ content: '一条用来测上限的准则，内容随便写点什么', section: '约定' });
+    const entry = r.entry!;
+    const f = rb(store);
+    // 间隔 1 轮：0.4
+    assert.ok(Math.abs(f.call(store, entry, 1) - 0.4) < 0.01);
+    // 间隔 10 轮：4.0（正好到顶）
+    assert.ok(Math.abs(f.call(store, entry, 10) - 4) < 0.01);
+    // 间隔 1000 轮：仍然是 4.0，不能无限涨
+    assert.equal(f.call(store, entry, 1000), 4, '有上限，不能无限涨');
+    rmSync(file, { force: true });
+  });
+
+  await test('markInjected 只前进不后退', () => {
+    const file = join(TEST_TMP, 'mage-mono.json');
+    rmSync(file, { force: true });
+    const store = new PlaybookStore({ filePath: file });
+    const entry = store.addManual({ content: '测单调性用的准则，内容不重复', section: '约定' }).entry!;
+
+    assert.equal(store.markInjected([entry.id], 10), 1, '第一次写入');
+    assert.equal(store.get(entry.id)?.lastInjectedTurn, 10);
+    assert.equal(store.markInjected([entry.id], 5), 0, '更小的轮次不该覆盖');
+    assert.equal(store.get(entry.id)?.lastInjectedTurn, 10, '仍是 10');
+    assert.equal(store.markInjected([entry.id], 10), 0, '同轮次也不重复写');
+    rmSync(file, { force: true });
+  });
+
+  await test('markInjected 遇到不存在的 id 不报错、不静默当成功', () => {
+    const file = join(TEST_TMP, 'mage-miss.json');
+    rmSync(file, { force: true });
+    const store = new PlaybookStore({ filePath: file });
+    assert.equal(store.markInjected(['ctxt-99999'], 1), 0, '没有匹配条目要返回 0');
+    assert.equal(store.markInjected([], 1), 0, '空数组返回 0');
+    rmSync(file, { force: true });
+  });
+
+  await test('缓存随 currentTurn 失效（否则新近度永远不更新）', () => {
+    const file = join(TEST_TMP, 'mage-cache.json');
+    rmSync(file, { force: true });
+    const store = new PlaybookStore({ filePath: file, maxChars: 300 });
+    for (const n of ['一', '二', '三', '四']) {
+      store.addManual({ content: `第${n}条准则：用于测试缓存是否随轮次失效，要够长`, section: '约定' });
+    }
+    const a = store.renderSectionCached({ cacheKey: 'k', currentTurn: 1 });
+    const b = store.renderSectionCached({ cacheKey: 'k', currentTurn: 2 });
+    const c2 = store.renderSectionCached({ cacheKey: 'k', currentTurn: 1 });
+    assert.equal(a.cached, false, '首次不命中');
+    assert.equal(b.cached, false, '换轮次必须失效');
+    assert.equal(c2.cached, false, '换回来也不再命中（指纹变了）');
+    rmSync(file, { force: true });
+  });
+
+  await test('[现状记录] 真实库里 eligible 只有 4 条，全覆盖，本机制当前不触发', () => {
+    // 这条测试是「防止把不存在的病当病治」的锚。
+    // 2026-11-28 我误判成死锁，实际是统计口径错——把 rejected/pending/tentative
+    // 都算成「应该注入」了。真正 eligible 的准则正好装得下。
+    const file = process.env.USERPROFILE + '/.dsh/cognition-engine/cognition-playbook.json';
+    const store = new PlaybookStore({ filePath: file });
+    try {
+      store.loadSync();
+    } catch {
+      return;
+    }
+    const all = store.all();
+    if (all.length === 0) return;
+    const eligible = all.filter(
+      (e) => e.status === 'active' && e.tentative !== true && e.evidence?.status !== 'orphaned',
+    );
+    const r = store.renderDetailed(Date.now(), undefined, undefined, undefined, undefined);
+    const covered = eligible.every((e) => r.ruleIds.includes(e.id));
+    console.log('    [实测] eligible=' + eligible.length + ' 注入=' + r.ruleIds.length + ' 全覆盖=' + covered);
+    // 不硬断言 covered===true（数据会变），但要求两者关系可解释
+    assert.ok(r.ruleIds.length <= Math.max(eligible.length, 4), '注入数不该超过 eligible 数');
+  });
+
+  /* ---------------------------------------------------------------- */
 
   console.log('');
 
@@ -7073,6 +7212,7 @@ await main();
 
 // 测试产物全部在系统临时目录，跑完即删，不在仓库留垃圾
 rmSync(TEST_TMP, { recursive: true, force: true });
+
 
 
 

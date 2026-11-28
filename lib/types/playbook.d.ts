@@ -119,6 +119,18 @@ export interface PlaybookEntry {
      * 「一次纠正不等于永久规矩」。要升成正式准则，得再来一次印证或用户明说。
      */
     tentative?: boolean;
+    /**
+     * MAGE-01：最近一次被注入的轮次号。
+     *
+     * 为什么必须持久化这个数：MAGE（arXiv:2605.10064）的 recency-weighted round-robin
+     * 是 `s(t) = n_fail(t) + λ·(k − k_last(t))`——**k_last 是存下来的**，不是推算的。
+     *
+     * 之前试过用「helpful+harmful===0」当代理，失败了：effectiveScore 对新条目已给了
+     * 中性分 5（Beta 先验），冷门条目的分数**不低**，问题在组顺序而不是分数。
+     *
+     * 缺省 undefined = 从没注入过。向后兼容：老数据没有这个字段，按 0 处理。
+     */
+    lastInjectedTurn?: number;
     /** 何时生效；null 表示不限。 */
     validFrom: number | null;
     /** 何时失效；null 表示长期有效。P3 才会自动生成。 */
@@ -459,6 +471,34 @@ export declare class PlaybookStore {
      */
     effectiveScore(entry: PlaybookEntry): number;
     /**
+     * MAGE-01：新近度加成。
+     *
+     * 依据 MAGE（arXiv:2605.10064）式 (1)：
+     *   s(t) = n_fail(t) + λ·(k − k_last(t)),  λ > 0
+     * 定理 2（Bounded Coverage Gap）的证明关键：冷门条目隔 g 轮后 s ≥ λg，
+     * 只要 λg 超过热门条目的上限，它就一定被选中。
+     *
+     * **语义反转**：MAGE 的 n_fail 是「失败次数，越多越该补」，
+     * 我们的 effectiveScore 是「越好分越高，越高越该用」。方向相反，
+     * 所以不能照搬 `+λ·recency`。我们这里 recency 加成只做一件事：
+     * **保证久未注入的条目有机会被检验**，不追求压倒高价值条目。
+     *
+     * 参数（E3，按我们自己的分数区间定）：
+     * - effectiveScore 区间约 [-3, 13]（base 0-10 + legacy -3~3）
+     * - λ = 0.4，隔 10 轮 +4（够追平 legacy=3 的条目）
+     * - 上限 4：再久也不超过，避免冷门条目无脑霸榜
+     */
+    private recencyBonus;
+    /**
+     * MAGE-01：记录这批准则在本轮被注入了，供下一轮算 recency。
+     *
+     * 为什么不放在 render 里做：render 必须保持纯函数（历史教训：
+     * 渲染里写盘会让面板轮询也产生副作用）。所以由调用方在注入完成后回写。
+     *
+     * 返回实际更新的条数（0 表示没有匹配的条目，不静默当成功）。
+     */
+    markInjected(ruleIds: readonly string[], turn: number): number;
+    /**
      * 分项打标。
      *
      * 只有 appliedGood / appliedBad / userCorrected 会影响降级判断——
@@ -548,7 +588,15 @@ export declare class PlaybookStore {
      * 低分条目（helpful−harmful×2 靠后）在预算紧张时会被静默丢弃——
      * 调用方据此在注入文本里补一句「另有 N 条省略」，避免用户以为准则丢了。
      */
-    renderDetailed(now?: number, budget?: number, topicName?: (id: string) => string | undefined, filter?: (entry: PlaybookEntry) => boolean): {
+    renderDetailed(now?: number, budget?: number, topicName?: (id: string) => string | undefined, filter?: (entry: PlaybookEntry) => boolean, 
+    /**
+     * MAGE-01：当前轮次号。传了才启用新近度加成。
+     *
+     * 加了它之后，久未被注入的准则在排序里获得 `min(4, 0.4×间隔)` 加成，
+     * 目的是打破「从没注入 → 分数追不上 → 永远不注入」的死锁。
+     * **不传就完全保持旧行为**（所有调用方默认不受影响）。
+     */
+    currentTurn?: number): {
         text: string;
         omitted: number;
         ruleIds: string[];
@@ -621,6 +669,7 @@ export declare class PlaybookStore {
         topicName?: (id: string) => string | undefined;
         filter?: (entry: PlaybookEntry) => boolean;
         indexOnly?: boolean;
+        currentTurn?: number;
     }): {
         section: string;
         ruleIds: string[];
