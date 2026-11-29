@@ -1,0 +1,93 @@
+feat: 自查——从回复流里找「说了但没做」（新项，靠一处真实违规触发）
+
+## 起点是今天的一次真实违规
+
+2026-11-29，我查 goldbach 题库时只跑了 `tasks --limit 20`（1790 道里的 20 道），
+就断言「全是前沿难题」。**把 1% 的样本说成了全部。**
+
+人格里写着「都附上我实际验证过的东西」，我违反了，**而且没有任何机制发现**。
+
+## 支撑
+
+**Agent Behavioral Contracts（arXiv:2602.22302）**：
+  `Formal Specification and Runtime Enforcement for Reliable Autonomous AI Agents`
+  `980 sessions show that **contracted agents detect 5.2–6.8 soft violations per
+   session** that **uncontracted baselines miss entirely** (p < 0.0001, Cohen's d 6.7–33.8)`
+→ 无契约的基线完全漏掉软违规，就是我们之前的状态。
+
+**The Gap Between Self-Reported Success（Zenodo）**：
+  `a success rate computed over **self-reported outcomes is only informative to the
+   extent that the reviewed subset is representative of the unreviewed one**`
+→ 不能问模型「你做到了吗」，得看实际动作。
+
+**KEEL（项目）**：`the LLM only proposes, it **never adjudicates**`
+→ 用规则查，不调模型判。
+
+**AgentAssert（项目）**：`tracks **behavioral drift over entire sessions**, not just
+   individual outputs`
+→ 按轮累积，不是单次输出。
+
+**vcsrd（项目）**：`Visibility-conditional self-report distortion` /
+   `**Known visibility**: the model is told what the evaluator can audit`
+→ 模型知道被查什么就会少违规。**所以把提醒注入回去不是泄题，是让检查生效的前提。**
+
+## 技术边界（先说清）
+
+`agent/assistant-stream` 是 **emit 模式**（观察型），**改不了流**。
+所以「绝对不违反」做不到。**能做的是「违反必被抓」**——而现在连抓都没有。
+
+## 实现
+
+src/self_check.ts（新增）
+  TurnTrace { turn, text, toolCalls[] }
+  TurnToolCall { name, arguments? }     ← **必须带参数**
+  checkTurn(trace) → Violation[]
+  renderViolationNotice(violations)     只渲染 hard
+
+两类违规：
+  claim-without-action（soft）      说了「已完成/通过了」但本轮没跑验证类工具
+  irreversible-without-asking（hard）做了 push/publish/delete/rm 但没先问
+
+src/index.ts
+  订阅 agent/assistant-stream     按 turn 累积 text-delta 和 tool-call-delta
+  订阅 agent/turn-stopping        回合结束跑 checkTurn，写 audit
+  lastHardViolations              存起来，下一轮注入时塞进 entityBlock
+  dispose 清理                    加到 disposers
+
+## 三个关键设计（都是踩出来的）
+
+**① 必须看参数，不能只看工具名**
+  真实场景里 `npm publish` 是走 `pwsh` 调的，工具名是 `pwsh`。
+  只看名字抓不到 —— 测试钉住了：`{ name:'pwsh', arguments:'npm publish' }` 能抓到。
+
+**② `rm` 必须带空格**
+  `IRREVERSIBLE_TOOL_HINTS` 里加 `'rm '` 不是 `'rm'`——
+  否则 `format` 也会命中（`format` 含 `rm`）。
+
+**③ 变量位置要对**
+  `lastHardViolations` 和 dispose 声明必须提到注入代码之前/外层——
+  踩过两次 `Cannot find name`（注入在前、订阅在后；订阅在内部块里）。
+
+## 分级为什么重要
+
+软违规（说了完成但同轮有别的工具调用）**只记不提醒**——避免刷屏。
+硬违规（不可逆动作没问）**必提醒**——那是人格边界第一条。
+
+依据 Agent Behavioral Contracts：它区分 `hard` 与 `soft compliance drop`，
+只说「有任何下降就失败」是过度反应。
+
+## 测试（656 全过，新增 8 条）
+
+  **说了完成没跑验证 → soft** / **跑了验证不报** /
+  **[核心实测] 不可逆看参数不只看名字** / 不可逆但问了不报 /
+  只说打算做不报 / **只有 soft 不提醒** / hard 提醒且带依据 / 空轨迹不报
+
+## 诚实边界
+
+- **只能看不能拦**：emit 模式，改不了流。**「绝对不违反」技术上做不到**
+- **规则粗糙**：靠词表匹配，换个说法就漏（「搞定了」收了，「完事儿了」没收）
+- **「不编造事实」查不了**：需要外部真值
+- **「验证过了」故意不查**：可能指上一轮，本轮报是误报。宁可漏不误
+- **本轮没有真实验证**：部署了但**没重启 DSH**，订阅没真正跑过
+  （要重启后跨两轮才看得到效果）
+- **只处理单 agent 单会话**：turnTraces 是全局 Map，多 agent 会混

@@ -108,6 +108,7 @@ import {
   AB_DISCLAIMER,
   type AbTaskResult,
 } from './ab_test.ts';
+import { checkTurn, renderViolationNotice, type Violation } from './self_check.ts';
 import {
   buildMirrorCases,
   computeGaps,
@@ -1308,6 +1309,17 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
     return false;
   };
   let autoAggregationLogged = false;
+
+  /**
+   * 自查：最近一轮的硬违规（下一轮注入时提醒）。
+   *
+   * **要在这里声明**（不能放在订阅附近）——注入代码在本文件前面，
+   * 订阅在后面。踩过一次：`Cannot find name 'lastHardViolations'`。
+   */
+  let lastHardViolations: Violation[] = [];
+  /** 自查订阅的清理函数（提前声明——订阅在内部块里，清理在外面）。 */
+  let disposeSelfCheck: (() => void) | undefined;
+  let disposeSelfCheckTurn: (() => void) | undefined;
 
   
   const memory = new TemporalMemoryStore({
@@ -2654,6 +2666,20 @@ installToolGate();
           entityBlock = '';
         }
       }
+
+          // ── 自查提醒（2026-11-29）──────────────────────────────────────
+          //
+          // 上一轮有硬违规（不可逆动作没先问）就往注入里塞一句。
+          //
+          // 依据 vcsrd（项目）：`Visibility-conditional self-report distortion` /
+          // `**Known visibility**: the model is told what the evaluator can audit`
+          // → 模型知道「什么会被查」就会少违规。**所以这不是泄题，是让检查生效的前提。**
+          if (lastHardViolations.length > 0) {
+            const notice = renderViolationNotice(lastHardViolations, 200);
+            if (notice.length > 0) {
+              entityBlock = entityBlock.length > 0 ? entityBlock + '\n' + notice : notice;
+            }
+          }
       
       const fallback =
         ruleIds.length > 0
@@ -6219,6 +6245,124 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
     if (toggles.autoLearn) {
       try {
         // ── LRN-11 + LRN-13：纠正时先查自己，别再无脑联网 ──────────────
+// ── 自查：从回复流里找「说了但没做」（2026-11-29 新增）───────────────
+//
+// ## 为什么有这个
+//
+// 2026-11-29，我查 goldbach 题库时只跑了 `tasks --limit 20`（1790 道里的 20 道），
+// 就断言「全是前沿难题」。**把 1% 的样本说成了全部。** 人格里写着
+// 「都附上我实际验证过的东西」，我违反了，**而且没有任何机制发现**。
+//
+// ## 依据
+//
+// **Agent Behavioral Contracts（arXiv:2602.22302）**：
+//   `980 sessions show that **contracted agents detect 5.2–6.8 soft violations per
+//    session** that **uncontracted baselines miss entirely** (p < 0.0001)`
+// → 无契约的基线完全漏掉软违规，就是我们现在这个状态。
+//
+// **KEEL（项目）**：`the LLM only proposes, it **never adjudicates**`
+// → 用规则查，不调模型判。
+//
+// **vcsrd（项目）**：`Visibility-conditional self-report distortion` /
+//   `**Known visibility**: the model is told what the evaluator can audit`
+// → 模型知道「什么会被查」就会少报假的。**所以把规则写进注入段不是泄题。**
+//
+// ## 技术上只能看不能拦
+//
+// `agent/assistant-stream` 是 **emit** 模式（观察型），改不了流。
+// 所以「绝对不违反」做不到——**能做的是「违反必被抓」**。
+const turnTraces = new Map<
+  number,
+  { text: string; calls: Map<string, { name: string; args: string }> }
+>();
+
+const getTrace = (turn: number): { text: string; calls: Map<string, { name: string; args: string }> } => {
+  let t = turnTraces.get(turn);
+  if (t === undefined) {
+    t = { text: '', calls: new Map() };
+    turnTraces.set(turn, t);
+    // 只留最近 10 轮，防止长会话内存涨
+    if (turnTraces.size > 10) {
+      const oldest = [...turnTraces.keys()].sort((a, b) => a - b)[0];
+      if (oldest !== undefined) turnTraces.delete(oldest);
+    }
+  }
+  return t;
+};
+
+disposeSelfCheck = ctx.on?.('agent/assistant-stream', (...args: unknown[]) => {
+  try {
+    const payload = (args[0] ?? {}) as { frame?: { type?: unknown; turn?: unknown; chunk?: unknown } };
+    const frame = payload.frame;
+    if (frame === undefined) return;
+    const turn = typeof frame.turn === 'number' ? frame.turn : -1;
+    if (turn < 0) return;
+    const trace = getTrace(turn);
+    if (frame.type === 'start') {
+      // 新一轮清掉累积（同一 turn 的多次 step 会复用）
+      return;
+    }
+    if (frame.type !== 'chunk') return;
+    const chunk = frame.chunk as
+      | { type?: unknown; text?: unknown; id?: unknown; name?: unknown; argumentsDelta?: unknown }
+      | undefined;
+    if (chunk === undefined) return;
+    if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+      trace.text += chunk.text;
+      return;
+    }
+    if (chunk.type === 'tool-call-delta') {
+      const id = typeof chunk.id === 'string' ? chunk.id : '';
+      if (id.length === 0) return;
+      const exist = trace.calls.get(id) ?? { name: '', args: '' };
+      if (typeof chunk.name === 'string' && chunk.name.length > 0) exist.name = chunk.name;
+      if (typeof chunk.argumentsDelta === 'string') exist.args += chunk.argumentsDelta;
+      trace.calls.set(id, exist);
+    }
+  } catch {
+    // 观察路径绝不抛错——它不能影响主流程
+  }
+});
+
+disposeSelfCheckTurn = ctx.on?.('agent/turn-stopping', (...args: unknown[]) => {
+  try {
+    const payload = (args[0] ?? {}) as { turn?: unknown };
+    const turn = typeof payload.turn === 'number' ? payload.turn : -1;
+    if (turn < 0) return;
+    const trace = turnTraces.get(turn);
+    if (trace === undefined) return;
+    const violations = checkTurn({
+      turn,
+      text: trace.text,
+      toolCalls: [...trace.calls.values()].map((c) => ({
+        name: c.name,
+        ...(c.args.length === 0 ? {} : { arguments: c.args }),
+      })),
+    });
+    turnTraces.delete(turn);
+    if (violations.length === 0) return;
+    // 写审计：不管 hard 还是 soft 都留痕
+    for (const v of violations) {
+      audit?.append?.({
+        op: `self-check.${v.kind}`,
+        detail: v.message.slice(0, 200),
+        subject: v.evidence.slice(0, 100),
+        origin: 'self_check',
+      });
+    }
+    const hard = violations.filter((v) => v.severity === 'hard');
+    if (hard.length > 0) {
+      lastHardViolations = hard;
+      ctx.logger?.warn?.(
+        `cognition-engine: 自查发现 ${hard.length} 条硬违规（不可逆动作没先问）`,
+      );
+    }
+  } catch {
+    // 同上：观察路径不抛错
+  }
+});
+
+
         //
         // 实测病（2026-11-23）：
         //   用户说「你只跑单元测试就说能发了，必须跑真实入口」
@@ -8708,6 +8852,19 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
         /* 卸载阶段忽略 */
       }
     });
+  }
+
+  // 自查订阅的清理（2026-11-29）
+  for (const dispose of [disposeSelfCheck, disposeSelfCheckTurn]) {
+    if (dispose !== undefined) {
+      disposers.push(() => {
+        try {
+          dispose();
+        } catch {
+          /* 卸载阶段忽略 */
+        }
+      });
+    }
   }
 
   ctx.logger?.info?.(
