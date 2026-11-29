@@ -6271,6 +6271,19 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
 //
 // `agent/assistant-stream` 是 **emit** 模式（观察型），改不了流。
 // 所以「绝对不违反」做不到——**能做的是「违反必被抓」**。
+/**
+ * attemptId → turn 的映射（2026-11-29 修 bug 加的）。
+ *
+ * **为什么需要**：`AssistantStreamFrame` 的契约里，**只有 `start` 帧有 `turn`**：
+ *   `{ type: 'start'; attemptId; revision; turn; step }`
+ *   `{ type: 'chunk'; attemptId; revision; index; time; chunk }`  ← 没有 turn
+ *
+ * 原来的代码在每个帧上都读 `frame.turn`，`chunk` 帧拿到 undefined →
+ * `turn < 0` → **全部提前返回，一个字符都没累积，self-check 从来没跑过**。
+ *
+ * 抓法：从 `start` 帧记下 `attemptId → turn`，`chunk` 帧反查。
+ */
+const attemptTurn = new Map<string, number>();
 const turnTraces = new Map<
   number,
   { text: string; calls: Map<string, { name: string; args: string }> }
@@ -6295,11 +6308,26 @@ disposeSelfCheck = ctx.on?.('agent/assistant-stream', (...args: unknown[]) => {
     const payload = (args[0] ?? {}) as { frame?: { type?: unknown; turn?: unknown; chunk?: unknown } };
     const frame = payload.frame;
     if (frame === undefined) return;
-    const turn = typeof frame.turn === 'number' ? frame.turn : -1;
-    if (turn < 0) return;
-    const trace = getTrace(turn);
+    const attemptId = typeof (frame as { attemptId?: unknown }).attemptId === 'string'
+      ? ((frame as { attemptId: string }).attemptId)
+      : '';
+    // `start` 帧记 turn，其余帧从 attemptId 反查
     if (frame.type === 'start') {
-      // 新一轮清掉累积（同一 turn 的多次 step 会复用）
+      if (attemptId.length > 0 && typeof frame.turn === 'number') {
+        attemptTurn.set(attemptId, frame.turn);
+        // 只留最近 20 个 attempt，防止长会话内存涨
+        if (attemptTurn.size > 20) {
+          const first = attemptTurn.keys().next().value;
+          if (first !== undefined) attemptTurn.delete(first);
+        }
+      }
+      return;
+    }
+    const turn = attemptTurn.get(attemptId);
+    if (turn === undefined) return;
+    const trace = getTrace(turn);
+    if (frame.type === 'end') {
+      attemptTurn.delete(attemptId);
       return;
     }
     if (frame.type !== 'chunk') return;

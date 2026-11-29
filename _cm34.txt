@@ -1,0 +1,53 @@
+fix(self-check): chunk 帧没有 turn，自查从来没跑过
+
+## 发现方式
+
+用户问「看一下这个会话，插件效果多少」。查审计日志：
+
+  audit 里的 op：tool.gate 3454 / remember 321 / success-trace 78 / ...
+  **self-check: 0 条**
+
+不是「没违规」，是**根本没在跑**。
+
+## 根因
+
+`AssistantStreamFrame` 契约里**只有 start 帧有 turn**：
+
+  { type: 'start'; attemptId; revision; turn; step }
+  { type: 'chunk'; attemptId; revision; index; time; chunk }   ← 没有 turn
+  { type: 'end';   attemptId; revision; index; outcome }
+
+我写的代码在每个帧上都读 `frame.turn`：
+
+  const turn = typeof frame.turn === 'number' ? frame.turn : -1;
+  if (turn < 0) return;
+
+chunk 帧拿到 undefined → turn = -1 → **全部提前 return**，
+一个字符都没累积，turnTraces 永远是空的，turn-stopping 时什么也查不到。
+
+## 修法
+
+用 attemptId 关联：
+
+  start 帧：attemptTurn.set(attemptId, frame.turn)
+  chunk 帧：const turn = attemptTurn.get(attemptId)
+  end   帧：attemptTurn.delete(attemptId)
+
+attemptTurn 只留最近 20 个，防长会话内存涨。
+
+## 教训
+
+契约要看全，不能只看「帧里有什么字段」就假设每个帧都一样。
+`start` / `chunk` / `end` 是**联合类型**，字段分布不同。
+
+## 回归测试（658 全过，新增 1 条）
+
+  **chunk 帧不能直接读 frame.turn**：
+  源码必须含 attemptTurn + start 帧记 turn + chunk 反查，
+  且**不能再出现 `const turn = typeof frame.turn === 'number' ? frame.turn : -1;`**
+
+## 诚实边界
+
+- **这次修完还要重启 DSH 才生效**，没重启前 self-check 仍然是死的
+- **修复本身没被真实 session 验证过**：单元测试查的是源码形态，不是运行时行为
+- 上线后要**再看一次 audit 有没有 self-check 记录**才算真验证
