@@ -2565,25 +2565,46 @@ installToolGate();
   };
 
   /**
-   * 启动窗口进程。
+   * 写窗口启动器（.cmd），并尝试启动一次。
    *
-   * 必须 `-Sta`：WPF 需要 STA 线程。
-   * **不要加 `-WindowStyle Hidden`**：那会连 WPF 窗口一起隐掉。
+   * ## 为什么自动启动不可靠（2026-11-30 实测）
+   *
+   * 插件进程里用 `spawn` 起 `powershell -Sta -File ...`，**WPF 窗口会不显示**：
+   * 进程活着、脚本 trace 走到 ShowDialog、但没有任何顶层窗口。
+   *
+   * 同样参数用 `Start-Process` 从交互式会话启动就正常显示（截图确认过）。
+   * 差别在窗口站：插件进程 spawn 出来的子进程拿不到正常窗口站。
+   *
+   * 包一层 `spawn → Start-Process` 也试过，子进程直接退出。
+   *
+   * **所以不再自动起窗口**，改成写一个 `.cmd` 启动器：
+   * 用户双击就开，不依赖插件的进程环境。
    */
-  const launchPetWindow = async (): Promise<void> => {
+  const writePetWindowLauncher = (): void => {
     try {
-      const script = ensurePetWindowScript();
-      if (script === undefined) return;
-      const { spawn } = await import('node:child_process');
-      const child = spawn(
-        'powershell.exe',
-        ['-Sta', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-DataFile', petWindowDataPath()],
-        { detached: true, stdio: 'ignore' },
-      );
-      child.unref();
-      ctx.logger?.info?.('cognition-engine: 桌面对话窗已启动');
+      // 先确保 pet-window.ps1 存在（启动器指向它）
+      ensurePetWindowScript();
+      const dir = dataDir();
+      const launcher = join(dir, '启动对话窗.cmd');
+      const content = [
+        '@echo off',
+        'chcp 65001 >nul',
+        'rem cognition-engine 桌面对话窗启动器',
+        'rem',
+        'rem 为什么不能由插件自动启动：插件进程 spawn 出来的 powershell',
+        'rem 没有正常窗口站，WPF 窗口创建后不显示（2026-11-30 实测）。',
+        'rem 用 Start-Process 从交互式会话启动就正常。',
+        'rem',
+        'rem -Sta 是必须的：WPF 需要 STA 线程。',
+        'start "" powershell -Sta -NoProfile -ExecutionPolicy Bypass -File "%~dp0pet-window.ps1" -DataFile "%~dp0pet-window.json"',
+      ].join('\r\n');
+      if (!existsSync(launcher) || readFileSync(launcher, 'utf8') !== content) {
+        // .cmd 用 CRLF + 无 BOM（cmd.exe 对 BOM 敏感）
+        writeFileSync(launcher, content, 'utf8');
+      }
+      ctx.logger?.info?.(`cognition-engine: 桌面对话窗启动器在 ${launcher}，双击即开`);
     } catch (error) {
-      ctx.logger?.warn?.(`cognition-engine: 启动桌面对话窗失败 ${messageOf(error)}`);
+      ctx.logger?.warn?.(`cognition-engine: 写桌面对话窗启动器失败 ${messageOf(error)}`);
     }
   };
 
@@ -2740,7 +2761,7 @@ installToolGate();
 
   // 桌面对话窗：启动进程 + 轮询用户在窗口里打的字
   if (petLink.enabled) {
-    void launchPetWindow();
+    writePetWindowLauncher();
     const winTimer = setInterval(() => {
       void petWindowOnce();
     }, 800);
