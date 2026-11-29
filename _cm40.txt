@@ -1,0 +1,47 @@
+fix(LINK-PET): broadcast 两个参数位置全错了，实测才发现的
+
+## 我一直以为的调用方式
+
+  POST /dsh-pet-7340/broadcast?pet=main&text=...
+
+**错的。** 实测回 `{"ok":false,"reason":"bad-request","message":"text 为空"}`。
+
+## 真实接口（读 interaction.ts:109 才看清）
+
+  POST /dsh-pet-7340/broadcast?pet=main&surface=any
+  Content-Type: application/json
+  body: {"text":"...", "duration":0}
+
+两个坑：
+1. **`text` 在 JSON body 里**，不在 query —— 放 query 会被 `normalizeBroadcastText(o.text)`
+   判成空
+2. **`surface` 是必填**（web / desktop / both / any）—— 不传回 `surface 必填`；
+   传 `web` 而宠物显示模式是 `desktop` 会回 `pet-not-displayed`。用 `any` 最稳
+
+还加了一条：**端点即使业务失败也回 200**，得看 body 里的 `ok`，不能只看 `res.ok`。
+
+## 实测过程（duration=0 不显示，没在你屏幕上弹）
+
+  ?pet=main&surface=web      → {"display":"desktop","ok":false,"reason":"pet-not-displayed"}
+  ?pet=main&surface=desktop  → {"ok":true}
+  ?pet=main&surface=any      → {"ok":true}
+  ?pet=main&text=hello       → {"ok":false,"reason":"bad-request","message":"text 为空"}  ← 旧写法
+
+## 教训
+
+**注释写「text 必填」不等于「text 在 query 里」。**
+我读了注释就写代码，没读参数解析那几行。这次读到了 `JSON.parse(body)` 才发现。
+
+同类错误今天第四次了（generateText / config.port / voice.add 签名 / text 在 query）。
+**规律：凡是「我以为」的接口，都要找到参数解析那几行，不能只看注释或类型名。**
+
+## 测试（671 全过）
+
+在「接线用的是验证过的接口」里加了三条：
+  - 必须含 `&surface=any`
+  - 必须含 `JSON.stringify({ text })`
+  - **反向断言**：源码里不能再出现把 text 拼进 query 的写法
+
+## 边界
+
+**仍需重启才生效**（本次已 deploy）。重启后要开 `petLink.enabled` 才会真的跑。

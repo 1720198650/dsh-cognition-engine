@@ -10328,6 +10328,17 @@ async function main(): Promise<void> {
     assert.equal(src.includes('llm.generateText'), false, '**LlmService 没有 generateText**');
     assert.ok(src.includes('llm.stream('), '要用 stream 收集文本');
     assert.ok(src.includes('trusted: true'), '用户的话要走 trusted');
+
+    // 2026-11-29 又踩两个：text 放 query / 漏 surface 必填
+    assert.ok(src.includes('&surface=any'), '**surface 必填，用 any 最稳**');
+    assert.ok(src.includes('JSON.stringify({ text })'), '**text 必须在 JSON body 里**');
+    // 反向断言：不能再出现把 text 拼进 query 的写法
+    const queryTextPattern = new RegExp('&text=' + '\\$\\{encodeURIComponent\\(text\\)\\}') ;
+    assert.equal(
+      queryTextPattern.test(src),
+      false,
+      '**不能把 text 拼进 query**（实测回 bad-request: text 为空）',
+    );
   });
 
   /* ---------------------------------------------------------------- */

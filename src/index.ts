@@ -2500,7 +2500,19 @@ installToolGate();
     }
   };
 
-  /** 让宠物说一句。走 `POST /dsh-pet-7340/broadcast`（第三方投喂，不生成）。 */
+  /**
+   * 让宠物说一句。走 `POST /dsh-pet-7340/broadcast`（第三方投喂，不生成）。
+   *
+   * ## 两个参数位置踩过的坑（2026-11-29 实测）
+   *
+   * ① **`text` 必须在 JSON body 里**，不是 query。放 query 会被
+   *    `normalizeBroadcastText(o.text)` 判成空，回 `bad-request: text 为空`。
+   * ② **`surface` 是必填**，取 `web | desktop | both | any`。
+   *    不传回 `surface 必填`；传 `web` 而宠物显示模式是 `desktop` 会回
+   *    `pet-not-displayed`。用 `any` 最稳，不依赖宠物当前的显示模式。
+   *
+   * 实测：`?pet=main&surface=any` + body `{"text":"…","duration":0}` → `{"ok":true}`
+   */
   const broadcastToPet = async (text: string): Promise<boolean> => {
     try {
       const webServer = ctx.get?.('webServer') as { getOrigin?: () => string } | undefined;
@@ -2509,9 +2521,16 @@ installToolGate();
       const url =
         `${origin}/dsh-pet-7340/broadcast` +
         `?pet=${encodeURIComponent(petLink.petId)}` +
-        `&text=${encodeURIComponent(text)}`;
-      const res = await fetch(url, { method: 'POST' });
-      return res.ok;
+        '&surface=any';
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+      });
+      if (!res.ok) return false;
+      // 端点即使业务失败也回 200，得看 body 里的 ok
+      const payload = (await res.json().catch(() => undefined)) as { ok?: unknown } | undefined;
+      return payload?.ok === true;
     } catch {
       return false;
     }
