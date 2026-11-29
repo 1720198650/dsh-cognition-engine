@@ -200,6 +200,19 @@ export interface CorrectionPattern {
     wrongMove: string;
     /** 正确做法。 */
     rightMove: string;
+    /**
+     * **场合**（LRN-09）：这条经验在什么情境下适用。
+     *
+     * 依据 CBR（IJCAI 1985）：
+     * `A previous experience can thus be "remembered" if it is **organized in the
+     * same generalized episode** a new case is being integrated into`
+     *
+     * 「概括性情节」就是场合。**没有场合，经验就找不回来**。
+     *
+     * 例：`变电站相片配对` / `批处理类脚本` / `闲聊`。
+     * 不传也能用（trigger 里已经含场合线索），但传了检索更准。
+     */
+    scene?: string;
 }
 export interface CorrectionResult {
     /** 这条纠正是否成立（REF-06）。 */

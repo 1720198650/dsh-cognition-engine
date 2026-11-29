@@ -42,6 +42,42 @@ export interface PersonaFact {
     key: string;
     value: string;
     confidence?: number;
+    /**
+     * **场合**（LRN-09 修正）：这条经验在什么情境下适用。
+     *
+     * ## 依据：CBR 的「概括性情节」
+     *
+     * **IJCAI 1985《A Process Model of Case-Based Reasoning》**：
+     * > `A previous experience can thus be "**remembered**" if it is **organized in the
+     * > same generalized episode** a new case is being integrated into`
+     *
+     * 「概括性情节」就是场合。**没有场合，经验就找不回来**。
+     *
+     * **Gero & Fujii（situated design）**：
+     * > `a framework for a **situated concept formation agent** that develops knowledge
+     * > from its sensory experience`
+     *
+     * 知识跟情境绑定，不能脱离场合单独成立。
+     *
+     * 例：`变电站相片配对` / `批处理类脚本` / `闲聊`
+     */
+    scene?: string;
+    /**
+     * 条目类型（LRN-09）。
+     *
+     * - `pattern`：从纠正里学的「场景 → 错法 → 对法」（CBR 的 case）
+     * - `preference`：偏好
+     * - `fact`：关于用户的稳定事实
+     * - `constraint`：软约束
+     *
+     * 依据 Memobase（项目）：`the schema becomes a **persona_fact/preference/
+     * soft_constraint taxonomy**`——人格层是结构化的，不是散记忆。
+     */
+    kind?: 'pattern' | 'preference' | 'fact' | 'constraint';
+    /** pattern 专用：错的做法的（CBR 的 failed case） */
+    wrongMove?: string;
+    /** pattern 专用：对的做法的（CBR 的 adapted solution） */
+    rightMove?: string;
 }
 /** 一个块（人格 / 用户画像）。 */
 export interface PersonaBlockRecord {
@@ -243,6 +279,41 @@ export declare class PersonaStore {
     };
     /**
     /**
+    /**
+    /**
+     * 往人格块里写一条结构化条目（LRN-09）。
+     *
+     * ## 为什么 pattern 该存这里
+     *
+     * 设计文档 `persona-as-crosscutting-dimension.md` 4.4 说得很直白：
+     * > `纠正 → 反思 → pattern`
+     * > `应该进人格层（按场合存）`
+     * > `现在进普通记忆 ← 错`
+     *
+     * ## 依据 CBR（Case-Based Reasoning）
+     *
+     * **IEEE Expert 1992**：
+     * > `Case-based reasoning "**remembers**" previous problems and either **adapts
+     * > their solutions** or uses their outcomes to **evaluate new cases**.`
+     *
+     * **UNB 技术报告**：
+     * > `The basic cycle of a case-based reasoner is to **input a problem, find a
+     * > relevant old solution, and adapt it**.`
+     *
+     * pattern 的 `trigger` 就是「找相关」的索引，`wrongMove`/`rightMove` 就是
+     * 「失败案例 / 适配后的方案」。它天生是**案例**，不是**规则**。
+     *
+     * @param label 写哪个块（默认 persona）
+     * @param fact  条目；同 `key` 的会被替换（updatedAt 更新）
+     */
+    upsertFact(label: 'persona' | 'human', fact: PersonaFact): PersonaFact | undefined;
+    /**
+     * 按场合找 pattern（LRN-09）。
+     *
+     * 依据 CBR 的检索步：`input a problem, find a relevant old solution`。
+     * 场合匹配用**子串包含**（宽松）——精确匹配需要语义理解，零依赖做不了。
+     */
+    findPatterns(scene?: string): PersonaFact[];
     /**
      * **`at` 时刻的人格是什么样**（UNIFY-02 双时态 / as-of 查询）。
      *

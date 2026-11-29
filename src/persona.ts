@@ -60,6 +60,45 @@ export interface PersonaFact {
   key: string;
   value: string;
   confidence?: number;
+  /**
+   * **场合**（LRN-09 修正）：这条经验在什么情境下适用。
+   *
+   * ## 依据：CBR 的「概括性情节」
+   *
+   * **IJCAI 1985《A Process Model of Case-Based Reasoning》**：
+   * > `A previous experience can thus be "**remembered**" if it is **organized in the
+   * > same generalized episode** a new case is being integrated into`
+   *
+   * 「概括性情节」就是场合。**没有场合，经验就找不回来**。
+   *
+   * **Gero & Fujii（situated design）**：
+   * > `a framework for a **situated concept formation agent** that develops knowledge
+   * > from its sensory experience`
+   *
+   * 知识跟情境绑定，不能脱离场合单独成立。
+   *
+   * 例：`变电站相片配对` / `批处理类脚本` / `闲聊`
+   */
+  scene?: string;
+  
+  /**
+   * 条目类型（LRN-09）。
+   *
+   * - `pattern`：从纠正里学的「场景 → 错法 → 对法」（CBR 的 case）
+   * - `preference`：偏好
+   * - `fact`：关于用户的稳定事实
+   * - `constraint`：软约束
+   *
+   * 依据 Memobase（项目）：`the schema becomes a **persona_fact/preference/
+   * soft_constraint taxonomy**`——人格层是结构化的，不是散记忆。
+   */
+  kind?: 'pattern' | 'preference' | 'fact' | 'constraint';
+  
+  /** pattern 专用：错的做法的（CBR 的 failed case） */
+  wrongMove?: string;
+  
+  /** pattern 专用：对的做法的（CBR 的 adapted solution） */
+  rightMove?: string;
 }
 
 /** 一个块（人格 / 用户画像）。 */
@@ -589,6 +628,81 @@ export class PersonaStore {
 
   /**
   /**
+  /**
+  /**
+   * 往人格块里写一条结构化条目（LRN-09）。
+   *
+   * ## 为什么 pattern 该存这里
+   *
+   * 设计文档 `persona-as-crosscutting-dimension.md` 4.4 说得很直白：
+   * > `纠正 → 反思 → pattern`
+   * > `应该进人格层（按场合存）`
+   * > `现在进普通记忆 ← 错`
+   *
+   * ## 依据 CBR（Case-Based Reasoning）
+   *
+   * **IEEE Expert 1992**：
+   * > `Case-based reasoning "**remembers**" previous problems and either **adapts
+   * > their solutions** or uses their outcomes to **evaluate new cases**.`
+   *
+   * **UNB 技术报告**：
+   * > `The basic cycle of a case-based reasoner is to **input a problem, find a
+   * > relevant old solution, and adapt it**.`
+   *
+   * pattern 的 `trigger` 就是「找相关」的索引，`wrongMove`/`rightMove` 就是
+   * 「失败案例 / 适配后的方案」。它天生是**案例**，不是**规则**。
+   *
+   * @param label 写哪个块（默认 persona）
+   * @param fact  条目；同 `key` 的会被替换（updatedAt 更新）
+   */
+  upsertFact(label: 'persona' | 'human', fact: PersonaFact): PersonaFact | undefined {
+    this.loadSync();
+    const doc = this.doc;
+    if (doc === undefined) return undefined;
+    const block = doc.blocks[label];
+    const key = fact.key.trim();
+    if (key.length === 0) return undefined;
+    const existing = block.facts ?? [];
+    const index = existing.findIndex((f) => f.key === key);
+    // 先把 scene 摘出来再展开——否则 `...fact` 会把空格的 scene 也带进去，
+    // 下面的条件加不上去（踩过：test「空 scene 不写进去」就是这么挂的）。
+    const { scene: rawScene, ...rest } = fact;
+    const normalized: PersonaFact = {
+      ...rest,
+      key,
+      value: fact.value.trim(),
+      ...(rawScene === undefined || rawScene.trim().length === 0
+        ? {}
+        : { scene: rawScene.trim() }),
+    };
+    block.facts = index < 0
+      ? [...existing, normalized].slice(-50) // 上限 50 条，太老的挤出去
+      : existing.map((f, i) => (i === index ? normalized : f));
+    doc.revision += 1;
+    doc.updatedAt = this.clock();
+    if (!this.#saveDocument()) return undefined;
+    return normalized;
+  }
+
+  /**
+   * 按场合找 pattern（LRN-09）。
+   *
+   * 依据 CBR 的检索步：`input a problem, find a relevant old solution`。
+   * 场合匹配用**子串包含**（宽松）——精确匹配需要语义理解，零依赖做不了。
+   */
+  findPatterns(scene?: string): PersonaFact[] {
+    this.loadSync();
+    const doc = this.doc;
+    if (doc === undefined) return [];
+    const all = doc.blocks.persona.facts ?? [];
+    const patterns = all.filter((f) => f.kind === 'pattern');
+    if (scene === undefined || scene.trim().length === 0) return patterns;
+    const q = scene.trim();
+    return patterns.filter(
+      (f) => f.scene !== undefined && (f.scene.includes(q) || q.includes(f.scene)),
+    );
+  }
+
   /**
    * **`at` 时刻的人格是什么样**（UNIFY-02 双时态 / as-of 查询）。
    *

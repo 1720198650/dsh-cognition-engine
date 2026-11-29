@@ -1,4 +1,4 @@
-﻿/**
+/**
  * src/correction.ts — 「你觉得不对」的识别（自动学习链的扳机）。
  *
  * 为什么扳机必须来自用户原话：
@@ -427,6 +427,9 @@ export function buildCorrectionPrompt(input: {
     '关于 pattern（LRN-09）：',
     '- rule 是一句通用规矩，pattern 是「这次具体是哪种情形 → 错了什么 → 该怎么做」。',
     '- trigger 要写成**可判断的特征**（比如「同一批照片里出现两种封堵材料」「用户只说哪里不对但没说要什么」），',
+    '- scene 写**这条经验在什么场合适用**（比如「变电站相片配对」「批处理类脚本」「写文档」）。',
+    '  CBR（IJCAI 1985）说经验必须「organized in the same generalized episode」才找得回来——',
+    '  没有 scene，下次遇到同一场合也想不起来。',
     '  不要写成「当我判断错误时」这种同义反复。',
     '- pattern 和 rule 都要给；pattern 是用来匹配下次相似情形的，rule 是给人看的摘要。',
     '',
@@ -499,6 +502,19 @@ export interface CorrectionPattern {
   wrongMove: string;
   /** 正确做法。 */
   rightMove: string;
+  /**
+   * **场合**（LRN-09）：这条经验在什么情境下适用。
+   *
+   * 依据 CBR（IJCAI 1985）：
+   * `A previous experience can thus be "remembered" if it is **organized in the
+   * same generalized episode** a new case is being integrated into`
+   *
+   * 「概括性情节」就是场合。**没有场合，经验就找不回来**。
+   *
+   * 例：`变电站相片配对` / `批处理类脚本` / `闲聊`。
+   * 不传也能用（trigger 里已经含场合线索），但传了检索更准。
+   */
+  scene?: string;
 }
 
 export interface CorrectionResult {
@@ -542,8 +558,14 @@ export function parseCorrectionResult(raw: string): CorrectionResult {
       const trigger = field('trigger');
       const wrongMove = field('wrongMove');
       const rightMove = field('rightMove');
+      const scene = field('scene');
       if (trigger.length > 0 && rightMove.length > 0) {
-        pattern = { trigger, wrongMove, rightMove };
+        pattern = {
+          trigger,
+          wrongMove,
+          rightMove,
+          ...(scene.length === 0 ? {} : { scene: scene.slice(0, 40) }),
+        };
       }
     }
     return {

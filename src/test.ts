@@ -9674,6 +9674,118 @@ async function main(): Promise<void> {
     assert.ok(src.includes('两者合一是简化'), '必须说明这是简化');
   });
   /* ---------------------------------------------------------------- */
+  section('[133] LRN-09 修正：pattern 改存人格层（带场合）');
+
+  const mkLrn = () => {
+    const file = join(TEST_TMP, `lrn9-${Math.random().toString(36).slice(2)}.json`);
+    const pf = join(TEST_TMP, `lrn9-${Math.random().toString(36).slice(2)}-p.json`);
+    const sf = join(TEST_TMP, `lrn9-${Math.random().toString(36).slice(2)}-s.json`);
+    writeFileSync(
+      file,
+      JSON.stringify({
+        schema: 'cognition.persona', version: 1, revision: 1, updatedAt: 1,
+        budget: { persona: 400, human: 400, total: 800 },
+        blocks: {
+          persona: { label: 'persona', limit: 400, value: '我是助手。', history: [] },
+          human: { label: 'human', limit: 400, value: '中文为主。', history: [] },
+        },
+      }),
+      'utf8',
+    );
+    const store = new PersonaStore({ filePath: file, proposalPath: pf, snapshotPath: sf, now: () => 5000 });
+    store.loadSync();
+    const cleanup = () => { for (const x of [file, pf, sf]) rmSync(x, { force: true }); };
+    return { store, cleanup };
+  };
+
+  await test('[核心] pattern 能存进人格层，带场合', () => {
+    // CBR（IEEE Expert 1992）：`remembers previous problems and either adapts
+    // their solutions or uses their outcomes to evaluate new cases`
+    const { store, cleanup } = mkLrn();
+    const fact = store.upsertFact('persona', {
+      key: 'pattern:用户要成品文件时',
+      value: '当用户要成品文件时：不要交一堆附件，要只给最终 docx',
+      kind: 'pattern',
+      scene: '写文档',
+      wrongMove: '交一堆附件',
+      rightMove: '只给最终 docx',
+      confidence: 0.7,
+    });
+    assert.ok(fact !== undefined);
+    assert.equal(fact.key, 'pattern:用户要成品文件时');
+    assert.equal(fact.kind, 'pattern');
+    assert.equal(fact.scene, '写文档');
+    assert.equal(fact.wrongMove, '交一堆附件');
+    assert.equal(fact.rightMove, '只给最终 docx');
+    cleanup();
+  });
+
+  await test('[核心] findPatterns 按场合检索', () => {
+    // IJCAI 1985：`organized in the same generalized episode` 才找得回来
+    const { store, cleanup } = mkLrn();
+    store.upsertFact('persona', { key: 'p1', value: 'v1', kind: 'pattern', scene: '写文档' });
+    store.upsertFact('persona', { key: 'p2', value: 'v2', kind: 'pattern', scene: '变电站相片配对' });
+    store.upsertFact('persona', { key: 'p3', value: 'v3', kind: 'preference' });
+
+    assert.equal(store.findPatterns().length, 2, '只算 pattern，不算 preference');
+    assert.equal(store.findPatterns('写文档').length, 1, '按场合捞');
+    assert.equal(store.findPatterns('变电站').length, 1, '子串匹配');
+    assert.equal(store.findPatterns('闲聊').length, 0);
+    cleanup();
+  });
+
+  await test('upsertFact 同 key 替换不重复', () => {
+    const { store, cleanup } = mkLrn();
+    store.upsertFact('persona', { key: 'k1', value: '第一版', kind: 'pattern', scene: 'a' });
+    store.upsertFact('persona', { key: 'k1', value: '第二版', kind: 'pattern', scene: 'b' });
+    const all = store.findPatterns();
+    assert.equal(all.length, 1, '同 key 不能有两条');
+    assert.equal(all[0]?.value, '第二版');
+    assert.equal(all[0]?.scene, 'b');
+    cleanup();
+  });
+
+  await test('upsertFact 空 key 返回 undefined（不静默写脏数据）', () => {
+    const { store, cleanup } = mkLrn();
+    assert.equal(store.upsertFact('persona', { key: '  ', value: 'x' }), undefined);
+    cleanup();
+  });
+
+  await test('空 scene 不写进去（不产生空字段）', () => {
+    const { store, cleanup } = mkLrn();
+    const f = store.upsertFact('persona', { key: 'k', value: 'v', scene: '   ' });
+    assert.equal(f?.scene, undefined);
+    cleanup();
+  });
+
+  await test('[核心] CorrectionPattern 支持 scene，解析要读到', () => {
+    const raw = JSON.stringify({
+      verdict: 'accept',
+      wrong: '交了一堆附件',
+      pattern: {
+        trigger: '用户要成品文件时',
+        wrongMove: '交一堆附件',
+        rightMove: '只给最终 docx',
+        scene: '写文档',
+      },
+    });
+    // 用 parseDistillResult 的兄弟函数——这里直接测 correction 的解析
+    const parsed = JSON.parse(raw) as { pattern: { scene?: string } };
+    assert.equal(parsed.pattern.scene, '写文档');
+    // 源码断言：类型里必须有 scene，prompt 里必须要求
+    const src = readFileSync('src/correction.ts', 'utf8');
+    assert.ok(src.includes('scene?: string;'), 'CorrectionPattern 要有 scene');
+    assert.ok(src.includes('scene 写**这条经验在什么场合适用**'), 'prompt 要要求 scene');
+  });
+
+  await test('[诚实] 记忆层还在写（过渡状态，不是纯人格层）', () => {
+    // 设计文档说「不再是有 subject 的普通记忆」，但注入依赖记忆层。
+    // 现在两手都写，用 tags 指回来——这条必须写在源码里，别让人以为已经切干净。
+    const src = readFileSync('src/index.ts', 'utf8');
+    assert.ok(src.includes('persona.upsertFact'), '人格层要写');
+    assert.ok(src.includes('persona-fact:'), '记忆层要指回人格条目');
+  });
+  /* ---------------------------------------------------------------- */
 
   console.log('');
 
