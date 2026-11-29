@@ -1,0 +1,65 @@
+fix(self-check): 换到 session/event——assistant-stream 实测一次都不触发
+
+## 两次失败，第二次才找到根因
+
+**第一次**（c91c879）：订阅 `agent/assistant-stream`，以为每个帧都有 `turn`。
+实际契约里只有 `start` 帧有，`chunk` 帧没有 → 全部提前 return。
+
+**第二次**：改用 `attemptId → turn` 反查。**还是没触发。**
+加诊断跑了一轮，**debug 文件压根没生成** —— 那个事件一次都没发。
+
+它的契约写的是 `Process-local assistant-stream publication`，
+只在流式渲染启用时才发。**订阅了不等于会触发。** 这是关键教训。
+
+## 最终方案：挂到已有的 session/event handler
+
+插件**早就在用** `session/event` 做自动反馈闭环（`listen('session/event', handler)`，
+3297 行）。它是 `Post-commit, fire-and-forget append feed`，每条已提交的日志都发。
+
+`SessionEventMap` 里有需要的全部：
+  `assistant/message: { turn, step, message, stream }`  → 文本
+  `tool/call:        { turn, step, callId, name, arguments }`  → 工具
+  `turn/end:         { turn, reason }`  → 触发点
+
+## 改动（最小，全在现有 handler 里）
+
+1. 加两个 Map（在 `lastAssistantTexts` 旁边）：
+   `selfCheckTexts`（按 sessionId 累积本轮文本）
+   `selfCheckCalls`（按 sessionId 累积本轮工具调用）
+   **不复用 `assistantBuffers`** —— 它只在 `styleEnabled` 时才填，
+   自查不该依赖风格功能开不开。
+
+2. `assistant/message` 分支：累积 `text`（那里已经提取好了）
+
+3. 新增 `tool/call` 分支：记 `name` 和 `arguments`
+   **必须看参数** —— 真实场景 `npm publish` 走 `pwsh`，只看工具名抓不到
+
+4. `turn/end` 分支：跑 `checkTurn`，违规写 audit，hard 的存进
+   `lastHardViolations` 供下一轮注入
+
+5. 删掉旧的 `agent/assistant-stream` + `agent/turn-stopping` 订阅、
+   `attemptTurn`、`disposeSelfCheck*` 和诊断代码
+
+## 教训
+
+- **契约要看全**：`AssistantStreamFrame` 是联合类型，start/chunk/end 字段分布不同
+- **订阅成功 ≠ 会触发**：`ctx.on` 返回 disposer 只能说明注册了，
+  事件本身可能压根不发。**要诊断「有没有触发」，不是「有没有订阅」**
+- **先看现成的**：插件里已经有 `session/event` 的 handler，
+  我绕了一大圈才发现。**改之前先 grep 一下有没有现成的路**
+
+## 测试（659 全过）
+
+  旧测试钉的是 `attemptTurn`（已废弃），改成钉新实现：
+  源码里**不能出现** `'agent/assistant-stream'`；
+  必须有 `tool/call` 分支、`selfCheckTexts`、`selfCheckCalls`、`self-check.` 前缀。
+
+## 诚实边界
+
+- **改完要重启才生效**，未重启前 self-check 仍然是死的
+- **仍未运行时验证**：要等重启后真抓一次违规才算
+- **`turn/end` 时 `lastAssistantTexts` 只存最后一条**，但我用的是
+  `selfCheckTexts`（整轮累积），不是它——如果这轮有多条 assistant 消息，
+  累积是全的
+- **多会话并发**：Map 按 sessionId 分，理论上隔离；但 `turn/end` 只清当前 session，
+  异常退出会残留（有 10 条上限保护）

@@ -1317,9 +1317,6 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
    * 订阅在后面。踩过一次：`Cannot find name 'lastHardViolations'`。
    */
   let lastHardViolations: Violation[] = [];
-  /** 自查订阅的清理函数（提前声明——订阅在内部块里，清理在外面）。 */
-  let disposeSelfCheck: (() => void) | undefined;
-  let disposeSelfCheckTurn: (() => void) | undefined;
 
   
   const memory = new TemporalMemoryStore({
@@ -2861,6 +2858,16 @@ installToolGate();
    */
   const lastAssistantTexts = new Map<string, { turn: number; text: string; at: number }>();
 
+  /**
+   * 自查：本轮 assistant 文本（按 sessionId 累积，turn/end 时检查后清空）。
+   *
+   * **注意**：`assistantBuffers` 只在 `styleEnabled` 时才填，不能复用。
+   * 这个永远填，因为自查不该依赖风格功能开不开。
+   */
+  const selfCheckTexts = new Map<string, string>();
+  /** 自查：本轮工具调用（按 sessionId 累积）。 */
+  const selfCheckCalls = new Map<string, Map<string, { name: string; args: string }>>();
+
 /**
  * CTX-14：本轮累计的 token 用量（按 session），turn/end 时落盘。
  *
@@ -3165,6 +3172,15 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
           const message = (data as { message?: unknown; turn?: unknown } | null | undefined)?.message;
           const turn = Number((data as { turn?: unknown } | null | undefined)?.turn);
           const text = extractUserText(message); // 同样的取文本逻辑：只拼 text 块
+          // ── 自查（2026-11-29）：累积本轮 assistant 文本 ──────────────
+          //
+          // 从 `agent/assistant-stream` 换过来——那个事件实测一次都没触发
+          // （契约写的是 `Process-local assistant-stream publication`，
+          //  只在流式渲染启用时才发）。`session/event` 是 post-commit append feed，
+          // 每条已提交的日志都发，可靠。
+          if (text.length > 0) {
+            selfCheckTexts.set(sessionId, (selfCheckTexts.get(sessionId) ?? '') + text);
+          }
           // CTX-14：把这一 step 的 token 用量累加到本轮（一个 turn 有多个 step）。
           const usage = (
             data as
@@ -3219,6 +3235,26 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
               assistantBuffers.set(sessionId, { turn: Number.isFinite(turn) ? turn : 0, text: merged });
             }
           }
+        } else if (type === 'tool/call') {
+          // ── 自查（2026-11-29）：记录本轮工具调用 ──────────────────────
+          //
+          // 用来判断「说了完成但没跑验证」「不可逆动作没先问」。
+          // 名字和参数都要看：真实场景里 `npm publish` 是走 `pwsh` 调的，
+          // 只看工具名是 `pwsh`，抓不到 publish。
+          let calls = selfCheckCalls.get(sessionId);
+          if (calls === undefined) {
+            calls = new Map();
+            selfCheckCalls.set(sessionId, calls);
+          }
+          const callId = (data as { callId?: unknown } | null | undefined)?.callId;
+          const callName = (data as { name?: unknown } | null | undefined)?.name;
+          const callArgs = (data as { arguments?: unknown } | null | undefined)?.arguments;
+          if (typeof callId === 'string' && callId.length > 0) {
+            calls.set(callId, {
+              name: typeof callName === 'string' ? callName : '',
+              args: typeof callArgs === 'string' ? callArgs : '',
+            });
+          }
         } else if (type === 'turn/end') {
           // CTX-14：把本轮 token 用量落盘，并记下该轮注入了多少条准则——
           // 有了「注入了几条」和「cacheRead/cacheWrite」，才能把「注入毁了多少缓存」
@@ -3267,6 +3303,52 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
             }
           }
           turnTracker.endTurn(sessionId);
+          // ── 自查（2026-11-29）：回合结束，检查「说了但没做」─────────────
+          //
+          // 依据 Agent Behavioral Contracts（arXiv:2602.22302）：
+          //   `contracted agents detect 5.2–6.8 soft violations per session
+          //    that uncontracted baselines miss entirely`
+          //
+          // 依据 vcsrd：`the model is told what the evaluator can audit`——
+          // 模型知道被查什么就会少违规，所以 hard 违规要注入回下一轮。
+          try {
+            const finalText = selfCheckTexts.get(sessionId) ?? '';
+            const calls = selfCheckCalls.get(sessionId);
+            selfCheckTexts.delete(sessionId);
+            selfCheckCalls.delete(sessionId);
+            if (finalText.length > 0) {
+              const turnNum = Number(
+                (data as { turn?: unknown } | null | undefined)?.turn,
+              );
+              const violations = checkTurn({
+                turn: Number.isFinite(turnNum) ? turnNum : 0,
+                text: finalText,
+                toolCalls: calls === undefined
+                  ? []
+                  : [...calls.values()].map((c) => ({
+                      name: c.name,
+                      ...(c.args.length === 0 ? {} : { arguments: c.args }),
+                    })),
+              });
+              for (const v of violations) {
+                audit.append({
+                  op: `self-check.${v.kind}`,
+                  detail: v.message.slice(0, 200),
+                  subject: v.evidence.slice(0, 100),
+                  origin: 'self_check',
+                });
+              }
+              const hard = violations.filter((v) => v.severity === 'hard');
+              if (hard.length > 0) {
+                lastHardViolations = hard;
+                ctx.logger?.warn?.(
+                  `cognition-engine: 自查发现 ${hard.length} 条硬违规（不可逆动作没先问）`,
+                );
+              }
+            }
+          } catch {
+            /* 自查失败不影响会话 */
+          }
         }
       } catch {
         /* 事件处理失败不能影响会话 */
@@ -6246,149 +6328,6 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
       try {
         // ── LRN-11 + LRN-13：纠正时先查自己，别再无脑联网 ──────────────
 // ── 自查：从回复流里找「说了但没做」（2026-11-29 新增）───────────────
-//
-// ## 为什么有这个
-//
-// 2026-11-29，我查 goldbach 题库时只跑了 `tasks --limit 20`（1790 道里的 20 道），
-// 就断言「全是前沿难题」。**把 1% 的样本说成了全部。** 人格里写着
-// 「都附上我实际验证过的东西」，我违反了，**而且没有任何机制发现**。
-//
-// ## 依据
-//
-// **Agent Behavioral Contracts（arXiv:2602.22302）**：
-//   `980 sessions show that **contracted agents detect 5.2–6.8 soft violations per
-//    session** that **uncontracted baselines miss entirely** (p < 0.0001)`
-// → 无契约的基线完全漏掉软违规，就是我们现在这个状态。
-//
-// **KEEL（项目）**：`the LLM only proposes, it **never adjudicates**`
-// → 用规则查，不调模型判。
-//
-// **vcsrd（项目）**：`Visibility-conditional self-report distortion` /
-//   `**Known visibility**: the model is told what the evaluator can audit`
-// → 模型知道「什么会被查」就会少报假的。**所以把规则写进注入段不是泄题。**
-//
-// ## 技术上只能看不能拦
-//
-// `agent/assistant-stream` 是 **emit** 模式（观察型），改不了流。
-// 所以「绝对不违反」做不到——**能做的是「违反必被抓」**。
-/**
- * attemptId → turn 的映射（2026-11-29 修 bug 加的）。
- *
- * **为什么需要**：`AssistantStreamFrame` 的契约里，**只有 `start` 帧有 `turn`**：
- *   `{ type: 'start'; attemptId; revision; turn; step }`
- *   `{ type: 'chunk'; attemptId; revision; index; time; chunk }`  ← 没有 turn
- *
- * 原来的代码在每个帧上都读 `frame.turn`，`chunk` 帧拿到 undefined →
- * `turn < 0` → **全部提前返回，一个字符都没累积，self-check 从来没跑过**。
- *
- * 抓法：从 `start` 帧记下 `attemptId → turn`，`chunk` 帧反查。
- */
-const attemptTurn = new Map<string, number>();
-const turnTraces = new Map<
-  number,
-  { text: string; calls: Map<string, { name: string; args: string }> }
->();
-
-const getTrace = (turn: number): { text: string; calls: Map<string, { name: string; args: string }> } => {
-  let t = turnTraces.get(turn);
-  if (t === undefined) {
-    t = { text: '', calls: new Map() };
-    turnTraces.set(turn, t);
-    // 只留最近 10 轮，防止长会话内存涨
-    if (turnTraces.size > 10) {
-      const oldest = [...turnTraces.keys()].sort((a, b) => a - b)[0];
-      if (oldest !== undefined) turnTraces.delete(oldest);
-    }
-  }
-  return t;
-};
-
-disposeSelfCheck = ctx.on?.('agent/assistant-stream', (...args: unknown[]) => {
-  try {
-    const payload = (args[0] ?? {}) as { frame?: { type?: unknown; turn?: unknown; chunk?: unknown } };
-    const frame = payload.frame;
-    if (frame === undefined) return;
-    const attemptId = typeof (frame as { attemptId?: unknown }).attemptId === 'string'
-      ? ((frame as { attemptId: string }).attemptId)
-      : '';
-    // `start` 帧记 turn，其余帧从 attemptId 反查
-    if (frame.type === 'start') {
-      if (attemptId.length > 0 && typeof frame.turn === 'number') {
-        attemptTurn.set(attemptId, frame.turn);
-        // 只留最近 20 个 attempt，防止长会话内存涨
-        if (attemptTurn.size > 20) {
-          const first = attemptTurn.keys().next().value;
-          if (first !== undefined) attemptTurn.delete(first);
-        }
-      }
-      return;
-    }
-    const turn = attemptTurn.get(attemptId);
-    if (turn === undefined) return;
-    const trace = getTrace(turn);
-    if (frame.type === 'end') {
-      attemptTurn.delete(attemptId);
-      return;
-    }
-    if (frame.type !== 'chunk') return;
-    const chunk = frame.chunk as
-      | { type?: unknown; text?: unknown; id?: unknown; name?: unknown; argumentsDelta?: unknown }
-      | undefined;
-    if (chunk === undefined) return;
-    if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
-      trace.text += chunk.text;
-      return;
-    }
-    if (chunk.type === 'tool-call-delta') {
-      const id = typeof chunk.id === 'string' ? chunk.id : '';
-      if (id.length === 0) return;
-      const exist = trace.calls.get(id) ?? { name: '', args: '' };
-      if (typeof chunk.name === 'string' && chunk.name.length > 0) exist.name = chunk.name;
-      if (typeof chunk.argumentsDelta === 'string') exist.args += chunk.argumentsDelta;
-      trace.calls.set(id, exist);
-    }
-  } catch {
-    // 观察路径绝不抛错——它不能影响主流程
-  }
-});
-
-disposeSelfCheckTurn = ctx.on?.('agent/turn-stopping', (...args: unknown[]) => {
-  try {
-    const payload = (args[0] ?? {}) as { turn?: unknown };
-    const turn = typeof payload.turn === 'number' ? payload.turn : -1;
-    if (turn < 0) return;
-    const trace = turnTraces.get(turn);
-    if (trace === undefined) return;
-    const violations = checkTurn({
-      turn,
-      text: trace.text,
-      toolCalls: [...trace.calls.values()].map((c) => ({
-        name: c.name,
-        ...(c.args.length === 0 ? {} : { arguments: c.args }),
-      })),
-    });
-    turnTraces.delete(turn);
-    if (violations.length === 0) return;
-    // 写审计：不管 hard 还是 soft 都留痕
-    for (const v of violations) {
-      audit?.append?.({
-        op: `self-check.${v.kind}`,
-        detail: v.message.slice(0, 200),
-        subject: v.evidence.slice(0, 100),
-        origin: 'self_check',
-      });
-    }
-    const hard = violations.filter((v) => v.severity === 'hard');
-    if (hard.length > 0) {
-      lastHardViolations = hard;
-      ctx.logger?.warn?.(
-        `cognition-engine: 自查发现 ${hard.length} 条硬违规（不可逆动作没先问）`,
-      );
-    }
-  } catch {
-    // 同上：观察路径不抛错
-  }
-});
 
 
         //
@@ -8922,18 +8861,6 @@ disposeSelfCheckTurn = ctx.on?.('agent/turn-stopping', (...args: unknown[]) => {
     });
   }
 
-  // 自查订阅的清理（2026-11-29）
-  for (const dispose of [disposeSelfCheck, disposeSelfCheckTurn]) {
-    if (dispose !== undefined) {
-      disposers.push(() => {
-        try {
-          dispose();
-        } catch {
-          /* 卸载阶段忽略 */
-        }
-      });
-    }
-  }
 
   ctx.logger?.info?.(
     'cognition-engine: 已注册 cognition_remember / cognition_recall / cognition_forget / cognition_reflect / cognition_state / manage_long_task',

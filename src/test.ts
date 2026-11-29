@@ -10109,28 +10109,28 @@ async function main(): Promise<void> {
   /* ---------------------------------------------------------------- */
   section('[138] 回归：assistant-stream 的 chunk 帧没有 turn');
 
-  await test('[回归] chunk 帧不能直接读 frame.turn', () => {
-    // 2026-11-29 真 bug：AssistantStreamFrame 契约里
-    //   start 帧有 turn，chunk 帧没有。
-    // 原代码在每个帧上都读 frame.turn，chunk 帧拿到 undefined →
-    // turn < 0 → 全部提前 return → **self-check 从来没跑过**（audit 里 0 条）。
-    // 修法：start 帧记 attemptId → turn，chunk 帧反查。
+  await test('[回归] 自查走 session/event，不走 assistant-stream', () => {
+    // 2026-11-29 两次踩坑的最终结论：
+    //
+    // 第一次：订阅 agent/assistant-stream，以为 chunk 帧有 turn，
+    //   实际只有 start 帧有 → chunk 帧全部提前 return。
+    // 第二次：改用 attemptId → turn 反查，**还是没触发** —— 加诊断跑一轮，
+    //   debug 文件压根没生成，说明 agent/assistant-stream 一次都没发。
+    //   它的契约是 Process-local assistant-stream publication，
+    //   只在流式渲染启用时才发。**订阅了不等于会触发。**
+    //
+    // 最终：挂到已有的 session/event handler 上（post-commit append feed，
+    // 每条已提交的日志都发，而且插件早就在用它做自动反馈闭环）。
     const src = readFileSync('src/index.ts', 'utf8');
-    assert.ok(src.includes('attemptTurn'), '必须有 attemptId → turn 的映射');
-    assert.ok(
-      src.includes("if (attemptId.length > 0 && typeof frame.turn === 'number')"),
-      'turn 必须在 start 帧读',
-    );
-    assert.ok(
-      src.includes('const turn = attemptTurn.get(attemptId);'),
-      'chunk 帧必须从 attemptId 反查',
-    );
-    // 不能残留「每个帧都读 frame.turn」的老逻辑
     assert.equal(
-      src.includes('const turn = typeof frame.turn === \'number\' ? frame.turn : -1;'),
+      src.includes("'agent/assistant-stream'"),
       false,
-      '**不能再在每个帧上读 frame.turn**',
+      '**不再订阅 assistant-stream——那个事件实测不触发**',
     );
+    assert.ok(src.includes("type === 'tool/call'"), '要处理 tool/call 拿工具名和参数');
+    assert.ok(src.includes('selfCheckTexts'), '要按轮累积 assistant 文本');
+    assert.ok(src.includes('selfCheckCalls'), '要按轮累积工具调用');
+    assert.ok(src.includes('self-check.'), '违规要写进 audit');
   });
   /* ---------------------------------------------------------------- */
   section('[139] 运行时注入块：跨会话记忆也要拦');
