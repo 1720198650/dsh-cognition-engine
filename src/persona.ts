@@ -316,6 +316,22 @@ export class PersonaStore {
     }
   }
 
+  /**
+   * 强制重新读盘（2026-11-29 加）。
+   *
+   * `loadSync()` 是 `if (this.loaded) return true` —— **只读一次**。
+   * 所以手工改 `cognition-persona.json` 之后不重启 DSH 就看不到。
+   * **改一次人格就要重启一次，不合理。**
+   *
+   * @returns 重新读盘成功没有
+   */
+  reload(): boolean {
+    this.loaded = false;
+    this.doc = undefined;
+    this.proposals = [];
+    return this.loadSync();
+  }
+
   #readBudget(value: unknown): { persona: number; human: number; total: number } {
     if (!isRecord(value)) return { ...DEFAULT_BUDGET };
     const pick = (key: 'persona' | 'human' | 'total'): number =>

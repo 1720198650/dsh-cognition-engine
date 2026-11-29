@@ -7907,6 +7907,26 @@ disposeSelfCheckTurn = ctx.on?.('agent/turn-stopping', (...args: unknown[]) => {
         merged: preview.content,
       };
     });
+    // —— 人格热重载（2026-11-29）——
+    //
+    // `loadSync()` 是 `if (this.loaded) return true`——只读一次盘。
+    // 改完 `cognition-persona.json` 不重启就看不到，用户改一次人格就要重启一次。
+    //
+    // **只读盘不写盘**：安全操作，不需要 lock。
+    route(
+      '/cognition-engine/persona/reload',
+      () => {
+        const ok = persona.reload();
+        return {
+          ok,
+          revision: persona.document?.revision ?? null,
+          personaChars: persona.document?.blocks.persona.value.length ?? 0,
+          humanChars: persona.document?.blocks.human.value.length ?? 0,
+        };
+      },
+      { method: 'POST' },
+    );
+
     route(
       '/cognition-engine/agents-sync/apply',
       () => {
@@ -7927,6 +7947,26 @@ disposeSelfCheckTurn = ctx.on?.('agent/turn-stopping', (...args: unknown[]) => {
       const verdict = shouldReject(text, sourceIds === null ? {} : { hasUserEvidence: sourceIds.length > 0 });
       return { text: text.slice(0, 80), reject: verdict.reject, hits: verdict.hits };
     });
+
+    // —— 人格热重载（2026-11-29）——
+    //
+    // `loadSync()` 是 `if (this.loaded) return true`——只读一次盘。
+    // 改完 cognition-persona.json 不重启就看不到，用户改一次人格就要重启一次。
+    // **只读盘不写盘**：安全操作，不需要 lock。
+    route(
+      '/cognition-engine/persona/reload',
+      () => {
+        const ok = persona.reload();
+        return {
+          ok,
+          revision: persona.document?.revision ?? null,
+          personaChars: persona.document?.blocks.persona.value.length ?? 0,
+          humanChars: persona.document?.blocks.human.value.length ?? 0,
+        };
+      },
+      { method: 'POST' },
+    );
+
     route(
       '/cognition-engine/persona/undo',
       (url) => persona.undo(url.searchParams.get('hash') ?? undefined),
