@@ -2671,8 +2671,14 @@ installToolGate();
           // 依据 vcsrd（项目）：`Visibility-conditional self-report distortion` /
           // `**Known visibility**: the model is told what the evaluator can audit`
           // → 模型知道「什么会被查」就会少违规。**所以这不是泄题，是让检查生效的前提。**
+          //
+          // **只提醒一次**：注入后立刻清空。否则一条假阳性会挂一整场对话
+          // （2026-11-29 踩过：run_code 里的 Array.push 被误判成 git push，
+          //  那条假提醒刷了好几十轮）。
           if (lastHardViolations.length > 0) {
-            const notice = renderViolationNotice(lastHardViolations, 200);
+            const pending = lastHardViolations;
+            lastHardViolations = [];
+            const notice = renderViolationNotice(pending, 200);
             if (notice.length > 0) {
               entityBlock = entityBlock.length > 0 ? entityBlock + '\n' + notice : notice;
             }

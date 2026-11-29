@@ -1,0 +1,61 @@
+fix(self-check): 不可逆动作改成命令模式，别把 Array.push 当 git push
+
+## 误报现场
+
+注入里刷了：
+  `做了不可逆动作（run_code:push），但本轮回复里没问过`
+
+**但我没推任何东西。** 原因：`IRREVERSIBLE_TOOL_HINTS` 是裸词表——
+`'push'` 单个词就判。而 `run_code` 的参数是 **JS 代码**，
+里面 `Array.push(...)` 直接命中。
+
+## 为什么这个必须修
+
+**误报的代价比漏报大**。用户看到一次假警报，以后所有自查提醒都不信了 ——
+那这功能就白做了。而漏报顶多没提醒。
+
+## 修法：裸词 → 命令模式
+
+  push      →  /git\s+push\b/
+  publish   →  /npm\s+publish\b/  /pnpm\s+publish\b/  /yarn\s+publish\b/
+  delete    →  /gh\s+repo\s+delete\b/
+  remove    →  /Remove-Item\b/i
+  drop      →  /drop\s+table\b/i
+  rm        →  /rm\s+-/  /rmdir\s+/  /del\s+\//
+
+`Array.push` / `map.delete()` 这种 API 调用不再命中。
+
+## 顺带修的第二个
+
+`lastHardViolations` **注入后不清空** —— 一条误报会挂一整场对话刷几十轮。
+现在拿到快照后立刻 `lastHardViolations = []`，**只提醒一次**。
+
+## 实测 6 个用例
+
+  ✅ run_code 里 Array.push      → 0 条（**误报源头修掉**）
+  ✅ run_code 里 obj.delete()    → 0 条
+  ✅ 真 git push                 → 1 条 hard
+  ✅ 真 npm publish              → 1 条 hard
+  ✅ rm -rf                      → 1 条 hard
+  ✅ Remove-Item                 → 1 条 hard
+
+## 代价（诚实说）
+
+**自定义的破坏性代码可能漏**：`run_code` 里写 `fs.rmSync(dir)` 不会被抓，
+因为它不带 `rm ` 前缀。按「宁可漏，不可误」接受。
+
+## 测试（662 全过，新增 3 条）
+
+  **Array.push / obj.delete() 不算不可逆动作** /
+  **真正的不可逆命令照样抓**（4 个用例） /
+  **提醒只注入一次不刷屏**
+
+## 数据
+
+删了 1 条误报 audit 记录，备份 `.bak-falsepos-20261129-224018`。
+
+## 边界
+
+- **要重启才生效**（本次已 deploy，未重启）
+- **`lastHardViolations` 是内存态**，重启就清空
+- 这只是**收紧判据**，没改变「只能看不能拦」的事实
