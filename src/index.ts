@@ -118,6 +118,7 @@ import {
   looksLikeMeta,
   type PetLinkConfig,
 } from './pet_link.ts';
+import { PET_WINDOW_PS1 } from './pet_window_script.ts';
 import {
   buildMirrorCases,
   computeGaps,
@@ -2394,7 +2395,7 @@ installToolGate();
   //
   // 接口都是查过真实实现才写的（2026-11-29）：
   //   - `petApi7340.memory.register({ id, recall, capture })`（dsh-pet/src/host/plugin/setup.ts）
-  //   - `POST /dsh-pet-7340/broadcast?pet=&text=`（dsh-pet/src/host/routes/interaction.ts）
+  //   - ~~POST dsh-pet 的 broadcast~~ —— **已废弃**，现在用自建的 WPF 窗口（见下方「桌面对话窗」）
   //   - `webServer.getOrigin()` 拿端口（cordis_inspect_query 实测签名）
   //   - `llm.stream({ messages })` 而不是 `generateText`（本文件 LlmService 只有 stream）
   //   - `voice.add({ text, from, likes, trusted })`（用户的话没有点赞数，走 trusted）
@@ -2482,6 +2483,8 @@ installToolGate();
   let petBroadcastsToday = 0;
   let petBroadcastDay = new Date().toDateString();
   let petObserveBusy = false;
+  /** 桌面窗口的 inbox 处理中标志，防重入。 */
+  let petWindowBusy = false;
 
   /**
    * 读当前活动窗口标题（PowerShell + user32.dll）。
@@ -2525,41 +2528,226 @@ installToolGate();
     }
   };
 
-  /**
-   * 让宠物说一句。走 `POST /dsh-pet-7340/broadcast`（第三方投喂，不生成）。
-   *
-   * ## 两个参数位置踩过的坑（2026-11-29 实测）
-   *
-   * ① **`text` 必须在 JSON body 里**，不是 query。放 query 会被
-   *    `normalizeBroadcastText(o.text)` 判成空，回 `bad-request: text 为空`。
-   * ② **`surface` 是必填**，取 `web | desktop | both | any`。
-   *    不传回 `surface 必填`；传 `web` 而宠物显示模式是 `desktop` 会回
-   *    `pet-not-displayed`。用 `any` 最稳，不依赖宠物当前的显示模式。
-   *
-   * 实测：`?pet=main&surface=any` + body `{"text":"…","duration":0}` → `{"ok":true}`
-   */
-  const broadcastToPet = async (text: string): Promise<boolean> => {
+  // ── 桌面对话窗（自建，不依赖 dsh-pet）────────────────────────────
+  //
+  // 用户 2026-11-29：**「这个窗口我觉得还是独立出来在桌面比较好，不要依赖别人的插件」**。
+  //
+  // 原方案借 dsh-pet 的 `/broadcast` 写气泡，两个硬伤：
+  //   ① 气泡里混着宠物自己的碎碎念（whisperEnabled），分不清哪句是助手说的
+  //   ② 依赖别人的服务名 `petApi7340`，它一改就断
+  //
+  // 现在改成自己的 WPF 窗口：Windows 原生，不需要任何 npm 包。
+  // 脚本正文内联在 `pet_window_script.ts`（因为 `assets/` 不进 npm 包，且项目是 ESM 没有 `__dirname`）。
+
+  /** 桌面窗的脚本与数据文件路径，都放在 dataDir，用户可以直接改。 */
+  const petWindowScriptPath = (): string => join(dataDir(), 'pet-window.ps1');
+  const petWindowDataPath = (): string => join(dataDir(), 'pet-window.json');
+
+  /** 写脚本到 dataDir（内容变了才写，避免每次启动都覆盖用户的修改）。 */
+  const ensurePetWindowScript = (): string | undefined => {
     try {
-      const webServer = ctx.get?.('webServer') as { getOrigin?: () => string } | undefined;
-      const origin = webServer?.getOrigin?.();
-      if (typeof origin !== 'string' || origin.length === 0) return false;
-      const url =
-        `${origin}/dsh-pet-7340/broadcast` +
-        `?pet=${encodeURIComponent(petLink.petId)}` +
-        '&surface=any';
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
-      });
-      if (!res.ok) return false;
-      // 端点即使业务失败也回 200，得看 body 里的 ok
-      const payload = (await res.json().catch(() => undefined)) as { ok?: unknown } | undefined;
-      return payload?.ok === true;
+      const target = petWindowScriptPath();
+      let need = true;
+      try {
+        if (existsSync(target) && readFileSync(target, 'utf8') === `\uFEFF${PET_WINDOW_PS1}`) need = false;
+      } catch {
+        /* 读不出来就重写 */
+      }
+      if (need) {
+        // PS 5.1 读无 BOM 的 UTF8 会乱码中文，必须带 BOM
+        writeFileSync(target, `\uFEFF${PET_WINDOW_PS1}`, 'utf8');
+      }
+      return target;
+    } catch (error) {
+      ctx.logger?.warn?.(`cognition-engine: 写桌面对话窗脚本失败 ${messageOf(error)}`);
+      return undefined;
+    }
+  };
+
+  /**
+   * 启动窗口进程。
+   *
+   * 必须 `-Sta`：WPF 需要 STA 线程。
+   * **不要加 `-WindowStyle Hidden`**：那会连 WPF 窗口一起隐掉。
+   */
+  const launchPetWindow = async (): Promise<void> => {
+    try {
+      const script = ensurePetWindowScript();
+      if (script === undefined) return;
+      const { spawn } = await import('node:child_process');
+      const child = spawn(
+        'powershell.exe',
+        ['-Sta', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-DataFile', petWindowDataPath()],
+        { detached: true, stdio: 'ignore' },
+      );
+      child.unref();
+      ctx.logger?.info?.('cognition-engine: 桌面对话窗已启动');
+    } catch (error) {
+      ctx.logger?.warn?.(`cognition-engine: 启动桌面对话窗失败 ${messageOf(error)}`);
+    }
+  };
+
+  /** 往窗口写一句（就是「我说的」那句话）。 */
+  const writePetSay = (text: string): boolean => {
+    try {
+      const file = petWindowDataPath();
+      let state: Record<string, unknown> = {};
+      try {
+        if (existsSync(file)) {
+          const raw = readFileSync(file, 'utf8');
+          if (raw.trim().length > 0) {
+            const parsed = JSON.parse(raw) as unknown;
+            if (parsed !== null && typeof parsed === 'object') state = parsed as Record<string, unknown>;
+          }
+        }
+      } catch {
+        /* 坏文件就当空的重建 */
+      }
+      state['say'] = { text, at: Date.now() };
+      // 原子写：先写 .tmp 再 rename，避免窗口读到半截 JSON
+      const tmp = `${file}.tmp`;
+      writeFileSync(tmp, JSON.stringify(state), 'utf8');
+      renameSync(tmp, file);
+      return true;
     } catch {
       return false;
     }
   };
+
+  /** 读走用户打的字（读完清空 inbox，避免重复处理）。 */
+  const drainPetInbox = (): string[] => {
+    try {
+      const file = petWindowDataPath();
+      if (!existsSync(file)) return [];
+      const raw = readFileSync(file, 'utf8');
+      if (raw.trim().length === 0) return [];
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed === null || typeof parsed !== 'object') return [];
+      const state = parsed as Record<string, unknown>;
+      const inbox = state['inbox'];
+      const texts: string[] = [];
+      if (Array.isArray(inbox)) {
+        for (const item of inbox) {
+          const entry = item as { text?: unknown } | null | undefined;
+          if (entry !== null && entry !== undefined && typeof entry.text === 'string') {
+            const t = entry.text.trim();
+            if (t.length > 0) texts.push(t);
+          }
+        }
+      }
+      if (texts.length === 0) return [];
+      state['inbox'] = [];
+      const tmp = `${file}.tmp`;
+      writeFileSync(tmp, JSON.stringify(state), 'utf8');
+      renameSync(tmp, file);
+      return texts;
+    } catch {
+      return [];
+    }
+  };
+
+  /**
+   * 回一句话给窗口。
+   *
+   * **带人格和语感**：用户要「是你说出来的」，不注入人格的话生成的是通用助手腔。
+   * 走 `llm.stream` 收集（`LlmService` 只有 stream，没有 generateText）。
+   */
+  const petReply = async (userText: string): Promise<string> => {
+    try {
+      const model = resolveModel();
+      if (model.provider.length === 0 || model.model.length === 0) return '';
+      const llm = ctx.get?.('llm') as LlmService | undefined;
+      if (llm === undefined || typeof llm.stream !== 'function') return '';
+      let personaText = '';
+      try {
+        personaText = persona.render();
+      } catch {
+        /* 人格读不出来就退到无语感版本 */
+      }
+      let voiceText = '';
+      try {
+        voiceText = voice.render(200, 2);
+      } catch {
+        /* 同上 */
+      }
+      const parts: string[] = [];
+      if (personaText.length > 0) {
+        parts.push('【你是谁】照着这段身份说话，不要复述它：', personaText, '');
+      }
+      if (voiceText.length > 0) {
+        parts.push('【你学到的说话方式】学句式不学观点，不贴切就别硬套：', voiceText, '');
+      }
+      parts.push(
+        '【此刻】用户在桌面对话窗里对你说：',
+        userText,
+        '用一句话回他。要求：说人话，不要客套，不超过 80 字，**只输出那句话本身**。',
+      );
+      let text = '';
+      for await (const chunk of llm.stream({
+        provider: model.provider,
+        model: model.model,
+        maxTokens: 200,
+        signal: AbortSignal.timeout(30_000),
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: parts.join('\n') }] },
+        ],
+      })) {
+        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text;
+        if (text.length > 400) break;
+      }
+      return text.replace(/\s+/g, ' ').trim();
+    } catch {
+      return '';
+    }
+  };
+
+  /** 一拍：把窗口里用户打的字读走、收进语料、回一句。 */
+  const petWindowOnce = async (): Promise<void> => {
+    if (petWindowBusy) return;
+    petWindowBusy = true;
+    try {
+      const texts = drainPetInbox();
+      if (texts.length === 0) return;
+      const last = texts[texts.length - 1] ?? '';
+      if (last.length === 0) return;
+      // 用户自己的话是最好的语料，先收
+      if (petLink.captureEnabled) {
+        try {
+          voice.add({ text: last, from: 'window-chat', likes: 0, trusted: true });
+        } catch {
+          /* 收不到不影响回复 */
+        }
+      }
+      const reply = await petReply(last);
+      if (reply.length > 0) {
+        writePetSay(reply);
+        audit.append({
+          op: 'pet-window.reply',
+          subject: last.slice(0, 60),
+          detail: reply.slice(0, 120),
+          origin: 'pet_window',
+        });
+      } else {
+        writePetSay('（我这会儿没想出话，再说一次？）');
+      }
+    } catch (error) {
+      ctx.logger?.warn?.(`cognition-engine: 桌面对话窗处理失败 ${messageOf(error)}`);
+    } finally {
+      petWindowBusy = false;
+    }
+  };
+
+
+  // 桌面对话窗：启动进程 + 轮询用户在窗口里打的字
+  if (petLink.enabled) {
+    void launchPetWindow();
+    const winTimer = setInterval(() => {
+      void petWindowOnce();
+    }, 800);
+    (winTimer as unknown as { unref?: () => void }).unref?.();
+    disposers.push(() => clearInterval(winTimer));
+    ctx.logger?.info?.('cognition-engine: 桌面对话窗轮询已启动（每 800ms 读一次输入）');
+  }
 
   /** 生成一句吐槽。失败返回空串——宁可不说话，也不说半截。 */
   const petChitchat = async (windowTitle: string): Promise<string> => {
@@ -2655,7 +2843,7 @@ installToolGate();
       // **通过了门控才调模型**——这句话是花钱的地方，不能放在门控前
       const text = await petChitchat(current);
       if (text.length === 0) return;
-      if (!(await broadcastToPet(text))) return;
+      if (!writePetSay(text)) return;
 
       lastPetBroadcastAt = now;
       petBroadcastsToday += 1;
