@@ -381,6 +381,15 @@ export interface CognitionConfig {
    * （warnings + 审计 + undo）。要恢复保护就把这项设成 true。
    */
   strictBoundaries?: boolean;
+
+  /**
+   * 立场种子（PER-19）。不传就用 `DEFAULT_STANCE_SEED`。
+   *
+   * **只种没种过的**——用户删掉的种子不会因为重启而复活。
+   * 依据 ASP.NET Core 的做法：种子要有稳定标识，只判断「这个在不在」。
+   * 我们用种子文本当标识。
+   */
+  stanceSeed?: Array<{ kind: 'goal' | 'prefer' | 'forbid'; text: string; deny?: string[]; origin?: string }>;
   /**
    * 是否开启「模型自己的 context 注记」（CTX-13）。**默认关闭**。
    *
@@ -672,6 +681,25 @@ function numberOr(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 
+/** 默认立场种子（PER-19：可被 `config.stanceSeed` 覆盖）。 */
+const DEFAULT_STANCE_SEED: Array<{
+kind: 'goal' | 'prefer' | 'forbid';
+text: string;
+deny?: string[];
+origin?: string;
+}> = [
+{ kind: 'goal', text: '让对话和工作更利落：工作→反馈→提升自动完成，人只提需求和反驳', origin: '用户原话 2026-11-19' },
+{ kind: 'prefer', text: '可验证 > 好听：没有证据的结论不许说「已完成」', origin: '用户原话' },
+{ kind: 'prefer', text: '少操作 > 多按钮：能自动的不要让人点', origin: '用户原话 2026-11-19' },
+{ kind: 'prefer', text: '用户口径 > 资料结论：论文里的话不许冒充用户的规矩', origin: '用户原话' },
+{
+kind: 'forbid',
+text: '引入外部数据库依赖',
+deny: ['sqlite', '向量数据库', 'vector db', 'graph database', 'chromadb', 'faiss'],
+origin: '准则 ctxt-00003',
+},
+];
+
 function normalizeConfig(raw: unknown): ResolvedConfig {
   const config = (raw ?? {}) as CognitionConfig;
   return {
@@ -730,6 +758,7 @@ function normalizeConfig(raw: unknown): ResolvedConfig {
     personaEnabled: config.personaEnabled !== false,
     // PER-18：默认不锁（用户 2026-11-29 决定）。设 true 恢复强制锁。
     strictBoundaries: config.strictBoundaries === true,
+    stanceSeed: Array.isArray(config.stanceSeed) ? config.stanceSeed : DEFAULT_STANCE_SEED,
     // CTX-13：默认关闭，见 CognitionConfig.contextNotesEnabled 的注释
     contextNotesEnabled: config.contextNotesEnabled === true,
     skillsEnabled: config.skillsEnabled === true,
@@ -969,6 +998,7 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
    *
    * 首次启动种入几条用户自己的话，省得他从空白开始加；每条都能删。
    */
+
   const stance = new StanceStore({ filePath: join(dataDir(), 'cognition-stance.json') });
 
   // —— MEM-19：原文封存 ——
@@ -1012,16 +1042,23 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
    * **但 Voyager 存的是可执行代码，我们只能存自然语言步骤**（没有代码执行沙箱）。
    */
   const skills = new SkillStore();
-  if (stance.list().length === 0) {
-    try {
-      stance.add({ kind: 'goal', text: '让对话和工作更利落：工作→反馈→提升自动完成，人只提需求和反驳', origin: '用户原话 2026-11-19' });
-      stance.add({ kind: 'prefer', text: '可验证 > 好听：没有证据的结论不许说「已完成」', origin: '用户原话' });
-      stance.add({ kind: 'prefer', text: '少操作 > 多按钮：能自动的不要让人点', origin: '用户原话 2026-11-19' });
-      stance.add({ kind: 'prefer', text: '用户口径 > 资料结论：论文里的话不许冒充用户的规矩', origin: '用户原话' });
-      stance.add({ kind: 'forbid', text: '引入外部数据库依赖', deny: ['sqlite', '向量数据库', 'vector db', 'graph database', 'chromadb', 'faiss'], origin: '准则 ctxt-00003' });
-    } catch (error) {
-      ctx.logger?.warn?.(`cognition-engine: 立场初始化失败 ${messageOf(error)}`);
+  // PER-19：种子只种一次（修「删光后重启又长回来」的 bug）。
+  //
+  // **原来的逻辑**：`if (stance.list().length === 0) { 种五条 }`。
+  // 用户把立场全删光后重启 → length === 0 → **又长回来**。
+  //
+  // **这不是我们独有的问题**——腾讯云上有人问同一个：
+  // `当他删除测试数据（由 Seed 方法引入）时，下次他登录到应用程序时，它仍然存在`
+  //
+  // 修法：`seedIfNeeded()` 记「种过哪些文本」，种过的不再种。
+  // 用户手动删掉的也算「种过」——种子不会再覆盖用户的操作。
+  try {
+    const seedResult = stance.seedIfNeeded(config.stanceSeed);
+    if (seedResult.seeded > 0) {
+      ctx.logger?.info?.(`cognition-engine: 种了 ${seedResult.seeded} 条立场种子`);
     }
+  } catch (error) {
+    ctx.logger?.warn?.(`cognition-engine: 立场初始化失败 ${messageOf(error)}`);
   }
   // 运行时设置（面板可改）：注入方式
   /**
@@ -5560,6 +5597,54 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
         const id = (url.searchParams.get('id') ?? '').trim();
         if (id.length === 0) throw new Error('需要 id');
         return { removed: stance.remove(id), items: stance.list() };
+      },
+      { method: 'POST', requireAuth: explicitLock },
+    );
+
+    // —— PER-20：立场部分更新（PATCH 语义）——
+    //
+    // **为什么不是删了重加**：删了重加会（a）改 id，（b）丢 origin，
+    // （c）重置 createdAt 打乱 render(320) 的截断顺序。
+    //
+    // 依据 FieldMask / OpenAPI：`The HTTP kind of an update operation which uses a
+    // field mask must be set to **PATCH instead of PUT**` /
+    // `This does a **partial replacement** ... **except properties can be omitted**`。
+    //
+    // **关键**：`deny: []`（显式清空）跟不传 `deny`（不改）在语义上是两回事，
+    // 用 `in` 判断属性存在就能分开。
+    route(
+      '/cognition-engine/stance/update',
+      (url, body) => {
+        const id = (url.searchParams.get('id') ?? '').trim();
+        if (id.length === 0) throw new Error('需要 id');
+        const json = readBodyJson(body);
+        // 只挑认识的字段，其余忽略——不让调用方塞进奇怪的东西
+        const patch: {
+          text?: string;
+          kind?: 'goal' | 'prefer' | 'forbid';
+          deny?: string[];
+          origin?: string;
+          active?: boolean;
+        } = {};
+        if ('text' in json) patch.text = bodyString(json, 'text');
+        if (
+          json['kind'] === 'goal' ||
+          json['kind'] === 'prefer' ||
+          json['kind'] === 'forbid'
+        ) {
+          patch.kind = json['kind'] as 'goal' | 'prefer' | 'forbid';
+        }
+        if (Array.isArray(json['deny'])) {
+          patch.deny = (json['deny'] as unknown[]).filter((x): x is string => typeof x === 'string');
+        }
+        if ('origin' in json) patch.origin = bodyString(json, 'origin');
+        if (typeof json['active'] === 'boolean') patch.active = json['active'];
+    
+        const updated = stance.update(id, patch);
+        if (updated === undefined) {
+          throw new Error('更新失败：id 不存在，或改完会跟已有条目重复，或文本太短（<4 字）');
+        }
+        return { updated, items: stance.list() };
       },
       { method: 'POST', requireAuth: explicitLock },
     );

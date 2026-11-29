@@ -213,6 +213,19 @@ export interface CognitionConfig {
      */
     strictBoundaries?: boolean;
     /**
+     * 立场种子（PER-19）。不传就用 `DEFAULT_STANCE_SEED`。
+     *
+     * **只种没种过的**——用户删掉的种子不会因为重启而复活。
+     * 依据 ASP.NET Core 的做法：种子要有稳定标识，只判断「这个在不在」。
+     * 我们用种子文本当标识。
+     */
+    stanceSeed?: Array<{
+        kind: 'goal' | 'prefer' | 'forbid';
+        text: string;
+        deny?: string[];
+        origin?: string;
+    }>;
+    /**
      * 是否开启「模型自己的 context 注记」（CTX-13）。**默认关闭**。
      *
      * 开了之后模型可以调 `cognition_context action=note` 往自己的 hidden note 里

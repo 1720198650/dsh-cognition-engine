@@ -1,0 +1,68 @@
+feat(PER-19 + PER-20): 种子只种一次 + 立场部分更新
+
+## PER-19：种子只种一次（修「删光后重启又长回来」）
+
+**Bug 确认**（不是猜，查了代码）：
+  index.ts 原来 `if (stance.list().length === 0) { 种五条 }`
+  remove() 是**硬删除**（splice），所以用户删光后 length === 0 → **重启又种回来**
+
+**这不是我们独有的问题**。腾讯云上有人问同一个：
+  `当他删除测试数据（由 Seed 方法引入）时，下次他登录到应用程序时，它仍然存在`
+  `种子方法将始终运行，所以是的——您的数据将被重新创建`
+
+**实现**：`seedIfNeeded(seed)` + 落盘 `seededTexts`
+
+**为什么记「种过哪些」而不是「种到哪个版本」**：
+  seed_once.py（项目）的做法是 `once per application version`。
+  但那个方案有缺陷：新版本加种子 B、版本号 +1，
+  **会把用户已经删掉的种子 A 也重新种回来**。
+
+  ASP.NET Core 的做法更准：给种子固定 ID，只检查「这个 ID 在不在」。
+  我们没固定 ID（add() 自动生成 st-N），所以用**种子文本当标识**。
+
+  这样：
+    用户删了 A → A 还在 seededTexts 里 → 不再种 ✅
+    新版本加 B → B 不在 → 种 ✅
+
+**可配置**：`config.stanceSeed` 覆盖默认种子。
+
+## PER-20：立场部分更新（PATCH 语义）
+
+**为什么需要**：现在只能删了重加，后果：
+  id 变了（st-3 → st-9），引用全断
+  origin 丢了（「用户原话 2026-11-19」变默认值），溯源没了
+  createdAt 被重置，打乱 render(320) 的截断顺序
+
+**依据**：
+  FieldMask / OpenAPI：`The HTTP kind of an update operation which uses a field mask
+   must be set to **PATCH instead of PUT**`（PUT must only be used for full updates）
+  CMIS-129：`This does a **partial replacement** ... **except properties can be omitted**`
+
+**关键：区分「没传」和「显式清空」**
+  update(id, {})              → 什么都不改
+  update(id, { deny: [] })    → **清空 deny**
+  update(id, { deny: ['x'] }) → 改成 ['x']
+  update(id, { active: false }) → 停用（不删）
+  用 `in` 判断属性存在——{ deny: [] } 和 {} 在运行时能分开。
+
+**id / createdAt 不变**——这就是「更新」跟「删了重加」的区别。
+
+**新增路由**：`POST /cognition-engine/stance/update`
+
+## 测试（613 全过，新增 6 条）
+
+  **种子只种一次——删光后重启不复活**（bug 的核心）/
+  **种子增量：新加的种、删过的不复活** /
+  **update 是 PATCH：id / createdAt / origin / deny 都要保留** /
+  **update 区分「没传」和「显式清空」** /
+  校验（太短/重复/找不到都返回 undefined，不抛错）/
+  停用但不删除
+
+## 诚实边界
+
+- **seededTexts 会一直增长**：种子数量有限（5 条），但用户如果反复改种子文本，
+  每条新文本都会记进去
+- **种子文本被用户改了之后**：原文本还在 seededTexts 里，所以改过的不会被覆盖；
+  但如果用户把文本改回原样，也不会重种（因为原文本已在记录里）
+- **/stance/update 路由没做真实调用验证**（要重启才生效），只在单元测试里验证
+- **面板没有行内编辑**：PER-20 计划里的「面板行内编辑」没做，只有 API
