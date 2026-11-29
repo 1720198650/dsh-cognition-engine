@@ -169,9 +169,36 @@ export declare function buildVoiceOverlay(system: string, voice: string): {
 /**
  * 构造「看一眼桌面说句话」的提示词。
  *
- * **约束写死在提示词里**：
+ * ## 关键：这句吐槽必须是「我」说的，不能是通用助手腔
+ *
+ * 用户 2026-11-29 明确要求：**「真实吐槽不能是预设，要是你说出来的，弹在桌宠对话框」**。
+ *
+ * 所以两件事都要做：
+ * 1. **不能有预设文案**——这句话必须每次现生成（插件里失败就闭嘴，不回落模板）
+ * 2. **必须带人格和语感**——否则生成的是通用助手腔，不是「我」
+ *
+ * 人格放**最前面并标明「这是你的身份，不是要加工的材料」**，
+ * 因为模型很容易把输入里的指令当成资料去总结。
+ *
+ * 约束写死在提示词里：
  * - 一句话，不超过 40 字（气泡显示不下）
  * - 说人话，不要「检测到您正在」这种机器腔
  * - 不确定就不要编（TMLR 的「校准」要求）
+ * - **只输出那句话**，不要引号、不要解释、不要 markdown
  */
-export declare function buildChitchatPrompt(window: string): string;
+export declare function buildChitchatPrompt(window: string, options?: {
+    persona?: string;
+    voice?: string;
+}): string;
+/**
+ * 判断生成的回复是不是「元话术」而不是真吐槽。
+ *
+ * **为什么要这层**（2026-11-29）：提示词里已经写了「只输出那句话、不要说好的」，
+ * 但模型不一定听。一旦它回「好的，我看到你正在打开 Excel」，这句话会原样弹到气泡里，
+ * 比不说还糟——用户一眼就看出这是机器在复述任务。
+ *
+ * **宁可丢掉也不发**：返回空串就是不说话，门控下次还会再判断。
+ *
+ * 这个判断是工程取舍（E3），不是论文结论。
+ */
+export declare function looksLikeMeta(reply: string): boolean;
