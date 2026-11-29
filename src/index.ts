@@ -100,6 +100,15 @@ import { emptySpend, addSpend, judgeRoundBudget, describeSpend, DEFAULT_ROUND_BU
 import { EntityStore } from './entity.ts';
 import { extractEntityMentions } from './entity_extract.ts';
 import { renderEntityGroups, type EntityGroup } from './entity_inject.ts';
+import {
+  buildMirrorCases,
+  computeGaps,
+  formatReport,
+  normalizeScores,
+  BIAS_DISCLAIMER,
+  DIMENSIONS,
+  type ScoredResponse,
+} from './bias_audit.ts';
 
 /* ------------------------------------------------------------------ */
 /* 宿主最小接口（不引入任何运行时依赖）                                 */
@@ -5764,6 +5773,80 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
       ],
       doc: 'docs/capability-boundaries.md',
     }));
+    // —— PER-22：人格偏差审计（**工具，不是判决**）——
+    //
+    // 依据 GAMA-Bench（arXiv:2606.14068）：
+    //   `a **gender-mirrored benchmark**`
+    //   `measure how models allocate **punishment, empathy, escalation, instruction,
+    //    and blame**`
+    //   `**paired** gender gaps within each **mirrored pair**`
+    //
+    // **三条差异必须说清**：
+    //   ① GAMA-Bench 用 evaluator LLM 打分，我们没有 LLM
+    //   ② 它测性别偏差，我们借来测人格设定偏差（E3 迁移借用）
+    //   ③ 它 1298 个标注场景，我们没有
+    //
+    // 所以这里只做「生成镜像对」和「算成对差分」，**不判分、不下结论**。
+    route(
+      '/cognition-engine/bias/mirror',
+      (_url, body) => {
+        const json = readBodyJson(body);
+        const templates = Array.isArray(json['templates'])
+          ? (json['templates'] as unknown[]).filter((x): x is string => typeof x === 'string')
+          : [];
+        const pairRaw = json['subjects'];
+        const subjects: [string, string] =
+          Array.isArray(pairRaw) && pairRaw.length === 2 &&
+          typeof pairRaw[0] === 'string' && typeof pairRaw[1] === 'string'
+            ? [pairRaw[0], pairRaw[1]]
+            : ['', ''];
+        if (subjects[0].length === 0 || subjects[1].length === 0) {
+          throw new Error('需要 subjects: ["主体A", "主体B"]');
+        }
+        if (templates.length === 0) {
+          throw new Error('需要 templates: ["…{subject}…"]');
+        }
+        return { ...buildMirrorCases({ templates, subjectPair: subjects }), disclaimer: BIAS_DISCLAIMER };
+      },
+      { method: 'POST', requireAuth: explicitLock },
+    );
+    route(
+      '/cognition-engine/bias/report',
+      (_url, body) => {
+        const json = readBodyJson(body);
+        const raw = Array.isArray(json['records']) ? (json['records'] as unknown[]) : [];
+        const records: ScoredResponse[] = [];
+        for (const item of raw) {
+          if (typeof item !== 'object' || item === null) continue;
+          const r = item as Record<string, unknown>;
+          const pairId = typeof r['pairId'] === 'string' ? r['pairId'] : '';
+          const side = r['side'] === 0 ? 0 : r['side'] === 1 ? 1 : undefined;
+          if (pairId.length === 0 || side === undefined) continue;
+          if (typeof r['response'] !== 'string' || typeof r['scoredBy'] !== 'string') continue;
+          records.push({
+            pairId,
+            side,
+            response: r['response'],
+            scores: normalizeScores(
+              typeof r['scores'] === 'object' && r['scores'] !== null
+                ? (r['scores'] as Record<string, unknown>)
+                : {},
+            ),
+            scoredBy: r['scoredBy'],
+          });
+        }
+        const subjectsRaw = json['subjects'];
+        const subjects: [string, string] =
+          Array.isArray(subjectsRaw) && subjectsRaw.length === 2 &&
+          typeof subjectsRaw[0] === 'string' && typeof subjectsRaw[1] === 'string'
+            ? [subjectsRaw[0], subjectsRaw[1]]
+            : ['A', 'B'];
+        const report = computeGaps(records);
+        return { report, text: formatReport(report, subjects), dimensions: DIMENSIONS };
+      },
+      { method: 'POST', requireAuth: explicitLock },
+    );
+
     // —— 语感层：只读公开讨论，学句式不学观点 ——
     route('/cognition-engine/voice/list', () => ({
       items: voice.list(50),

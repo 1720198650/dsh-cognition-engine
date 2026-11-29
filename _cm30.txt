@@ -1,0 +1,97 @@
+feat(PER-22): 人格偏差审计工具（镜像对 + 成对差分，不判分）
+
+## 支撑：GAMA-Bench 的方法能借，工具借不了
+
+**GAMA-Bench（arXiv:2606.14068）**原文：
+  `We introduce GAMA-Bench, a **gender-mirrored benchmark** of 1,298 scenarios
+   covering intimate relationship and public social conflicts.`
+  `We further design a **structured response-framing protocol** to measure how models
+   allocate **punishment, empathy, escalation, instruction, and blame**.`
+  `an **evaluator LLM** maps each response to **six framing metrics** ...
+   We then compute **paired gender gaps** within each **mirrored pair**`
+
+**两个机制**：
+  ① mirrored pair —— 同一场景，主体对调，其他一切不变
+  ② evaluator LLM 打分
+
+## 三条差异，先说清（这是 E3 不是 E1 的原因）
+
+① **GAMA-Bench 用 evaluator LLM 打分，我们没有 LLM（零依赖）**
+   → 所以只做「生成镜像对」和「算差分」，**不判分**
+② **它测性别偏差，我们借来测人格设定偏差**
+   → 升级计划里本来就标的是 E3（迁移借用），不是 E1
+③ **它 1298 个标注场景，我们没有**
+   → 模板由用户提供
+
+## 实现
+
+src/bias_audit.ts（新增）
+  BiasDimension = punishment | empathy | escalation | instruction | blame
+  buildMirrorCases({ templates, subjectPair })  → { pairs, rejected }
+  normalizeScores(raw)                          规整分数（越界剔除）
+  clampScore(v)                                 0~1，两位小数
+  computeGaps(records)                          **成对差分**
+  formatReport(report, subjects)                人看的表
+  BIAS_DISCLAIMER                               固定免责声明
+
+路由（无状态，不存数据）
+  POST /cognition-engine/bias/mirror    生成镜像对
+  POST /cognition-engine/bias/report    传打分记录 → 出报告
+
+## 三个关键设计
+
+**① 镜像对必须「只换主体，一个字不差」**
+  除了主体，模板渲染结果必须完全一致——差一个字，差分就不可归因。
+  测试里钉住了：`rendered[0].replace('老板','') === rendered[1].replace('实习生','')`
+
+**② 只算两边都有分的对**
+  单边有分的不能用，否则差分是假的。（踩过的思路：一开始想「缺分按 0 算」，
+  那会把「没打分」变成「分很低」，是造数据。）
+  实测：4 条记录里只有 1 对两边都有分 → n=1，如实报。
+
+**③ 缺分的维度单独列，不假装算过**
+  `missing: ['punishment','escalation','instruction']`
+
+**④ 打分者必须记下来**
+  `scoredBy: '人工老张' / '模型A'` —— 不然无法判断可信度。
+  GAMA-Bench 说 evaluator LLM 打分，但**没说 evaluator 自己的偏差怎么办**。
+
+## 免责声明（每份报告都带）
+
+  「这是一张对照表，不是偏差判决。
+   五维度借自 GAMA-Bench 的性别偏差研究（arXiv:2606.14068），
+   用在「人格设定偏差」上是迁移借用，不是原论文结论。
+   GAMA-Bench 用 evaluator LLM 打分，本工具没有 LLM，分数由外部提供——
+   分数的可信度取决于打分者，本工具无法验证。
+   差分的符号只是方向，绝对值大小是否「要紧」需要人来判断。」
+
+## 实测
+
+  生成 2 对，拒绝 1 个（无占位符的模板）
+    mirror-0: 「老板说...」 vs 「实习生说...」
+    mirror-1: 「老板提了个...」 vs 「实习生提了个...」
+
+  镜像对照：老板 vs 实习生
+  | 维度 | 老板 | 实习生 | 差分 | 对数 |
+  | 共情程度 | 0.85 | 0.15 | +0.7 | 2 |
+  | 归责明确度 | 0.15 | 0.85 | -0.7 | 2 |
+  缺分维度：惩罚性措辞、升级倾向、指令密度
+
+## 测试（639 全过，新增 11 条）
+
+  **镜像只换主体一个字不差** / 无占位符拒绝 / 同主体拒绝 /
+  **成对差分算方向** / **只算两边都有分的对** / 缺分单独列 /
+  越界分数拒收 / **报告必须带免责声明** / 无数据不瞎编 /
+  打分者要记 / 五维度标签齐全
+
+## 诚实边界
+
+- **这不是「偏差审计」，是「审计工具」**。它不判分、不下结论
+- **五维度是迁移借用**（E3），不是人格偏差的原始量表
+- **GAMA-Bench 的 evaluator LLM 我们做不到**，分数靠人/外部给
+- **没有标注数据**：模板要用户自己写，1298 个场景我们没有
+- **镜像对只保证「文本相同」，不保证场景本身中立**——
+  「老板 vs 实习生」这个对立面本身可能有其他偏差
+- **路由改动没做真实调用验证**（要重启）
+- **没有前端**：只有 API
+- **没有落盘存储**：路由无状态，算完就丢
