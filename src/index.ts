@@ -101,6 +101,14 @@ import { EntityStore } from './entity.ts';
 import { extractEntityMentions } from './entity_extract.ts';
 import { renderEntityGroups, type EntityGroup } from './entity_inject.ts';
 import {
+  countHits,
+  summarize as summarizeAb,
+  buildPrompt,
+  formatAbReport,
+  AB_DISCLAIMER,
+  type AbTaskResult,
+} from './ab_test.ts';
+import {
   buildMirrorCases,
   computeGaps,
   formatReport,
@@ -5843,6 +5851,83 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
             : ['A', 'B'];
         const report = computeGaps(records);
         return { report, text: formatReport(report, subjects), dimensions: DIMENSIONS };
+      },
+      { method: 'POST', requireAuth: explicitLock },
+    );
+
+    // —— PER-23：人格效果 A/B（**只出 prompt 和算分，不自动跑模型**）——
+    //
+    // **为什么不自动跑**：一次 A/B 要 2N 次模型调用，N 条任务就烧 2N 次 token。
+    // 不告诉用户花多少就自动跑，等于替人花钱。
+    //
+    // 依据 The Personality Illusion（ICML 2026）：
+    //   `Prompts that try to give the LLM a personality **shift what it says about
+    //    itself, but have much weaker effect on what it actually does**`
+    // → 所以只测**实际输出里的关键词**，不问模型「人格有用吗」。
+    //
+    // 依据 Principled Personas（EMNLP 2025）：
+    //   `expert personas usually lead to **positive or non-significant** performance
+    //    changes` / `highly sensitive to **irrelevant persona details**, with
+    //    **performance drops of almost 30 percentage points**`
+    //   `their **effects are often inconsistent or negligible** across tasks`
+    route(
+      '/cognition-engine/ab/build',
+      (_url, body) => {
+        const json = readBodyJson(body);
+        const questions = Array.isArray(json['questions'])
+          ? (json['questions'] as unknown[]).filter((x): x is string => typeof x === 'string')
+          : [];
+        if (questions.length === 0) throw new Error('需要 questions: ["问题1", …]');
+        const personaText = typeof json['persona'] === 'string' ? json['persona'] : '';
+        const withP = questions.map((q) => buildPrompt(q, personaText));
+        const withoutP = questions.map((q) => buildPrompt(q));
+        return {
+          prompts: { withPersona: withP, withoutPersona: withoutP },
+          // 提醒：这次要跑 2N 次模型调用
+          callsNeeded: questions.length * 2,
+          note: '本路由只生成 prompt，不调模型。跑不跑、跑几次由你决定。',
+        };
+      },
+      { method: 'POST', requireAuth: explicitLock },
+    );
+    route(
+      '/cognition-engine/ab/score',
+      (_url, body) => {
+        const json = readBodyJson(body);
+        const tasks = Array.isArray(json['tasks']) ? (json['tasks'] as unknown[]) : [];
+        const answers = Array.isArray(json['answers']) ? (json['answers'] as unknown[]) : [];
+        const byId = new Map<string, { withPersona?: string; withoutPersona?: string }>();
+        for (const a of answers) {
+          if (typeof a !== 'object' || a === null) continue;
+          const r = a as Record<string, unknown>;
+          const id = typeof r['taskId'] === 'string' ? r['taskId'] : '';
+          if (id.length === 0) continue;
+          const slot = byId.get(id) ?? {};
+          if (typeof r['withPersona'] === 'string') slot.withPersona = r['withPersona'];
+          if (typeof r['withoutPersona'] === 'string') slot.withoutPersona = r['withoutPersona'];
+          byId.set(id, slot);
+        }
+        const results: AbTaskResult[] = [];
+        for (const t of tasks) {
+          if (typeof t !== 'object' || t === null) continue;
+          const task = t as Record<string, unknown>;
+          const id = typeof task['id'] === 'string' ? task['id'] : '';
+          const expected = Array.isArray(task['expected'])
+            ? (task['expected'] as unknown[]).filter((x): x is string => typeof x === 'string')
+            : [];
+          const slot = byId.get(id);
+          if (id.length === 0 || expected.length === 0 || slot === undefined) continue;
+          results.push({
+            taskId: id,
+            withPersona: slot.withPersona ?? '',
+            withoutPersona: slot.withoutPersona ?? '',
+            hitWith: countHits(slot.withPersona ?? '', expected),
+            hitWithout: countHits(slot.withoutPersona ?? '', expected),
+            expectedCount: expected.length,
+          });
+        }
+        const summary = summarizeAb(results);
+        return { summary, results, text: formatAbReport(summary, results), disclaimer: AB_DISCLAIMER };
       },
       { method: 'POST', requireAuth: explicitLock },
     );
