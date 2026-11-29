@@ -138,6 +138,7 @@ import {
   DIMENSION_LABELS,
   type ScoredResponse,
 } from './bias_audit.ts';
+import { resolvePetLinkConfig, shouldBroadcast, cleanWindowTitle, buildVoiceOverlay } from './pet_link.ts';
 
 /** 测试产物一律写系统临时目录：不能在插件包根/工作目录留垃圾，否则又会诱发「清理仓库时误删」。 */
 const TEST_TMP = mkdtempSync(join(tmpdir(), 'dsh-cognition-test-'));
@@ -10191,6 +10192,137 @@ async function main(): Promise<void> {
     assert.ok(src.includes('const pending = lastHardViolations;'), '要先取快照');
     assert.ok(src.includes('lastHardViolations = [];'), '然后立刻清空');
   });
+  /* ---------------------------------------------------------------- */
+  section('[141] LINK-PET：桌面观察 + 门控 + 语料');
+
+  await test('[LINK-PET] 门控六种情形都按配置拒绝', () => {
+    // **When Should the Agent Speak?（TMLR）**：
+    //   `intervene iff the expected benefit of acting exceeds the expected cost of interrupting`
+    //   `a miscalibrated one imposes interruptions the user never solicited`
+    // 同一篇指出 Liu et al. (2026a) 是唯一实现「每用户时间阈值」的系统。
+    // 所以每个阈值都必须可配、可测。
+    const cfg = resolvePetLinkConfig({ enabled: true, broadcastEnabled: true });
+    const now = new Date(2026, 10, 29, 14, 0, 0).getTime();
+    const base = {
+      now,
+      window: '项目计划',
+      lastWindow: '项目计划',
+      windowChangedAt: now - 15 * 60_000,
+      lastBroadcastAt: 0,
+      broadcastsToday: 0,
+      config: cfg,
+    };
+
+    assert.equal(shouldBroadcast(base).ok, true, '都满足时该说');
+
+    assert.equal(
+      shouldBroadcast({ ...base, windowChangedAt: now - 60_000 }).ok,
+      false,
+      '窗口刚变就说最招人烦，必须拒',
+    );
+    assert.equal(
+      shouldBroadcast({ ...base, broadcastsToday: cfg.maxPerDay }).ok,
+      false,
+      '每日配额用满必须拒',
+    );
+    assert.equal(
+      shouldBroadcast({ ...base, config: { ...cfg, quietHours: [13, 15] } }).ok,
+      false,
+      '静默时段必须拒',
+    );
+    assert.equal(
+      shouldBroadcast({ ...base, lastBroadcastAt: now - 10 * 60_000 }).ok,
+      false,
+      '同一窗口冷却期内必须拒',
+    );
+    assert.equal(
+      shouldBroadcast({ ...base, config: { ...cfg, enabled: false } }).ok,
+      false,
+      '总开关关必须拒',
+    );
+    assert.equal(
+      shouldBroadcast({ ...base, config: { ...cfg, broadcastEnabled: false } }).ok,
+      false,
+      '主动开关关必须拒',
+    );
+  });
+
+  await test('[LINK-PET] 门控配置可自由设置（不是硬编码）', () => {
+    // 用户 2026-11-29 明确要求「门控要可自由设置」
+    const loose = resolvePetLinkConfig({ enabled: true, broadcastEnabled: true, maxPerDay: 20, minIdleMs: 5000 });
+    assert.equal(loose.maxPerDay, 20, '配额要跟着配置走');
+    assert.equal(loose.minIdleMs, 5000, '停顿时长要跟着配置走');
+
+    const quiet = resolvePetLinkConfig({ enabled: true, quietHours: [0, 6] });
+    assert.deepEqual(quiet.quietHours, [0, 6], '静默时段要跟着配置走');
+
+    // 非法值回落默认，不能崩
+    const bad = resolvePetLinkConfig({ enabled: true, maxPerDay: -5, minIdleMs: Number.NaN });
+    assert.ok(bad.maxPerDay >= 0, '负数配额要夹住');
+    assert.ok(Number.isFinite(bad.minIdleMs), 'NaN 要回落默认');
+
+    // 默认值必须保守：默认关、默认不主动说
+    const d = resolvePetLinkConfig(undefined);
+    assert.equal(d.enabled, false, '**默认必须关**，用户没要求就不能碰桌面');
+    assert.equal(d.broadcastEnabled, false, '**默认不主动吐槽**');
+  });
+
+  await test('[LINK-PET] 窗口标题清洗：留文件名，不整段删路径', () => {
+    // 2026-11-29 实测踩的：早期写法把 `C:\Users\tce\项目计划.xlsx` 整段删掉，
+    // 剩下 ` - Excel`，后缀匹配要找 ` - `（带前导空格）匹配不上，输出 `- Excel`。
+    const cases: Array<[string, string]> = [
+      ['C:\\Users\\tce\\项目计划.xlsx - Excel', '项目计划'],
+      ['项目计划.xlsx - Excel', '项目计划'],
+      ['新标签页 - Google Chrome', '新标签页'],
+      ['D:\\dshgz\\cognition-engine - Visual Studio Code', 'cognition-engine'],
+      ['微信', '微信'],
+      ['', ''],
+      ['C:\\Windows\\System32\\cmd.exe', 'cmd'],
+      ['a.b.c - App', 'a.b'],
+    ];
+    for (const [input, want] of cases) {
+      assert.equal(cleanWindowTitle(input), want, `「${input}」应清洗成「${want}」`);
+    }
+  });
+
+  await test('[LINK-PET] 语感注入：没有语感时不覆盖原人设', () => {
+    // dsh-pet 的 recall 契约：返回 { system } 会覆盖，不返回保持原样。
+    // **空语感必须返回 undefined**，否则会把宠物人设整个清空。
+    assert.equal(buildVoiceOverlay('原人设', ''), undefined, '空语感不能返回空 system');
+    assert.equal(buildVoiceOverlay('原人设', '   '), undefined, '空白语感也不能覆盖');
+    const merged = buildVoiceOverlay('原人设', '别人说话的样子：其实延期发售…');
+    assert.ok(merged !== undefined, '有语感时要覆盖');
+    assert.ok(merged!.system.includes('原人设'), '**原人设必须保留**');
+    assert.ok(merged!.system.includes('其实延期发售'), '语感要拼进去');
+  });
+
+  await test('[LINK-PET] 用户自己的话走 trusted，不伪造点赞数', () => {
+    // VOICE_MIN_LIKES = 20 是按弹幕设计的。用户跟宠物说的话是一手语料，
+    // 没有点赞数。硬塞 likes:20 是往数据里写假值，改成显式 trusted。
+    const sample = '这个功能做完得先跑一遍看看输出对不对';
+    assert.equal(isVoiceWorthy(sample, 0).ok, false, '不带 trusted 时应被点赞门槛拒');
+    assert.equal(isVoiceWorthy(sample, 0, true).ok, true, '带 trusted 时应通过');
+
+    // 但其他质量检查照旧——trusted 不是免死金牌
+    assert.equal(isVoiceWorthy('好', 0, true).ok, false, '太短仍要拒');
+    const dirty = '你这个傻逼东西我真的是服了你了';
+    assert.equal(isVoiceWorthy(dirty, 0, true).ok, false, '攻击性用语仍要拒');
+  });
+
+  await test('[LINK-PET] 接线用的是验证过的接口', () => {
+    // 2026-11-29 连着踩了三个假设的错误：
+    //   ① `llm.generateText` —— LlmService 只有 stream()
+    //   ② `config.port` —— 没这个字段，端口要从 webServer.getOrigin() 拿
+    //   ③ `voice.add({ text, source })` —— 实际是 { text, from, likes }
+    const src = readFileSync('src/index.ts', 'utf8');
+    assert.ok(src.includes("ctx.get?.('petApi7340')"), '要接 dsh-pet 的 memory provider');
+    assert.ok(src.includes('broadcast'), '要让宠物说话');
+    assert.ok(src.includes('getOrigin'), '**端口只能从 webServer.getOrigin() 拿**');
+    assert.equal(src.includes('llm.generateText'), false, '**LlmService 没有 generateText**');
+    assert.ok(src.includes('llm.stream('), '要用 stream 收集文本');
+    assert.ok(src.includes('trusted: true'), '用户的话要走 trusted');
+  });
+
   /* ---------------------------------------------------------------- */
 
   console.log('');

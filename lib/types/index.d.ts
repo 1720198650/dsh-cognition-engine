@@ -12,6 +12,7 @@
  */
 import { TemporalMemoryStore } from './memory.ts';
 import type { TemporalFact } from './memory.ts';
+import { type PetLinkConfig } from './pet_link.ts';
 interface ToolHost {
     /**
      * 宿主 tools.register。
@@ -225,6 +226,21 @@ export interface CognitionConfig {
         deny?: string[];
         origin?: string;
     }>;
+    /**
+     * 跟 dsh-pet 的联动（LINK-PET）。**默认关**。
+     *
+     * ## 门控为什么全可配
+     *
+     * **When Should the Agent Speak?（TMLR）**：
+     * > `intervene iff the **expected benefit of acting exceeds the expected cost of
+     * > interrupting**`
+     * >
+     * > `a **miscalibrated one imposes interruptions the user never solicited**`
+     *
+     * 同一篇指出 `Liu et al. (2026a)` 是唯一实现「每用户时间阈值」的系统，
+     * 而且消融测过。**所以阈值不该写死在我代码里。**
+     */
+    petLink?: PetLinkConfig;
     /**
      * 是否开启「模型自己的 context 注记」（CTX-13）。**默认关闭**。
      *

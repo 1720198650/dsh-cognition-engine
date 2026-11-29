@@ -14,7 +14,24 @@ export declare const VOICE_MIN_CHARS = 12;
 export declare const VOICE_MAX_CHARS = 100;
 /** 点赞门槛：0 赞的样本大概率是灌水。 */
 export declare const VOICE_MIN_LIKES = 20;
-export declare function isVoiceWorthy(text: string, likes: number): {
+/**
+ * 收样前的质量筛。
+ *
+ * @param text 候选句子
+ * @param likes 点赞数（弹幕来源才有意义）
+ * @param trusted 一手语料（如用户本人说话）。**为真时跳过点赞门槛**，
+ *   其余质量检查照旧。
+ *
+ * **为什么要 trusted**（2026-11-29，LINK-PET）：`VOICE_MIN_LIKES = 20` 是按弹幕设计的
+ * ——从别人嘴里挑样本，得靠点赞数证明「这话值得学」。但用户自己跟宠物聊天说的话
+ * 是**一手语料**，它没有点赞数，也不该被弹幕的门槛卡。
+ *
+ * 早先的写法是硬塞 `likes: 20` 蒙过门槛，**那是往数据里写假值**，
+ * 以后统计「样本怎么来的」全是错的。改成显式标记来源可信度，`likes` 就诚实存 0。
+ *
+ * 这个判断是工程取舍（E3），不是论文结论。
+ */
+export declare function isVoiceWorthy(text: string, likes: number, trusted?: boolean): {
     ok: boolean;
     reason?: string;
 };
@@ -32,12 +49,16 @@ export declare class VoiceStore {
      * 收一条样本：先用 isVoiceWorthy 筛，再和已有样本去重（Dice ≥ 0.7 视为重复）。
      *
      * 返回是否收录与原因——被拒的原因要能说出来，不然用户不知道漏掉了什么。
+     *
+     * `trusted` 见 `isVoiceWorthy` 的说明：一手语料跳过点赞门槛，但 `likes` 原样存
+     * （用户的话就存 0，不伪造）。
      */
     add(input: {
         text: string;
         from: string;
         url?: string;
         likes: number;
+        trusted?: boolean;
     }): {
         added: boolean;
         reason?: string;

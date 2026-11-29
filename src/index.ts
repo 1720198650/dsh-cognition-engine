@@ -110,6 +110,14 @@ import {
 } from './ab_test.ts';
 import { checkTurn, renderViolationNotice, type Violation } from './self_check.ts';
 import {
+  resolvePetLinkConfig,
+  shouldBroadcast,
+  cleanWindowTitle,
+  buildVoiceOverlay,
+  buildChitchatPrompt,
+  type PetLinkConfig,
+} from './pet_link.ts';
+import {
   buildMirrorCases,
   computeGaps,
   formatReport,
@@ -408,6 +416,22 @@ export interface CognitionConfig {
    * 我们用种子文本当标识。
    */
   stanceSeed?: Array<{ kind: 'goal' | 'prefer' | 'forbid'; text: string; deny?: string[]; origin?: string }>;
+
+  /**
+   * 跟 dsh-pet 的联动（LINK-PET）。**默认关**。
+   *
+   * ## 门控为什么全可配
+   *
+   * **When Should the Agent Speak?（TMLR）**：
+   * > `intervene iff the **expected benefit of acting exceeds the expected cost of
+   * > interrupting**`
+   * >
+   * > `a **miscalibrated one imposes interruptions the user never solicited**`
+   *
+   * 同一篇指出 `Liu et al. (2026a)` 是唯一实现「每用户时间阈值」的系统，
+   * 而且消融测过。**所以阈值不该写死在我代码里。**
+   */
+  petLink?: PetLinkConfig;
   /**
    * 是否开启「模型自己的 context 注记」（CTX-13）。**默认关闭**。
    *
@@ -642,7 +666,7 @@ entityAggregation?: boolean | 'auto';
 type ResolvedConfig = Required<
   Omit<
     CognitionConfig,
-    'tasksFile' | 'stateFile' | 'playbookFile' | 'topicsFile' | 'personaFile' | 'lockToken' | 'llmProvider' | 'llmModel' | 'injectMode' | 'entityAggregation'
+    'tasksFile' | 'stateFile' | 'playbookFile' | 'topicsFile' | 'personaFile' | 'lockToken' | 'llmProvider' | 'llmModel' | 'injectMode' | 'entityAggregation' | 'petLink'
   >
 > & {
   tasksFile?: string;
@@ -1419,6 +1443,7 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
     const selection = host?.currentSelection?.();
     return { provider: selection?.provider ?? '', model: selection?.model ?? '' };
   };
+
 
   /**
    * 查询当前模型声明的推理档位，并缓存。
@@ -2357,6 +2382,234 @@ installToolGate();
 
   let disposed = false;
   const disposers: Array<() => void> = [];
+
+  // ── LINK-PET：跟 dsh-pet 联动 ──────────────────────────────────────
+  //
+  // 三件事：① 联动记忆/人格（recall 注入语感、capture 收语料）
+  //         ② 观察桌面（读活动窗口标题）③ 门控通过后让宠物吐槽
+  //
+  // **全程 fail-safe**：dsh-pet 没装、服务名变了、PowerShell 跑不了、
+  // 模型没配 —— 都只静默跳过，绝不影响主流程。
+  //
+  // 接口都是查过真实实现才写的（2026-11-29）：
+  //   - `petApi7340.memory.register({ id, recall, capture })`（dsh-pet/src/host/plugin/setup.ts）
+  //   - `POST /dsh-pet-7340/broadcast?pet=&text=`（dsh-pet/src/host/routes/interaction.ts）
+  //   - `webServer.getOrigin()` 拿端口（cordis_inspect_query 实测签名）
+  //   - `llm.stream({ messages })` 而不是 `generateText`（本文件 LlmService 只有 stream）
+  //   - `voice.add({ text, from, likes, trusted })`（用户的话没有点赞数，走 trusted）
+  const petLink = resolvePetLinkConfig((rawConfig as { petLink?: PetLinkConfig } | undefined)?.petLink);
+
+  /** 桌宠 API。拿不到 = 没装，静默跳过。 */
+  const petApi = ((): { memory?: { register?: (def: unknown) => (() => void) | void } } | undefined => {
+    try {
+      return ctx.get?.('petApi7340') as
+        | { memory?: { register?: (def: unknown) => (() => void) | void } }
+        | undefined;
+    } catch {
+      return undefined;
+    }
+  })();
+
+  if (petLink.enabled && petApi?.memory?.register !== undefined) {
+    // ① 联动记忆与人格
+    try {
+      const disposeProvider = petApi.memory.register({
+        id: 'cognition-engine',
+        // 对话前：把学到的语感拼进宠物人设
+        recall: (input: { system?: unknown }): { system: string } | undefined => {
+          if (!petLink.injectVoice) return undefined;
+          try {
+            const systemText = typeof input.system === 'string' ? input.system : '';
+            return buildVoiceOverlay(systemText, voice.render(320, 3));
+          } catch {
+            // 注入失败就当没注入，不能挡住宠物说话
+            return undefined;
+          }
+        },
+        // 落盘后：把这轮用户说的话收进语料库
+        capture: (input: { userText?: unknown }): void => {
+          if (!petLink.captureEnabled) return;
+          try {
+            const text = typeof input.userText === 'string' ? input.userText : '';
+            // `trusted: true` 跳过弹幕点赞门槛——用户自己说的是二手语料里最好的那种。
+            // 被拒原因不抛错，只记日志（太短/太长/重复都是正常情况）。
+            const result = voice.add({ text, from: 'pet-chat', likes: 0, trusted: true });
+            if (result.added) {
+              ctx.logger?.info?.(`cognition-engine: 从宠物对话收了一条语感样本`);
+            }
+          } catch {
+            // 收语料失败不影响对话
+          }
+        },
+      });
+      if (typeof disposeProvider === 'function') disposers.push(disposeProvider);
+      ctx.logger?.info?.('cognition-engine: 已接管 dsh-pet 的记忆后端');
+    } catch (error) {
+      ctx.logger?.warn?.(`cognition-engine: 注册 dsh-pet 记忆后端失败 ${messageOf(error)}`);
+    }
+  }
+
+  // ② 观察桌面 + ③ 门控后吐槽
+  let lastPetWindow = '';
+  let petWindowChangedAt = Date.now();
+  let lastPetBroadcastAt = 0;
+  let petBroadcastsToday = 0;
+  let petBroadcastDay = new Date().toDateString();
+  let petObserveBusy = false;
+
+  /**
+   * 读当前活动窗口标题（PowerShell + user32.dll）。
+   *
+   * **不截图**：贵一个数量级，且涉隐私。窗口标题够判断「在干什么」了——
+   * 这也是 Coco（arXiv:2611.13457）的做法：把高频观察压成紧凑结构化表示。
+   */
+  const readActiveWindow = async (): Promise<string> => {
+    try {
+      const { execFile } = await import('node:child_process');
+      const script = [
+        'Add-Type -TypeDefinition @"',
+        'using System;',
+        'using System.Runtime.InteropServices;',
+        'using System.Text;',
+        'public class CogWin {',
+        '  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();',
+        '  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int c);',
+        '}',
+        '"@',
+        '$h = [CogWin]::GetForegroundWindow()',
+        '$sb = New-Object System.Text.StringBuilder 256',
+        '[CogWin]::GetWindowText($h, $sb, 256) | Out-Null',
+        '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+        '$sb.ToString()',
+      ].join('\n');
+      return await new Promise<string>((resolve) => {
+        try {
+          execFile(
+            'powershell.exe',
+            ['-NoProfile', '-NonInteractive', '-Command', script],
+            { timeout: 8_000, windowsHide: true, encoding: 'utf8' },
+            (error, stdout) => resolve(error ? '' : String(stdout ?? '').trim()),
+          );
+        } catch {
+          resolve('');
+        }
+      });
+    } catch {
+      return '';
+    }
+  };
+
+  /** 让宠物说一句。走 `POST /dsh-pet-7340/broadcast`（第三方投喂，不生成）。 */
+  const broadcastToPet = async (text: string): Promise<boolean> => {
+    try {
+      const webServer = ctx.get?.('webServer') as { getOrigin?: () => string } | undefined;
+      const origin = webServer?.getOrigin?.();
+      if (typeof origin !== 'string' || origin.length === 0) return false;
+      const url =
+        `${origin}/dsh-pet-7340/broadcast` +
+        `?pet=${encodeURIComponent(petLink.petId)}` +
+        `&text=${encodeURIComponent(text)}`;
+      const res = await fetch(url, { method: 'POST' });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  };
+
+  /** 生成一句吐槽。失败返回空串——宁可不说话，也不说半截。 */
+  const petChitchat = async (windowTitle: string): Promise<string> => {
+    try {
+      const model = resolveModel();
+      if (model.provider.length === 0 || model.model.length === 0) return '';
+      const llm = ctx.get?.('llm') as LlmService | undefined;
+      if (llm === undefined || typeof llm.stream !== 'function') return '';
+      let text = '';
+      for await (const chunk of llm.stream({
+        provider: model.provider,
+        model: model.model,
+        maxTokens: 120,
+        // 一句话要 20 秒还没出来就别说了，气泡早就不合语境了
+        signal: AbortSignal.timeout(20_000),
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: buildChitchatPrompt(windowTitle) }] },
+        ],
+      })) {
+        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text;
+        if (text.length > 200) break;
+      }
+      const clean = text.replace(/\s+/g, ' ').trim();
+      return clean.length > 60 ? clean.slice(0, 58) + '…' : clean;
+    } catch {
+      return '';
+    }
+  };
+
+  /** 一拍：读窗口 → 门控 → 也许说一句。 */
+  const petObserveOnce = async (): Promise<void> => {
+    if (petObserveBusy) return;
+    petObserveBusy = true;
+    try {
+      const now = Date.now();
+      const current = cleanWindowTitle(await readActiveWindow());
+
+      // 窗口变了就重置「停了多久」的起点
+      if (current !== lastPetWindow) {
+        lastPetWindow = current;
+        petWindowChangedAt = now;
+      }
+
+      // 跨天重置配额
+      const today = new Date(now).toDateString();
+      if (today !== petBroadcastDay) {
+        petBroadcastDay = today;
+        petBroadcastsToday = 0;
+      }
+
+      const decision = shouldBroadcast({
+        now,
+        window: current,
+        lastWindow: lastPetWindow,
+        windowChangedAt: petWindowChangedAt,
+        lastBroadcastAt: lastPetBroadcastAt,
+        broadcastsToday: petBroadcastsToday,
+        config: petLink,
+      });
+      if (!decision.ok) return;
+
+      // **通过了门控才调模型**——这句话是花钱的地方，不能放在门控前
+      const text = await petChitchat(current);
+      if (text.length === 0) return;
+      if (!(await broadcastToPet(text))) return;
+
+      lastPetBroadcastAt = now;
+      petBroadcastsToday += 1;
+      audit.append({
+        op: 'pet-link.broadcast',
+        subject: current.slice(0, 60),
+        detail: text.slice(0, 120),
+        origin: 'pet_link',
+      });
+      ctx.logger?.info?.(`cognition-engine: 宠物吐槽了「${text.slice(0, 40)}」`);
+    } catch (error) {
+      ctx.logger?.warn?.(`cognition-engine: 桌面观察失败 ${messageOf(error)}`);
+    } finally {
+      petObserveBusy = false;
+    }
+  };
+
+  if (petLink.enabled && petLink.broadcastEnabled) {
+    const timer = setInterval(() => {
+      void petObserveOnce();
+    }, petLink.observeIntervalMs);
+    // `unref` 让定时器不阻止进程退出
+    (timer as unknown as { unref?: () => void }).unref?.();
+    disposers.push(() => clearInterval(timer));
+    ctx.logger?.info?.(
+      `cognition-engine: 桌面观察已启动（每 ${Math.round(petLink.observeIntervalMs / 1000)} 秒，` +
+        `一天最多 ${petLink.maxPerDay} 次，窗口停 ${Math.round(petLink.minIdleMs / 60_000)} 分钟才说）`,
+    );
+  }
+  // ── LINK-PET 结束 ─────────────────────────────────────────────────
 
   /**
    * 计算「本轮注入到系统提示的上下文」。

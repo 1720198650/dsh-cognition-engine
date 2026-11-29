@@ -1,0 +1,64 @@
+feat(LINK-PET): 跟 dsh-pet 联动——观察桌面、门控吐槽、收语料
+
+## 四项要求，三条能在插件侧做，一条要 dsh-pet 配合
+
+1. **观察桌面 + 真实吐槽** ✅ 插件读活动窗口标题 → 门控 → `POST /dsh-pet-7340/broadcast`
+2. **常驻输入框** ❌ 这是 dsh-pet 的 UI，归 M14 做自己的 shell.overlay
+3. **联动记忆/人格** ✅ `petApi7340.memory.register({ recall, capture })`
+4. **论文支撑** ✅ 见下
+
+## 接口都是查过真实实现才写的
+
+2026-11-29 连着踩了三个「我以为有」的错误，都改过来了：
+
+| 我以为 | 实际 |
+|---|---|
+| `llm.generateText()` | **LlmService 只有 `stream()`** |
+| `config.port` | 没这个字段，端口要从 **`webServer.getOrigin()`** 拿 |
+| `voice.add({ text, source })` | 实际是 **`{ text, from, likes }`** |
+
+真实接口来源：
+- `petApi7340.memory.register` — dsh-pet/src/host/plugin/setup.ts:220
+- `POST /dsh-pet-7340/broadcast` — dsh-pet/src/host/routes/interaction.ts:109
+- `webServer.getOrigin(): string` — cordis_inspect_query 实测
+- petId = `main` — 从 ~/.dsh/dsh-pet/memory.json 的 `main.main` 结构确认
+
+## 门控全可配（用户明确要求）
+
+`PetLinkConfig` 九项全可改：enabled / broadcastEnabled / maxPerDay /
+minIdleMs / sameWindowCooldownMs / quietHours / observeIntervalMs /
+captureEnabled / injectVoice / petId。
+
+**默认 shut up**：enabled=false、broadcastEnabled=false。
+默认值：一天 3 次 / 窗口停 10 分钟 / 同窗口冷却 1 小时 / 静默 23:00-08:00。
+
+依据 **When Should the Agent Speak?（TMLR）**：
+  `intervene iff the expected benefit of acting exceeds the expected cost of interrupting`
+  `a miscalibrated one imposes interruptions the user never solicited`
+同一篇指出 Liu et al. (2026a) 是唯一实现「每用户时间阈值」的系统——**所以阈值不该写死**。
+
+架构照 **Coco（arXiv:2611.13457）**：
+  `Observer Agent monitors desktop activity` → `compact structured representations`
+  → `predict whether proactive assistance would be valuable`
+
+**不截图**：贵一个数量级且涉隐私，窗口标题够用。
+
+## 顺带修 voice.add 的假数据问题
+
+`VOICE_MIN_LIKES = 20` 是按弹幕设计的。用户自己跟宠物说的话没有点赞数，
+硬塞 `likes: 20` 是**往数据里写假值**。改成显式 `trusted: true` 跳过点赞门槛，
+`likes` 诚实存 0，其余质量检查（长度/攻击性/纯表情/去重）照旧。
+
+## 测试（668 全过，新增 6 条）
+
+门控六种情形 / 配置可自由设置 + 默认必须关 / 窗口标题清洗 8 个用例 /
+空语感不覆盖人设 / trusted 不伪造点赞 / 接线接口钉死
+
+## 诚实边界
+
+- **要重启才生效**（已 deploy，23:01）
+- **`recall`/`capture` 这条链没有运行时验证过**——要等重启后真跟宠物聊一句，
+  看语感库有没有新增样本
+- **`/broadcast` 没验证过**——要等门控真放行一次才知道宠物会不会说话
+- **需要配 `petLink.enabled = true` 才动**，默认完全不动
+- 之前的对话（"可爱内"→"谢谢你夸我"）**不会补收**，capture 只对注册之后的生效

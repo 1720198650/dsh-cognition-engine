@@ -45,11 +45,32 @@ const CHEER_ONLY = /^(支持|加油|沙发|前排|第一|打卡|签到|马克|�
 /** 脏话与攻击：这类句子学了会让输出变脏，直接扔 */
 const ABUSIVE = /(傻逼|煞笔|脑残|智障|尼玛|你妈|妈的|操你|草你|滚你|去死|我tm|特么|wtm|nmsl)/i;
 
-export function isVoiceWorthy(text: string, likes: number): { ok: boolean; reason?: string } {
+/**
+ * 收样前的质量筛。
+ *
+ * @param text 候选句子
+ * @param likes 点赞数（弹幕来源才有意义）
+ * @param trusted 一手语料（如用户本人说话）。**为真时跳过点赞门槛**，
+ *   其余质量检查照旧。
+ *
+ * **为什么要 trusted**（2026-11-29，LINK-PET）：`VOICE_MIN_LIKES = 20` 是按弹幕设计的
+ * ——从别人嘴里挑样本，得靠点赞数证明「这话值得学」。但用户自己跟宠物聊天说的话
+ * 是**一手语料**，它没有点赞数，也不该被弹幕的门槛卡。
+ *
+ * 早先的写法是硬塞 `likes: 20` 蒙过门槛，**那是往数据里写假值**，
+ * 以后统计「样本怎么来的」全是错的。改成显式标记来源可信度，`likes` 就诚实存 0。
+ *
+ * 这个判断是工程取舍（E3），不是论文结论。
+ */
+export function isVoiceWorthy(
+  text: string,
+  likes: number,
+  trusted = false,
+): { ok: boolean; reason?: string } {
   const clean = text.replace(/\s+/g, ' ').trim();
   if (clean.length < VOICE_MIN_CHARS) return { ok: false, reason: '太短' };
   if (clean.length > VOICE_MAX_CHARS) return { ok: false, reason: '太长（像文章不像说话）' };
-  if (likes < VOICE_MIN_LIKES) return { ok: false, reason: '点赞太少' };
+  if (!trusted && likes < VOICE_MIN_LIKES) return { ok: false, reason: '点赞太少' };
   if (CHEER_ONLY.test(clean)) return { ok: false, reason: '纯应援' };
   if (ABUSIVE.test(clean)) return { ok: false, reason: '含攻击性用语' };
   // 表情占位符超过 1/3 长度 → 基本是刷梗
@@ -113,10 +134,19 @@ export class VoiceStore {
    * 收一条样本：先用 isVoiceWorthy 筛，再和已有样本去重（Dice ≥ 0.7 视为重复）。
    *
    * 返回是否收录与原因——被拒的原因要能说出来，不然用户不知道漏掉了什么。
+   *
+   * `trusted` 见 `isVoiceWorthy` 的说明：一手语料跳过点赞门槛，但 `likes` 原样存
+   * （用户的话就存 0，不伪造）。
    */
-  add(input: { text: string; from: string; url?: string; likes: number }): { added: boolean; reason?: string } {
+  add(input: {
+    text: string;
+    from: string;
+    url?: string;
+    likes: number;
+    trusted?: boolean;
+  }): { added: boolean; reason?: string } {
     const text = input.text.replace(/\s+/g, ' ').trim();
-    const worthy = isVoiceWorthy(text, input.likes);
+    const worthy = isVoiceWorthy(text, input.likes, input.trusted === true);
     if (!worthy.ok) return { added: false, reason: worthy.reason };
     const data = this.load();
     for (const sample of data.samples) {

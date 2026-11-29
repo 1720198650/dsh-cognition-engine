@@ -1,0 +1,177 @@
+/**
+ * src/pet_link.ts — 跟 dsh-pet 的联动（LINK-PET）
+ *
+ * # 三个能力
+ *
+ * 1. **观察桌面**：读活动窗口标题，知道你在干什么
+ * 2. **主动吐槽**：通过 `POST /dsh-pet-7340/broadcast` 让宠物说一句话
+ * 3. **联动机记忆/人格**：`memory.register({ recall, capture })`
+ *
+ * # 为什么门控必须可配
+ *
+ * **When Should the Agent Speak?（TMLR）**：
+ * > `intervene iff the **expected benefit of acting exceeds the expected cost of
+ * > interrupting**`
+ * >
+ * > `**Proactivity relocates a decision.** A system that chooses when to speak
+ * > **exercises judgment over the user's attention**, and a **miscalibrated one
+ * > imposes interruptions the user never solicited**.`
+ *
+ * 同一篇还指出：**`Liu et al. (2026a)` 是唯一实现了「每用户时间阈值」的系统**，
+ * 而且它还把这个阈值消融测过。
+ *
+ * **所以阈值不能由我定，必须你能改。** 本模块只提供默认值和判定函数，
+ * 所有阈值走 `PetLinkConfig`。
+ *
+ * # 架构照 Coco（arXiv:2611.13457）
+ *
+ * > `**Observer Agent** that monitors desktop activity` →
+ * > `transforms **high-frequency desktop observations** into **compact structured
+ * > representations**` → `predict whether **proactive assistance would be valuable**`
+ *
+ * 对应到本模块：**观察窗口标题 → 压成哈希/短名 → 门控判定 → 说或不说**。
+ * **不截图**（贵一个数量级，且涉隐私）。
+ */
+/**
+ * 联动配置。**每一项都可以改**，默认值只是起点。
+ *
+ * 依据 TMLR：阈值是「对用户注意力的判断」，校准错了就是强加打断，
+ * 所以没有理由把它写死在我的代码里。
+ */
+export interface PetLinkConfig {
+    /** 总开关。关掉 = 完全不碰桌面也不注册 provider。 */
+    enabled?: boolean;
+    /** 允许**主动**吐槽（`/broadcast`）。关掉后仍然能被动对话。 */
+    broadcastEnabled?: boolean;
+    /** 一天最多主动说几次。0 = 不主动说。 */
+    maxPerDay?: number;
+    /** 活动窗口要停多久才「值得说」（毫秒）。 */
+    minIdleMs?: number;
+    /** 同一窗口冷却多久之后才可能再说（毫秒）。 */
+    sameWindowCooldownMs?: number;
+    /**
+     * 静默时段 `[起, 止)`，24 小时制。
+     *
+     * 跨零点写法：`[23, 8]` = 23:00 到次日 08:00。
+     * `undefined` = 没有静默时段。
+     */
+    quietHours?: [number, number];
+    /** 观察窗口的间隔（毫秒）。 */
+    observeIntervalMs?: number;
+    /** 允许通过 `capture` 收语料。 */
+    captureEnabled?: boolean;
+    /** 允许通过 `recall` 向宠物人设注入语感。 */
+    injectVoice?: boolean;
+    /**
+     * 要联动的宠物 id。默认 `'main'`。
+     *
+     * 从 `~/.dsh/dsh-pet/memory.json` 的结构 `{ "<entry>": { "<petId>": {...} } }`
+     * 实测确认：默认那只是 `main.main`。多开宠物时改这里。
+     */
+    petId?: string;
+}
+/** 配置解析后的形状（全部必填）。 */
+export interface ResolvedPetLinkConfig {
+    enabled: boolean;
+    broadcastEnabled: boolean;
+    maxPerDay: number;
+    minIdleMs: number;
+    sameWindowCooldownMs: number;
+    quietHours: [number, number] | undefined;
+    observeIntervalMs: number;
+    captureEnabled: boolean;
+    injectVoice: boolean;
+    petId: string;
+}
+/** 默认值。**保守**：宁可少说，不要烦人。 */
+export declare const PET_LINK_DEFAULTS: {
+    readonly enabled: false;
+    readonly broadcastEnabled: false;
+    readonly maxPerDay: 3;
+    readonly minIdleMs: number;
+    readonly sameWindowCooldownMs: number;
+    readonly quietHours: [number, number];
+    readonly observeIntervalMs: 60000;
+    readonly captureEnabled: true;
+    readonly injectVoice: true;
+    readonly petId: "main";
+};
+/** 把用户配置归一化成全部必填的形状。非法值回落默认。 */
+export declare function resolvePetLinkConfig(raw: PetLinkConfig | undefined): ResolvedPetLinkConfig;
+/** 门控输入。 */
+export interface GateInput {
+    /** 当前时间（毫秒） */
+    now: number;
+    /** 当前活动窗口标题（已裁剪） */
+    window: string;
+    /** 上一次看到的活动窗口 */
+    lastWindow: string;
+    /** 上次窗口变化的时刻 */
+    windowChangedAt: number;
+    /** 上次主动说话的时刻（0 = 从没说过） */
+    lastBroadcastAt: number;
+    /** 今天已经说了几次 */
+    broadcastsToday: number;
+    config: ResolvedPetLinkConfig;
+}
+/** 门控判定结果。 */
+export interface GateDecision {
+    /** 说还是不说 */
+    ok: boolean;
+    /**
+     * 不说的原因（人话）。
+     *
+     * **这个是给用户看的**——不解释的门控等于黑箱，
+     * 用户会怀疑「它怎么不说话了」或者「它怎么又说话」。
+     */
+    reason: string;
+}
+/**
+ * 判断「现在该不该主动说一句」。
+ *
+ * **纯函数**：只算，不动状态。调用方负责更新 `lastBroadcastAt` 等。
+ *
+ * 判定顺序（先到先拒）：
+ * 1. 总开关 → 2. 主动开关 → 3. 静默时段 → 4. 窗口为空 → 5. 窗口刚变（还在动）
+ * → 6. 停够久了吗 → 7. 同窗口冷却 → 8. 今日配额
+ */
+export declare function shouldBroadcast(input: GateInput): GateDecision;
+/** 标题最长留多少字（喂给模型用，太长没用）。 */
+export declare const WINDOW_TITLE_CAP = 80;
+/**
+ * 把活动窗口标题清洗成「能给人看的短名」。
+ *
+ * **为什么需要**：Windows 标题里常带文档路径、用户名、未保存标记，
+ * 例如 `项目计划.xlsx - Excel`、`C:\Users\某某\项目计划.xlsx - 记事本`。
+ * 原样喂给模型会泄露路径，也没必要。
+ *
+ * 规则（顺序不能乱）：
+ * 1. 路径 → **只留文件名**（不是整段删掉）
+ * 2. 去 ` - 应用名` 后缀
+ * 3. 去扩展名（只去最后一个 `.xxx`）
+ * 4. 压空白、截断
+ *
+ * **第 1 步为什么是「留文件名」而不是「删整段」**（2026-11-29 实测踩的）：
+ * 早期写法把 `C:\Users\tce\项目计划.xlsx` 整段删掉，剩下 ` - Excel`，
+ * 而后缀匹配要找 ` - `（带前导空格），`- Excel` 匹配不上，最后输出 `- Excel`。
+ */
+export declare function cleanWindowTitle(raw: string): string;
+/**
+ * 把语感段拼进宠物的人设。
+ *
+ * **依据 `dsh-pet` 的 `recall` 契约**：返回 `{ system }` 会覆盖原人设，
+ * 不返回就保持原样。**只在有语感时才返回**，否则返回 `undefined`
+ * 让原路径继续。
+ */
+export declare function buildVoiceOverlay(system: string, voice: string): {
+    system: string;
+} | undefined;
+/**
+ * 构造「看一眼桌面说句话」的提示词。
+ *
+ * **约束写死在提示词里**：
+ * - 一句话，不超过 40 字（气泡显示不下）
+ * - 说人话，不要「检测到您正在」这种机器腔
+ * - 不确定就不要编（TMLR 的「校准」要求）
+ */
+export declare function buildChitchatPrompt(window: string): string;
