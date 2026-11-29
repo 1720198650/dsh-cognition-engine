@@ -1,0 +1,100 @@
+feat(UNIFY-02): 人格双时态 as-of 查询 + origin 改结构化 links
+
+## 历史侧支撑（双时态）
+
+**Zenodo（双时态定义）**：
+  `a **valid-time interval** (when the assertion **held in the world**) and a
+   **transaction-time interval** (when the **system knew** it)`
+
+**BiTemporal RDF（MDPI）**：
+  `It supports both valid time and transaction time to enable operators analogous to
+   **temporal as-of and change-oriented queries**`
+  `Each resource carries both a valid-time interval and a transaction-time interval,
+   representing its **real-world existence** and its **recorded history within the system**`
+
+**TSUBASA（arXiv:2604.07894）**：
+  `"The user **previously preferred X, but as of [Date], prefers Y**"`
+
+**Bland AI / CustomGPT（项目）**：
+  `List Persona Versions ... Returns the **version history of an agent's persona**`
+  状态 production / draft / archived
+
+**EvoArena**：`preference-evolution chains`
+**History Based Logic（期刊）**：`how preferences can dynamically be updated`
+
+## 网络侧支撑（links）
+
+**sci-rag-kit ADR（项目）**：
+  `A reference to a paper nobody ingested is **not a graph edge, it is a dangling
+   pointer**, and **the corpus should not carry pointers it cannot resolve**`
+
+**ai-memory（项目）**：
+  `**validate_citation) rejects bare strings**; callers must use one of the typed schemes`
+
+**ai-memory-mcp（Persona-as-artifact）**：
+  `A **Persona** is ... synthesised from a cluster of MemoryKind::Reflection rows`
+  `The substrate writes one **derived_from memory_link edge** per source reflection so
+   the KG walker can follow the **Persona → Reflection → Observation chain end-to-end**`
+
+**Provenance-Carrying Retrieval（Zenodo）**：
+  `**Provenance must be a gate, never a score**`
+  `**Provenance is an admission predicate, not a weighted input to a ranking function.**`
+
+**Lambda（NeurIPS 2024）**：`dangling entities` 会污染对齐
+
+## 实现
+
+### 1. 人格双时态（as-of 查询）
+
+src/persona.ts
+  asOf(at)         **任意时刻的人格是什么样**
+  changePoints()   人格变过哪些次（change-oriented 查询）
+
+算法：history 每条存的是「改动前」快照（before）。
+  找 `at > 查询时刻` 的**第一条**改动，它的 before 就是那一刻的状态；
+  找不到（查询时刻在最后一次之后）→ 当前值。
+
+实测：
+  asOf(500)  = "第一版人格"  ✅
+  asOf(2500) = "第二版人格"  ✅
+  asOf(9999) = "第三版人格"  ✅
+
+**⚠️ 诚实：我们只有 transaction time，没有独立 valid time**
+  人格的「什么时候生效」就是「什么时候被记录」。两者合一是简化。
+  真双时态要能表达「这条规则从 11-20 起生效、但 11-25 才知道」这种错位，做不到。
+  这条写在代码注释里，也用测试钉住了。
+
+### 2. origin 字符串 → 结构化 links
+
+src/stance.ts
+  StanceLink { kind: 'rule'|'fact'|'source'|'persona', id, note? }
+  StanceItem.links?
+  validateLinks(links, exists) → { valid, dangling }
+  normalizeLinks(raw)         去重 / 剔非法 kind / 限 10 条
+
+**origin 保留**（人读的），新增 links（机器校验的）。
+
+src/index.ts
+  resolveStanceLink：fact→memory.get / rule→playbook.get / source→sources.get
+  **persona → 恒 true**（人格块是整块文本，没有条目 id，**校验不了**）
+  /stance/add 和 /stance/update 支持 links，**悬空的会返回给调用方**（不默默丢）
+
+**只存能解析的链接**——sci-rag-kit 说不该保留悬空指针。
+
+## 测试（621 全过，新增 8 条）
+
+  **asOf 三个时刻**（最初/中间/当前）/ 没文件返回 undefined /
+  changePoints / **normalizeLinks 去重剔非法** /
+  **validateLinks valid/dangling 分开** / resolver 抛错不崩 /
+  add/update 的 links 也是 PATCH 语义（空数组清空）/
+  **[诚实] 源码必须写明「只有 transaction time」**
+
+## 诚实边界
+
+- **不是真双时态**：只有 transaction time，没有独立 valid time
+- **persona 类链接校验不了**（恒返回 true）——用了这类链接不会有 dangling 报告，
+  但不代表它真的存在
+- **/stance/add 和 /stance/update 的路由改动没做真实调用验证**（要重启才生效）
+- **links 只校验「存在」，不校验「内容是否对得上」**——指向一条不相关的记忆也算 valid
+- **改 links 不改 createdAt**，所以「这条立场什么时候加的」和「什么时候加的来源」是两回事
+- **没有前端**：asOf / changePoints / links 都只能通过 API 调

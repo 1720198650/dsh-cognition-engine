@@ -18,6 +18,55 @@ import { dirname } from 'node:path';
 
 export type StanceKind = 'goal' | 'prefer' | 'forbid';
 
+/**
+ * 结构化链接（UNIFY-02）：这条立场/人格是从哪来的。
+ *
+ * ## 为什么不能只靠 `origin` 字符串
+ *
+ * **sci-rag-kit ADR（项目）**：
+ * > `A reference to a paper nobody ingested is **not a graph edge, it is a dangling
+ * > pointer**, and **the corpus should not carry pointers it cannot resolve**.`
+ *
+ * **ai-memory（项目）**：
+ * > `**validate_citation) rejects bare strings**; callers must use one of the typed
+ * > schemes.`
+ *
+ * 现在的 `origin: '准则 ctxt-00003'` 是**裸字符串**——
+ * 既查不出 ctxt-00003 还在不在，也聚不出「这条准则被多少立场引用过」。
+ *
+ * ## 跟 ai-memory-mcp 的做法对齐
+ *
+ * > `A **Persona** is a curator-generated Markdown profile of an entity, synthesised
+ * > from a cluster of MemoryKind::Reflection rows`
+ * >
+ * > `The substrate writes one `derived_from` `memory_link` edge per source reflection
+ * > so the KG walker can follow the **Persona → Reflection → Observation chain
+ * > end-to-end**.`
+ *
+ * 我们也想能走这条链：立场 → 准则 → 用户原话。
+ */
+export interface StanceLink {
+  /**
+   * 指向什么东西：
+   * - `rule`：工作准则（`ctxt-*` / `LRN-*` 这类 id）
+   * - `fact`：一条记忆（`mem-*`）
+   * - `source`：资料库里的资料（`src-*`）
+   * - `persona`：人格块里的条目
+   */
+  kind: 'rule' | 'fact' | 'source' | 'persona';
+  /** 目标 id（如 `ctxt-00003` / `mem-7-249d46` / `src-35`） */
+  id: string;
+  /** 可选备注（人看的，不参与校验） */
+  note?: string;
+}
+
+/** 校验结果：能解析的 / 悬空的。 */
+export interface LinkCheck {
+  valid: StanceLink[];
+  /** 解析不到的——**不该留着**，sci-rag-kit 明确说「语料库不该带解析不了的指针」 */
+  dangling: StanceLink[];
+}
+
 export interface StanceItem {
   id: string;
   kind: StanceKind;
@@ -30,6 +79,13 @@ export interface StanceItem {
   active: boolean;
   /** 从哪来的：用户原话 / 已有准则 id / 人工 */
   origin: string;
+  /**
+   * 结构化链接（UNIFY-02）。**`origin` 保留是因为它是人读的**，
+   * 但机器要能校验就得靠这个。
+   *
+   * 为空表示「来源不明」——不是错误，但没法追溯。
+   */
+  links?: StanceLink[];
   createdAt: number;
   updatedAt: number;
 }
@@ -57,6 +113,74 @@ interface StanceFile {
    * - 新版本加种子 B → B 不在 → **种** ✅
    */
   seededTexts?: string[];
+}
+
+/**
+ * 校验一组链接：哪些能解析、哪些悬空（UNIFY-02）。
+ *
+ * **sci-rag-kit ADR（项目）**：
+ * > `the corpus should not carry pointers it cannot resolve`
+ *
+ * **Provenance-Carrying Retrieval（Zenodo）**：
+ * > `**Provenance must be a gate, never a score**`
+ * >
+ * > `**Provenance is an admission predicate, not a weighted input to a ranking
+ * > function.**`
+ *
+ * 所以这里**只是准入门槛**：能解析的留下，解析不了的挑出来让调用方处理。
+ * 不做「按溯源质量打分」——那是把 gate 当 score，明确被点名反对。
+ *
+ * @param links 要校验的链接
+ * @param exists 解析器：告诉你「这个 kind 的这个 id 还在不在」
+ */
+export function validateLinks(
+  links: readonly StanceLink[],
+  exists: (kind: StanceLink['kind'], id: string) => boolean,
+): LinkCheck {
+  const valid: StanceLink[] = [];
+  const dangling: StanceLink[] = [];
+  for (const link of links) {
+    const id = link.id.trim();
+    if (id.length === 0) {
+      dangling.push(link);
+      continue;
+    }
+    let ok = false;
+    try {
+      ok = exists(link.kind, id);
+    } catch {
+      ok = false; // 解析器自己抛错也当解析不了
+    }
+    (ok ? valid : dangling).push(link);
+  }
+  return { valid, dangling };
+}
+
+/** 把链接数组规范化：去空、去重、限制条数。 */
+export function normalizeLinks(input: unknown): StanceLink[] | undefined {
+  if (!Array.isArray(input)) return undefined;
+  const out: StanceLink[] = [];
+  const seen = new Set<string>();
+  for (const item of input) {
+    if (typeof item !== 'object' || item === null) continue;
+    const rec = item as Record<string, unknown>;
+    const kind = rec['kind'];
+    const id = rec['id'];
+    if (typeof id !== 'string' || id.trim().length === 0) continue;
+    if (kind !== 'rule' && kind !== 'fact' && kind !== 'source' && kind !== 'persona') continue;
+    const key = kind + ':' + id.trim();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      kind,
+      id: id.trim(),
+      ...(typeof rec['note'] === 'string' && rec['note'].trim().length > 0
+        ? { note: rec['note'].trim().slice(0, 100) }
+        : {}),
+    });
+    if (out.length >= 10) break; // 一条立场不需要指向十个来源
+  }
+  return out.length === 0 ? undefined : out;
 }
 
 export class StanceStore {
@@ -140,7 +264,14 @@ export class StanceStore {
     return { seeded, skipped: seeded === 0 };
   }
 
-  add(input: { kind: StanceKind; text: string; deny?: string[]; origin?: string }): StanceItem {
+  add(input: {
+    kind: StanceKind;
+    text: string;
+    deny?: string[];
+    origin?: string;
+    /** UNIFY-02：结构化来源（origin 是人读的，这个是机器校验的） */
+    links?: StanceLink[];
+  }): StanceItem {
     const text = input.text.trim();
     if (text.length < 4) throw new Error('判据太短（至少 4 字）');
     const data = this.load();
@@ -154,6 +285,7 @@ export class StanceStore {
       ...(input.deny === undefined ? {} : { deny: input.deny.map((word) => word.trim()).filter((word) => word.length > 0) }),
       active: true,
       origin: input.origin ?? 'user',
+      ...(input.links === undefined || input.links.length === 0 ? {} : { links: input.links }),
       createdAt: now,
       updatedAt: now,
     };
@@ -214,6 +346,8 @@ export class StanceStore {
       deny?: string[];
       origin?: string;
       active?: boolean;
+      /** UNIFY-02：传空数组 = 清空；不传 = 不改 */
+      links?: StanceLink[];
     },
   ): StanceItem | undefined {
     const data = this.load();
@@ -251,6 +385,13 @@ export class StanceStore {
 
     if ('active' in patch && patch.active !== undefined) {
       next.active = patch.active;
+    }
+
+    if ('links' in patch) {
+      // 跟 deny 一样：**显式传空数组 = 清空**；不传 = 不改
+      const links = patch.links ?? [];
+      if (links.length === 0) delete next.links;
+      else next.links = links;
     }
 
     next.updatedAt = this.clock();

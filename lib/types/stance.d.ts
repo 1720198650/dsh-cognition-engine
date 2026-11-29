@@ -1,4 +1,51 @@
 export type StanceKind = 'goal' | 'prefer' | 'forbid';
+/**
+ * 结构化链接（UNIFY-02）：这条立场/人格是从哪来的。
+ *
+ * ## 为什么不能只靠 `origin` 字符串
+ *
+ * **sci-rag-kit ADR（项目）**：
+ * > `A reference to a paper nobody ingested is **not a graph edge, it is a dangling
+ * > pointer**, and **the corpus should not carry pointers it cannot resolve**.`
+ *
+ * **ai-memory（项目）**：
+ * > `**validate_citation) rejects bare strings**; callers must use one of the typed
+ * > schemes.`
+ *
+ * 现在的 `origin: '准则 ctxt-00003'` 是**裸字符串**——
+ * 既查不出 ctxt-00003 还在不在，也聚不出「这条准则被多少立场引用过」。
+ *
+ * ## 跟 ai-memory-mcp 的做法对齐
+ *
+ * > `A **Persona** is a curator-generated Markdown profile of an entity, synthesised
+ * > from a cluster of MemoryKind::Reflection rows`
+ * >
+ * > `The substrate writes one `derived_from` `memory_link` edge per source reflection
+ * > so the KG walker can follow the **Persona → Reflection → Observation chain
+ * > end-to-end**.`
+ *
+ * 我们也想能走这条链：立场 → 准则 → 用户原话。
+ */
+export interface StanceLink {
+    /**
+     * 指向什么东西：
+     * - `rule`：工作准则（`ctxt-*` / `LRN-*` 这类 id）
+     * - `fact`：一条记忆（`mem-*`）
+     * - `source`：资料库里的资料（`src-*`）
+     * - `persona`：人格块里的条目
+     */
+    kind: 'rule' | 'fact' | 'source' | 'persona';
+    /** 目标 id（如 `ctxt-00003` / `mem-7-249d46` / `src-35`） */
+    id: string;
+    /** 可选备注（人看的，不参与校验） */
+    note?: string;
+}
+/** 校验结果：能解析的 / 悬空的。 */
+export interface LinkCheck {
+    valid: StanceLink[];
+    /** 解析不到的——**不该留着**，sci-rag-kit 明确说「语料库不该带解析不了的指针」 */
+    dangling: StanceLink[];
+}
 export interface StanceItem {
     id: string;
     kind: StanceKind;
@@ -11,9 +58,37 @@ export interface StanceItem {
     active: boolean;
     /** 从哪来的：用户原话 / 已有准则 id / 人工 */
     origin: string;
+    /**
+     * 结构化链接（UNIFY-02）。**`origin` 保留是因为它是人读的**，
+     * 但机器要能校验就得靠这个。
+     *
+     * 为空表示「来源不明」——不是错误，但没法追溯。
+     */
+    links?: StanceLink[];
     createdAt: number;
     updatedAt: number;
 }
+/**
+ * 校验一组链接：哪些能解析、哪些悬空（UNIFY-02）。
+ *
+ * **sci-rag-kit ADR（项目）**：
+ * > `the corpus should not carry pointers it cannot resolve`
+ *
+ * **Provenance-Carrying Retrieval（Zenodo）**：
+ * > `**Provenance must be a gate, never a score**`
+ * >
+ * > `**Provenance is an admission predicate, not a weighted input to a ranking
+ * > function.**`
+ *
+ * 所以这里**只是准入门槛**：能解析的留下，解析不了的挑出来让调用方处理。
+ * 不做「按溯源质量打分」——那是把 gate 当 score，明确被点名反对。
+ *
+ * @param links 要校验的链接
+ * @param exists 解析器：告诉你「这个 kind 的这个 id 还在不在」
+ */
+export declare function validateLinks(links: readonly StanceLink[], exists: (kind: StanceLink['kind'], id: string) => boolean): LinkCheck;
+/** 把链接数组规范化：去空、去重、限制条数。 */
+export declare function normalizeLinks(input: unknown): StanceLink[] | undefined;
 export declare class StanceStore {
     readonly filePath: string;
     private readonly clock;
@@ -59,6 +134,8 @@ export declare class StanceStore {
         text: string;
         deny?: string[];
         origin?: string;
+        /** UNIFY-02：结构化来源（origin 是人读的，这个是机器校验的） */
+        links?: StanceLink[];
     }): StanceItem;
     remove(id: string): boolean;
     /**
@@ -101,6 +178,8 @@ export declare class StanceStore {
         deny?: string[];
         origin?: string;
         active?: boolean;
+        /** UNIFY-02：传空数组 = 清空；不传 = 不改 */
+        links?: StanceLink[];
     }): StanceItem | undefined;
     list(activeOnly?: boolean): StanceItem[];
     /**

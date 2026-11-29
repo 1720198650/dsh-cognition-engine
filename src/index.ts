@@ -36,7 +36,7 @@ import { SourceStore } from './sources.ts';
 import { SourceLibrary, type SourceNote } from './source_library.ts';
 import { LearningQueue, candidatesFromPoints, checkAnchor } from './learning.ts';
 import { RevisionLog, markAuto, shouldAutoRevise, unmarkAuto } from './autorevise.ts';
-import { StanceStore } from './stance.ts';
+import { normalizeLinks, validateLinks, type StanceLink, StanceStore } from './stance.ts';
 import { ContextNoteStore } from './context_note.ts';
 import { MAX_TRACES, SuccessTraceStore } from './success_trace.ts';
 import { SkillStore } from './skill.ts';
@@ -1025,6 +1025,40 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
   const contextNotes = new ContextNoteStore({
     filePath: join(dataDir(), 'cognition-context-notes.json'),
   });
+
+  /**
+   * 校验立场/人格的结构化链接（UNIFY-02）。
+   *
+   * **sci-rag-kit ADR（项目）**：
+   * > `A reference to a paper nobody ingested is **not a graph edge, it is a
+   * > dangling pointer**, and **the corpus should not carry pointers it cannot
+   * > resolve**.`
+   *
+   * 所以这里问的是「目标还在不在」，不是「目标好不好」。
+   * **Provenance-Carrying Retrieval**：`Provenance must be a gate, never a score`。
+   */
+  const resolveStanceLink = (kind: StanceLink['kind'], id: string): boolean => {
+    try {
+      switch (kind) {
+        case 'fact':
+          return memory.get(id) !== undefined;
+        case 'rule':
+          return playbook.get(id) !== undefined;
+        case 'source':
+          return sources.get(id) !== undefined;
+        case 'persona':
+          // 人格块是整块文本，**没有条目 id** —— 校验不了。
+          // 这里返回 true 是「无法证伪」，不是「确认有效」。要诚实：
+          // 用了 persona 这类链接时，报告里不会有 dangling，但也不代表它存在。
+          return true;
+        default:
+          return false;
+      }
+    } catch {
+      return false;
+    }
+  };
+
 
   /**
    * MAGE-02：成功轨迹库。用户明确认可时记一条「任务 + 那次输出 + 生效准则」。
@@ -5587,7 +5621,23 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
         const text = (url.searchParams.get('text') ?? bodyString(json, 'text') ?? '').trim();
         const denyRaw = url.searchParams.get('deny') ?? bodyString(json, 'deny') ?? '';
         const deny = denyRaw.split(/[,，、]/).map((word) => word.trim()).filter((word) => word.length > 0);
-        return stance.add({ kind, text, ...(deny.length === 0 ? {} : { deny }), origin: 'user' });
+        const links = normalizeLinks(json['links']);
+        const checked = links === undefined ? undefined : validateLinks(links, resolveStanceLink);
+        const item = stance.add({
+          kind,
+          text,
+          ...(deny.length === 0 ? {} : { deny }),
+          origin: 'user',
+          // UNIFY-02：只存**能解析的**链接（sci-rag-kit：不该保留悬空指针）
+          ...(checked === undefined || checked.valid.length === 0 ? {} : { links: checked.valid }),
+        });
+        return {
+          item,
+          // 悬空的要告诉调用方，不能默默丢
+          ...(checked === undefined || checked.dangling.length === 0
+            ? {}
+            : { dangling: checked.dangling.map((l) => `${l.kind}:${l.id}`) }),
+        };
       },
       { method: 'POST', requireAuth: explicitLock },
     );
@@ -5625,6 +5675,7 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
           deny?: string[];
           origin?: string;
           active?: boolean;
+          links?: StanceLink[];
         } = {};
         if ('text' in json) patch.text = bodyString(json, 'text');
         if (
@@ -5640,6 +5691,10 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
         if ('origin' in json) patch.origin = bodyString(json, 'origin');
         if (typeof json['active'] === 'boolean') patch.active = json['active'];
     
+        // UNIFY-02：links 跟 deny 一样——传空数组是清空，不传是不改
+        if (Array.isArray(json['links'])) {
+          patch.links = normalizeLinks(json['links']) ?? [];
+        }
         const updated = stance.update(id, patch);
         if (updated === undefined) {
           throw new Error('更新失败：id 不存在，或改完会跟已有条目重复，或文本太短（<4 字）');

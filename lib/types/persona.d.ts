@@ -243,6 +243,56 @@ export declare class PersonaStore {
     };
     /**
     /**
+    /**
+     * **`at` 时刻的人格是什么样**（UNIFY-02 双时态 / as-of 查询）。
+     *
+     * ## 依据
+     *
+     * **BiTemporal RDF（MDPI）**：
+     * > `It supports both **valid time and transaction time** to enable operators
+     * > analogous to **temporal as-of and change-oriented queries**.`
+     *
+     * **Zenodo（双时态定义）**：
+     * > `a **valid-time interval** (when the assertion **held in the world**) and a
+     * > **transaction-time interval** (when the **system knew** it)`
+     *
+     * **TSUBASA（arXiv:2604.07894）** 说清了这个能力的产品价值：
+     * > `"The user **previously preferred X, but as of [Date], prefers Y**"`
+     *
+     * ## 实现方式（只有一个时间轴，说清楚）
+     *
+     * 我们**只有 transaction time**（`history[].at`，什么时候改的），
+     * 没有独立的 valid time——人格的「什么时候生效」就是「什么时候被记录」。
+     * **两者合一是简化，不是双时态的全部**。真双时态要能表达
+     * 「这条规则从 11-20 起生效、但 11-25 才知道」这种错位，我们做不到。
+     *
+     * ## 怎么算
+     *
+     * `history` 每条存的是**改动前**的快照（`before`）。所以：
+     * - 找 `at > 查询时刻` 的**第一条**改动，它的 `before` 就是查询时刻的状态
+     * - 找不到（查询时刻在最后一次改动之后）→ 当前值
+     *
+     * @param at 毫秒时间戳
+     * @returns 两个块的正文；没有人格文件时返回 undefined
+     */
+    asOf(at: number): {
+        persona: string;
+        human: string;
+    } | undefined;
+    /**
+     * 列出「人格变过哪些次」（UNIFY-02：change-oriented 查询）。
+     *
+     * 跟 `asOf` 配套——一个回答「那一刻是什么」，一个回答「有哪些刻值得问」。
+     *
+     * 依据同上（BiTemporal RDF 的 `change-oriented queries`）。
+     */
+    changePoints(): Array<{
+        at: number;
+        label: 'persona' | 'human';
+        by: string;
+        reason?: string;
+    }>;
+    /**
      * 拍一份人格快照（PER-16）。
      *
      * ## 为什么要用户主动拍，而不是自动
