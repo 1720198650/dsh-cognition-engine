@@ -10389,6 +10389,26 @@ async function main(): Promise<void> {
     );
   });
   /* ---------------------------------------------------------------- */
+  section('[143] LINK-PET：dsh-pet 后加载，必须等待重试');
+
+  await test('[回归] 不能同步取 petApi7340 就放弃', () => {
+    // 2026-11-29 实测教训：dsh-pet 是 bundle 插入的，加载顺序在 cognition-engine 之后。
+    // 同步 `ctx.get('petApi7340')` 拿到 undefined，整块静默跳过——
+    // **表现是 capture 一条语料都收不到，而且没有任何日志**。
+    // 用户跟宠物聊了好几句，语料库还是 5 条 11-19 的 B 站样本。
+    const src = readFileSync('src/index.ts', 'utf8');
+    assert.ok(src.includes('tryRegisterProvider'), '必须有重试函数');
+    assert.ok(src.includes('tryRegisterProvider(0)'), '必须启动重试');
+    assert.ok(
+      src.includes('等了 30 秒仍拿不到'),
+      '**拿不到要明确 warn，不能闷声**',
+    );
+    assert.ok(
+      src.includes('LINK-PET 已启用，等待 dsh-pet 服务'),
+      '启用时要留下痕迹，方便排查',
+    );
+  });
+  /* ---------------------------------------------------------------- */
 
   console.log('');
 

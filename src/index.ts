@@ -2401,17 +2401,40 @@ installToolGate();
   const petLink = resolvePetLinkConfig((rawConfig as { petLink?: PetLinkConfig } | undefined)?.petLink);
 
   /** 桌宠 API。拿不到 = 没装，静默跳过。 */
-  const petApi = ((): { memory?: { register?: (def: unknown) => (() => void) | void } } | undefined => {
-    try {
-      return ctx.get?.('petApi7340') as
-        | { memory?: { register?: (def: unknown) => (() => void) | void } }
-        | undefined;
-    } catch {
-      return undefined;
-    }
-  })();
-
-  if (petLink.enabled && petApi?.memory?.register !== undefined) {
+  /**
+   * 等服务出现再注册 provider。
+   *
+   * **为什么不能同步拿**（2026-11-29 实测）：`dsh-pet` 是 bundle 插入的，加载顺序
+   * 在 `cognition-engine` 之后。`apply` 里同步调 `ctx.get('petApi7340')` 拿到 undefined，
+   * 代码就静默跳过了整块——**表现是 capture 一条语料都收不到**，而且没有任何日志。
+   *
+   * 现在改成每 1.5 秒试一次，最多 20 次（30 秒）。拿不到会明确 warn，不再闷声。
+   */
+  if (petLink.enabled) {
+    ctx.logger?.info?.('cognition-engine: LINK-PET 已启用，等待 dsh-pet 服务…');
+    const tryRegisterProvider = (attempt: number): void => {
+      const api = ((): { memory?: { register?: (def: unknown) => (() => void) | void } } | undefined => {
+        try {
+          return ctx.get?.('petApi7340') as
+            | { memory?: { register?: (def: unknown) => (() => void) | void } }
+            | undefined;
+        } catch {
+          return undefined;
+        }
+      })();
+      if (api?.memory?.register === undefined) {
+        if (attempt < 20) {
+          const t = setTimeout(() => tryRegisterProvider(attempt + 1), 1500);
+          (t as unknown as { unref?: () => void }).unref?.();
+        } else {
+          ctx.logger?.warn?.(
+            'cognition-engine: 等了 30 秒仍拿不到 dsh-pet 的 petApi7340，LINK-PET 记忆联动未启动',
+          );
+        }
+        return;
+      }
+      // 上面的 undefined 检查已保证 memory.register 存在，但赋值后 TS 不保留收窄
+      const petApi = api as { memory: { register: (def: unknown) => (() => void) | void } };
     // ① 联动记忆与人格
     try {
       const disposeProvider = petApi.memory.register({
@@ -2448,6 +2471,8 @@ installToolGate();
     } catch (error) {
       ctx.logger?.warn?.(`cognition-engine: 注册 dsh-pet 记忆后端失败 ${messageOf(error)}`);
     }
+    };
+    tryRegisterProvider(0);
   }
 
   // ② 观察桌面 + ③ 门控后吐槽
