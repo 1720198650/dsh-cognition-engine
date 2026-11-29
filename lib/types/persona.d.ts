@@ -20,6 +20,7 @@
  * 记忆写错了可以删，人格漂了用户只会觉得「它变了」却说不出哪里变了。
  */
 import { type BoundaryReport } from './boundary.ts';
+import { type DriftReport, type PersonaSnapshot } from './persona_drift.ts';
 /** 单块历史记录（revision 之外的第二条追溯线）。 */
 export interface PersonaHistoryEntry {
     at: number;
@@ -160,6 +161,8 @@ export interface PersonaStoreOptions {
      * （warnings + audit + history）。
      */
     strictBoundaries?: boolean;
+    /** 快照文件路径；默认跟人格文件同目录的 cognition-persona-snapshots.json。 */
+    snapshotPath?: string;
 }
 /**
  * 人格块存储。
@@ -183,6 +186,8 @@ export declare class PersonaStore {
      * 只在 `confirm()` 的守门处用：true 时拒绝删锁定短语，false 时放行但记 warning。
      */
     private readonly strictBoundaries;
+    /** PER-16：人格快照文件路径。 */
+    private readonly snapshotPath;
     constructor(options?: PersonaStoreOptions);
     /** 读文件。文件不存在或格式不对都当作「没有人格」，不抛错。 */
     loadSync(): boolean;
@@ -236,6 +241,56 @@ export declare class PersonaStore {
         warnings?: PersonaWarning[];
         revision?: number;
     };
+    /**
+    /**
+     * 拍一份人格快照（PER-16）。
+     *
+     * ## 为什么要用户主动拍，而不是自动
+     *
+     * `history[].before` 已经存了每次改动的快照——但那是**自动记录**，
+     * 语义是「这次改动之前是什么」。
+     *
+     * `snapshot()` 是**用户主动说「现在这个状态是对的，记下来」**。
+     * 以后 `driftCheck()` 就跟这个基准比，而不是跟「上一次改动」比。
+     *
+     * ## 存什么
+     *
+     * 只存**跟注入相关**的字段（`value` / `limit` / `lockedPhrases`）——
+     * `slots` / `traits` 那类不注入的东西不占快照空间。
+     *
+     * @param label 备注（为什么拍这个快照），可选
+     */
+    snapshot(label?: string): PersonaSnapshot;
+    /** 列全部快照（旧→新）。 */
+    listSnapshots(): PersonaSnapshot[];
+    /**
+     * 从快照恢复。
+     *
+     * **走正常的 history 通道**——恢复也是一次改动，要能再 undo 回去。
+     * 否则「恢复到旧快照」本身就成了不可逆操作。
+     */
+    restoreSnapshot(id: string): {
+        ok: boolean;
+        reason?: string;
+        revision?: number;
+    };
+    /**
+     * 偏移检测（PER-16）。
+     *
+     * ## 三类检查
+     *
+     * 1. **global**：跟快照比，正文和边界短语变了没有
+     * 2. **链式·边界 vs 正文**：边界声明的短语在正文里还在不在（复用 `auditBoundaries`）
+     * 3. **链式·边界之间冲突**：两条边界互相矛盾（**PICON：三条以上才看得出来**）
+     *
+     * ## local 永远是 `available: false`
+     *
+     * Runtime Priors 说 local drift 需要任务的中间输出——宿主不给，做不了。
+     * 假装能做就是自欺。
+     *
+     * @param baseId 跟哪份快照比；不传就跟**最新一份**比
+     */
+    driftCheck(baseId?: string): DriftReport;
     /**
      * 撤销一次改动，恢复到它的 `before` 快照。
      *

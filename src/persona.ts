@@ -25,6 +25,18 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { resolveDataFile } from './util.ts';
 import { auditBoundaries, type BoundaryReport } from './boundary.ts';
+import {
+  currentBlocks,
+  diffBlock,
+  summarizeDrift,
+  LOCAL_DRIFT_UNAVAILABLE,
+  type DriftReport,
+  type ChainFinding,
+  type SnapshotBlock,
+  type PersonaSnapshot,
+} from './persona_drift.ts';
+import { judgeConflict } from './conflict.ts';
+import { textSimilarity } from './memory.ts';
 
 /** 单块历史记录（revision 之外的第二条追溯线）。 */
 export interface PersonaHistoryEntry {
@@ -162,6 +174,8 @@ export interface PersonaStoreOptions {
    * （warnings + audit + history）。
    */
   strictBoundaries?: boolean;
+  /** 快照文件路径；默认跟人格文件同目录的 cognition-persona-snapshots.json。 */
+  snapshotPath?: string;
 }
 
 const DEFAULT_BUDGET = { persona: 600, human: 500, total: 1100 };
@@ -207,6 +221,8 @@ export class PersonaStore {
    * 只在 `confirm()` 的守门处用：true 时拒绝删锁定短语，false 时放行但记 warning。
    */
   private readonly strictBoundaries: boolean;
+  /** PER-16：人格快照文件路径。 */
+  private readonly snapshotPath: string;
 
   constructor(options: PersonaStoreOptions = {}) {
     this.filePath =
@@ -217,6 +233,10 @@ export class PersonaStore {
         : resolve(options.proposalPath);
     this.clock = options.now ?? (() => Date.now());
     this.strictBoundaries = options.strictBoundaries === true;
+    this.snapshotPath =
+      options.snapshotPath === undefined
+        ? resolveDataFile('cognition-persona-snapshots.json')
+        : resolve(options.snapshotPath);
   }
 
   /** 读文件。文件不存在或格式不对都当作「没有人格」，不抛错。 */
@@ -489,6 +509,17 @@ export class PersonaStore {
     const parentHash = docHash(doc);
     const op: PersonaHistoryEntry['op'] = block.history.length === 0 ? 'create' : 'replace';
     block.value = proposal.value;
+    // PER-16：正文改了要**同步重算** `lockedPhrases`。
+    //
+    // 踩过（2026-11-29 实测）：confirm 只改 value 不重算 lockedPhrases，
+    // 结果正文改了、登记的还是老的 → driftCheck 报「陈旧登记」。
+    //
+    // 规则：
+    //   - 正文里有「边界：」行 → **重算**（跟正文同步）
+    //   - 没有 → **保留原来的**（用户可能手动加过，不能擅自删）
+    if (/边界[：:]/.test(proposal.value)) {
+      block.lockedPhrases = deriveLockedPhrases(proposal.value);
+    }
     block.history = [
       ...block.history,
       {
@@ -554,6 +585,236 @@ export class PersonaStore {
         }
 
     return { ok: true, revision: doc.revision, ...(warnings.length === 0 ? {} : { warnings }) };
+  }
+
+  /**
+  /**
+   * 拍一份人格快照（PER-16）。
+   *
+   * ## 为什么要用户主动拍，而不是自动
+   *
+   * `history[].before` 已经存了每次改动的快照——但那是**自动记录**，
+   * 语义是「这次改动之前是什么」。
+   *
+   * `snapshot()` 是**用户主动说「现在这个状态是对的，记下来」**。
+   * 以后 `driftCheck()` 就跟这个基准比，而不是跟「上一次改动」比。
+   *
+   * ## 存什么
+   *
+   * 只存**跟注入相关**的字段（`value` / `limit` / `lockedPhrases`）——
+   * `slots` / `traits` 那类不注入的东西不占快照空间。
+   *
+   * @param label 备注（为什么拍这个快照），可选
+   */
+  snapshot(label?: string): PersonaSnapshot {
+    this.loadSync();
+    const doc = this.doc;
+    const at = this.clock();
+    const blocks = doc === undefined
+      ? { persona: { value: '', limit: 0, lockedPhrases: [] }, human: { value: '', limit: 0, lockedPhrases: [] } }
+      : currentBlocks(doc);
+    const docHashValue = doc === undefined ? hashText('') : docHash(doc);
+    const snap: PersonaSnapshot = {
+      id: `snap-${at}-${docHashValue.slice(0, 8)}`,
+      at,
+      blocks,
+      docHash: docHashValue,
+      ...(label === undefined || label.trim().length === 0 ? {} : { label: label.trim() }),
+    };
+    const all = this.listSnapshots();
+    // 最多留 20 份——快照是「检查点」，不是版本库
+    const next = [...all, snap].slice(-20);
+    this.#saveSnapshots(next);
+    return snap;
+  }
+
+  /** 列全部快照（旧→新）。 */
+  listSnapshots(): PersonaSnapshot[] {
+    try {
+      if (!existsSync(this.snapshotPath)) return [];
+      const raw = JSON.parse(readFileSync(this.snapshotPath, 'utf8')) as unknown;
+      if (!isRecord(raw) || !Array.isArray((raw as { snapshots?: unknown }).snapshots)) return [];
+      const out: PersonaSnapshot[] = [];
+      for (const item of (raw as { snapshots: unknown[] }).snapshots) {
+        if (!isRecord(item) || typeof item.id !== 'string') continue;
+        const blocksRaw = item.blocks;
+        if (!isRecord(blocksRaw)) continue;
+        const p = blocksRaw['persona'];
+        const h = blocksRaw['human'];
+        if (!isRecord(p) || !isRecord(h)) continue;
+        const toBlock = (b: Record<string, unknown>): SnapshotBlock => ({
+          value: typeof b['value'] === 'string' ? b['value'] : '',
+          limit: typeof b['limit'] === 'number' ? b['limit'] : 0,
+          lockedPhrases: Array.isArray(b['lockedPhrases'])
+            ? (b['lockedPhrases'] as unknown[]).filter((x): x is string => typeof x === 'string')
+            : [],
+        });
+        out.push({
+          id: item.id,
+          at: typeof item.at === 'number' ? item.at : 0,
+          blocks: { persona: toBlock(p), human: toBlock(h) },
+          docHash: typeof item.docHash === 'string' ? item.docHash : '',
+          ...(typeof item.label === 'string' ? { label: item.label } : {}),
+        });
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * 从快照恢复。
+   *
+   * **走正常的 history 通道**——恢复也是一次改动，要能再 undo 回去。
+   * 否则「恢复到旧快照」本身就成了不可逆操作。
+   */
+  restoreSnapshot(id: string): { ok: boolean; reason?: string; revision?: number } {
+    this.loadSync();
+    const doc = this.doc;
+    if (doc === undefined) return { ok: false, reason: '没有已加载的人格文件' };
+    const snap = this.listSnapshots().find((s) => s.id === id);
+    if (snap === undefined) return { ok: false, reason: `找不到快照 ${id}` };
+
+    const parentHash = docHash(doc);
+    for (const label of ['persona', 'human'] as const) {
+      const block = doc.blocks[label];
+      const target = snap.blocks[label];
+      if (block.value === target.value) continue;
+      const beforeValue = block.value;
+      block.value = target.value;
+      block.history = [
+        ...block.history,
+        {
+          at: this.clock(),
+          by: 'user',
+          op: 'reset',
+          before: beforeValue.slice(0, 2000),
+          beforeHash: hashText(beforeValue),
+          afterHash: hashText(target.value),
+          reason: `从快照 ${id} 恢复${snap.label === undefined ? '' : `（${snap.label}）`}`,
+        } satisfies PersonaHistoryEntry,
+      ].slice(-50);
+    }
+    doc.revision += 1;
+    doc.updatedAt = this.clock();
+    doc.parentHash = parentHash;
+    if (!this.#saveDocument()) {
+      return { ok: false, reason: `写入失败：${this.lastSaveError ?? '未知错误'}` };
+    }
+    return { ok: true, revision: doc.revision };
+  }
+
+  /**
+   * 偏移检测（PER-16）。
+   *
+   * ## 三类检查
+   *
+   * 1. **global**：跟快照比，正文和边界短语变了没有
+   * 2. **链式·边界 vs 正文**：边界声明的短语在正文里还在不在（复用 `auditBoundaries`）
+   * 3. **链式·边界之间冲突**：两条边界互相矛盾（**PICON：三条以上才看得出来**）
+   *
+   * ## local 永远是 `available: false`
+   *
+   * Runtime Priors 说 local drift 需要任务的中间输出——宿主不给，做不了。
+   * 假装能做就是自欺。
+   *
+   * @param baseId 跟哪份快照比；不传就跟**最新一份**比
+   */
+  driftCheck(baseId?: string): DriftReport {
+    this.loadSync();
+    const doc = this.doc;
+    const snaps = this.listSnapshots();
+    const base = baseId === undefined ? snaps[snaps.length - 1] : snaps.find((s) => s.id === baseId);
+
+    const global: DriftReport['global'] = {
+      hasBaseline: base !== undefined,
+      blocks: [],
+      docChanged: false,
+      ...(base === undefined ? {} : { baseSnapshotId: base.id, baseAt: base.at }),
+    };
+
+    if (doc !== undefined && base !== undefined) {
+      const now = currentBlocks(doc);
+      global.docChanged = docHash(doc) !== base.docHash;
+      for (const label of ['persona', 'human'] as const) {
+        const drift = diffBlock(label, base.blocks[label], now[label]);
+        // 「没变」的块不列，报告要能一眼看出哪里变了
+        if (drift.valueChanged || drift.lockedAdded.length > 0 || drift.lockedRemoved.length > 0) {
+          global.blocks.push(drift);
+        }
+      }
+    }
+
+    // 链式检查
+    const chains: ChainFinding[] = [];
+    if (doc !== undefined) {
+      for (const label of ['persona', 'human'] as const) {
+        const block = doc.blocks[label];
+
+        // 1. 边界 vs 正文（复用 PER-18 的 auditBoundaries）
+        const report = auditBoundaries(block.value, block.lockedPhrases ?? []);
+        for (const f of report.findings) {
+          chains.push({
+            kind: 'boundary-vs-text',
+            involved: f.text.length === 0 ? [] : [f.text],
+            message: `[${label}] ${f.message}`,
+          });
+        }
+
+        // 2. 边界之间互相冲突
+        //
+        // **PICON**：`Single-turn or pairwise checks miss contradictions that only appear
+        // when three or more statements are considered together`。
+        //
+        // 这里虽然不是三句以上的链，但**任意两条边界互斥**（「必须 A」vs「禁止 A」）
+        // 是 pairwise 就能抓的最强信号——先把这个抓了，链式留给以后。
+        const phrases = (block.lockedPhrases ?? []).filter((p) => p.trim().length > 0);
+        for (let i = 0; i < phrases.length; i += 1) {
+          for (let j = i + 1; j < phrases.length; j += 1) {
+            const a = phrases[i];
+            const b = phrases[j];
+            if (a === undefined || b === undefined) continue;
+            const verdict = judgeConflict({
+              subject: `${label}:lockedPhrases`,
+              left: { content: a, source: 'user', validFrom: 0 },
+              right: { content: b, source: 'user', validFrom: 0 },
+              similarity: textSimilarity(a, b),
+            });
+            if (verdict.kind === 'ask-human') {
+              chains.push({
+                kind: 'boundary-conflict',
+                involved: [a, b],
+                message:
+                  `[${label}] 两条边界可能互斥：「${a}」vs「${b}」。` +
+                  `理由：${verdict.reason}`,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    const partial = {
+      global,
+      local: { available: false, reason: LOCAL_DRIFT_UNAVAILABLE },
+      chains,
+    };
+    return { ...partial, verdict: summarizeDrift(partial) };
+  }
+
+  /** 写快照文件。 */
+  #saveSnapshots(snapshots: PersonaSnapshot[]): void {
+    try {
+      mkdirSync(dirname(this.snapshotPath), { recursive: true });
+      writeFileSync(
+        this.snapshotPath,
+        JSON.stringify({ schema: 'cognition.persona.snapshots', version: 1, snapshots }, null, 2),
+        'utf8',
+      );
+    } catch {
+      /* 快照写失败不能影响主流程 */
+    }
   }
 
   /**
@@ -711,9 +972,23 @@ export class PersonaStore {
  * 之后任何正常改写都会报「缺了锁定短语 发版」，是纯粹的误伤。
  */
 export function deriveLockedPhrases(value: string): string[] {
-  const line = value.split(/\r?\n/).find((item) => /^\s*边界[:：]/.test(item));
+  // ⚠️ **不能只认行首**（2026-11-29 实测修的）。
+  //
+  // 原正则 `^\s*边界[:：]` 要求「边界：」在行首，但人格的常见写法是
+  // 「我是小认。边界：不编造事实。」——「边界：」在句号后面，行首匹配不到，
+  // 于是派不出任何短语：
+  //
+  //   「我是小认。边界：不编造事实。」      → []（错）
+  //   「我是小认。\n边界：不编造事实。」    → ['不编造事实']（对）
+  //
+  // 这个 bug 让 PER-18 的「边界一致性检查」和 PER-16 的「drift 比对」全部失效——
+  // 因为 lockedPhrases 一直是空的，删没删都没区别。
+  //
+  // 修：允许「边界：」出现在任意位置，从它开始取。
+  const line = value.split(/\r?\n/).find((item) => /边界[:：]/.test(item));
   if (line === undefined) return [];
-  const body = line.replace(/^\s*边界[:：]\s*/, '').replace(/[。.]\s*$/, '');
+  const at = line.search(/边界[:：]/);
+  const body = line.slice(at < 0 ? 0 : at).replace(/^边界[:：]\s*/, '').replace(/[。.]\s*$/, '');
   return body
     .split(/[；;]/)
     .map((item) => item.trim())

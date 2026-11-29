@@ -115,6 +115,7 @@ import { extractEntityMentions, MAX_MENTIONS_PER_TEXT } from './entity_extract.t
 import { costSensitiveThreshold, ProactiveGate } from './proactive.ts';
 import { LongHorizonTaskManager } from './task_manager.ts';
 import { auditBoundaries, extractImplicitConstraints, renderBoundaryReport, BOUNDARY_DISCLAIMER } from './boundary.ts';
+import { diffBlock, LOCAL_DRIFT_UNAVAILABLE } from './persona_drift.ts';
 
 /** 测试产物一律写系统临时目录：不能在插件包根/工作目录留垃圾，否则又会诱发「清理仓库时误删」。 */
 const TEST_TMP = mkdtempSync(join(tmpdir(), 'dsh-cognition-test-'));
@@ -9309,6 +9310,133 @@ async function main(): Promise<void> {
     assert.equal(renderBoundaryReport(auditBoundaries('我是助手。边界：不编造事实。', ['不编造事实'])), '');
     const text = renderBoundaryReport(auditBoundaries('我是助手。', []));
     assert.ok(text.includes('边界声明不一致'), text);
+  });
+  /* ---------------------------------------------------------------- */
+  section('[130] PER-16：人格快照 / 恢复 / 偏移检测');
+
+  const mkPersona = (personaValue: string, locked: string[]) => {
+    const file = join(TEST_TMP, `p16-${Math.random().toString(36).slice(2)}.json`);
+    const pf = join(TEST_TMP, `p16-${Math.random().toString(36).slice(2)}-props.json`);
+    const sf = join(TEST_TMP, `p16-${Math.random().toString(36).slice(2)}-snaps.json`);
+    writeFileSync(
+      file,
+      JSON.stringify({
+        schema: 'cognition.persona', version: 1, revision: 1, updatedAt: 1,
+        budget: { persona: 300, human: 300, total: 600 },
+        blocks: {
+          persona: { label: 'persona', limit: 300, value: personaValue, lockedPhrases: locked, history: [] },
+          human: { label: 'human', limit: 300, value: '中文为主。', history: [] },
+        },
+      }),
+      'utf8',
+    );
+    const store = new PersonaStore({ filePath: file, proposalPath: pf, snapshotPath: sf, now: () => 9000 });
+    store.loadSync();
+    const cleanup = () => { for (const x of [file, pf, sf]) rmSync(x, { force: true }); };
+    return { store, cleanup };
+  };
+
+  await test('[回归] deriveLockedPhrases 支持「边界：」在句号后面', () => {
+    // 2026-11-29 实测 bug：原正则要求「边界：」在行首，
+    // 「我是小认。边界：不编造事实。」派不出任何短语 → drift 比对完全失效。
+    assert.deepEqual(deriveLockedPhrases('我是小认。边界：不编造事实。'), ['不编造事实']);
+    assert.deepEqual(deriveLockedPhrases('我是小认。\n边界：不编造事实；不可逆的事先问。'), [
+      '不编造事实',
+      '不可逆的事先问',
+    ]);
+    assert.deepEqual(deriveLockedPhrases('没有边界'), []);
+  });
+
+  await test('snapshot / listSnapshots：能拍能列', () => {
+    const { store, cleanup } = mkPersona('我是小认。边界：不编造事实。', ['不编造事实']);
+    const s1 = store.snapshot('初始');
+    assert.ok(s1.id.startsWith('snap-'));
+    assert.equal(s1.label, '初始');
+    assert.equal(s1.blocks.persona.lockedPhrases.length, 1);
+    const list = store.listSnapshots();
+    assert.equal(list.length, 1);
+    assert.equal(list[0]?.id, s1.id);
+    cleanup();
+  });
+
+  await test('[核心] driftCheck：没有基准时明确说没有', () => {
+    const { store, cleanup } = mkPersona('我是小认。边界：不编造事实。', ['不编造事实']);
+    const d = store.driftCheck();
+    assert.equal(d.global.hasBaseline, false);
+    assert.ok(d.verdict.includes('没有基准快照'), d.verdict);
+    cleanup();
+  });
+
+  await test('[核心] driftCheck：改完之后能报出「删掉几条边界」', () => {
+    const { store, cleanup } = mkPersona('我是小认。边界：不编造事实；不可逆的事先问。', [
+      '不编造事实',
+      '不可逆的事先问',
+    ]);
+    store.snapshot('初始');
+    // 只删一条
+    const p = store.propose({ label: 'persona', value: '我是小认。边界：不编造事实。', by: 'user' });
+    store.confirm(p.proposal!.id, 'user');
+    const d = store.driftCheck();
+    assert.equal(d.global.hasBaseline, true);
+    assert.equal(d.global.docChanged, true);
+    const pb = d.global.blocks.find((b) => b.label === 'persona');
+    assert.ok(pb !== undefined, '要报 persona 的偏移');
+    assert.deepEqual(pb.lockedRemoved, ['不可逆的事先问'], '只该报被删的那一条，实际 ' + JSON.stringify(pb.lockedRemoved));
+    assert.ok(d.verdict.includes('删掉了 1 条边界'), d.verdict);
+    cleanup();
+  });
+
+  await test('[重要] local drift 永远 available=false（做不了就说做不了）', () => {
+    const { store, cleanup } = mkPersona('我是小认。边界：不编造事实。', ['不编造事实']);
+    store.snapshot();
+    const d = store.driftCheck();
+    assert.equal(d.local.available, false);
+    assert.equal(d.local.reason, LOCAL_DRIFT_UNAVAILABLE);
+    assert.ok(d.local.reason.includes('中间输出'), '要说清为什么做不了');
+    cleanup();
+  });
+
+  await test('restoreSnapshot：能退回去，而且退这一步可 undo', () => {
+    const { store, cleanup } = mkPersona('我是小认。边界：不编造事实。', ['不编造事实']);
+    const snap = store.snapshot('原始');
+    const p = store.propose({ label: 'persona', value: '我是小认，变聪明了。', by: 'user' });
+    store.confirm(p.proposal!.id, 'user');
+    assert.equal(store.document?.blocks.persona.value.includes('变聪明'), true);
+
+    const r = store.restoreSnapshot(snap.id);
+    assert.equal(r.ok, true);
+    assert.equal(store.document?.blocks.persona.value, '我是小认。边界：不编造事实。');
+
+    // 恢复本身也要能 undo（否则「恢复」就是不可逆操作）
+    const u = store.undo();
+    assert.equal(u.ok, true, '恢复这一步也要可撤');
+    assert.equal(store.document?.blocks.persona.value.includes('变聪明'), true);
+    cleanup();
+  });
+
+  await test('restoreSnapshot：找不到快照要报错，不能装作成功', () => {
+    const { store, cleanup } = mkPersona('我是小认。', []);
+    const r = store.restoreSnapshot('snap-not-exist');
+    assert.equal(r.ok, false);
+    assert.ok((r.reason ?? '').includes('找不到'));
+    cleanup();
+  });
+
+  await test('diffBlock：没变时摘要说「没变」', () => {
+    const b = { value: 'x', limit: 100, lockedPhrases: ['a'] };
+    const d = diffBlock('persona', b, { ...b });
+    assert.equal(d.valueChanged, false);
+    assert.deepEqual(d.lockedAdded, []);
+    assert.deepEqual(d.lockedRemoved, []);
+    assert.equal(d.summary, 'persona：没变');
+  });
+
+  await test('链式检查：边界声明跟正文不一致会被抓到', () => {
+    const { store, cleanup } = mkPersona('我是小认。边界：不编造事实。', ['不编造事实', '已删除的老边界']);
+    const d = store.driftCheck();
+    const stale = d.chains.find((x) => x.kind === 'boundary-vs-text' && x.message.includes('已删除的老边界'));
+    assert.ok(stale !== undefined, '要抓到陈旧登记：' + d.chains.map((x) => x.message).join(' || '));
+    cleanup();
   });
   /* ---------------------------------------------------------------- */
 

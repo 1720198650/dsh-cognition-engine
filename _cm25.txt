@@ -1,0 +1,99 @@
+feat(PER-16): 人格快照 / 恢复 / 偏移检测——顺手抓到一个真 bug
+
+## 支撑（三篇原文都核实了）
+
+**System Prompts as Runtime Priors（Zenodo）**——drift 分两类的依据：
+  `**Global Drift** - deviation from the rules ...`
+  `**Local Drift** - deviation within a task as the model reinterprets intermediate
+   outputs, accumulates noise, or compounds small errors across steps.`
+  `**System prompts eliminate global drift** by reinitializing the interpretive state
+   at the start of inference.`
+  `**They do not eliminate local drift**, because local drift arises within the
+   activation regime during multi-step reasoning.`
+
+**PICON（arXiv:2603.25620）**：
+  `**Single-turn or pairwise checks miss contradictions that only appear when three
+   or more statements are considered together**`
+  三维度：Internal / External / Retest Consistency
+
+**BRIDGE（PMLR v306）**：
+  `latent state drift: what an agent says, what it internally represents, and what it
+   stores in memory **can diverge silently across turns**`
+
+## 实现
+
+src/persona_drift.ts（新增）
+  PersonaSnapshot { id, at, label?, blocks, docHash }
+  SnapshotBlock { value, limit, lockedPhrases }   —— 只存注入相关字段
+  diffBlock()          比两个块，算 valueChanged / lockedAdded / lockedRemoved
+  DriftReport { global, local, chains, verdict }
+  LOCAL_DRIFT_UNAVAILABLE  固定文案（说清为什么 local 做不了）
+
+src/persona.ts
+  snapshot(label?)          用户主动拍（区别于 history 的自动记录）
+  listSnapshots()           最多留 20 份
+  restoreSnapshot(id)       **走正常 history 通道**——恢复也能 undo
+  driftCheck(baseId?)       global 比对 + 两类链式检查
+
+## local drift 永远 available=false
+
+Runtime Priors 说它需要「任务的中间输出」——宿主不给。
+**假装能做就是自欺**，所以留接口 + 说清原因。
+
+## 顺手抓到的真 bug（这个最值钱）
+
+**deriveLockedPhrases 只认行首**：
+  原正则 `^\s*边界[:：]` 要求「边界：」在行首。
+  但人格常见写法是「我是小认。边界：不编造事实。」——在句号后面。
+
+  实测：
+    「我是小认。边界：不编造事实。」    → []（错）
+    「我是小认。\n边界：不编造事实。」  → ['不编造事实']（对）
+
+**后果**：这个 bug 让 PER-18 的边界检查**和** PER-16 的 drift 比对
+**全部失效**——因为 lockedPhrases 一直是空的，删没删都没区别。
+
+修：允许「边界：」在任意位置，从它开始取。
+
+**这个 bug 是 drift 比对暴露出来的**：第一次验证时 lockedRemoved 报了 2 条，
+但实际只删了 1 条——顺着查才发现 deriveLockedPhrases 解析错了。
+
+## 第二个修
+
+**confirm 只改 value 不重算 lockedPhrases**：
+  正文改了、登记的短语还是老的 → driftCheck 报「陈旧登记」。
+修：正文里有「边界：」行就重算；没有就保留（用户可能手动加过）。
+
+## 链式检查
+
+1. `boundary-vs-text`：复用 PER-18 的 auditBoundaries
+2. `boundary-conflict`：用 M9-B 的 judgeConflict 查两条边界互斥
+
+**PICON 说 pairwise 会漏三句以上的矛盾**——我们现在只做到 pairwise，
+链式（三句以上）**没做**，如实写在诚实边界里。
+
+## 实测验证
+
+  快照 snap-6000-b40b335f
+  删掉一条边界 → driftCheck:
+    [persona] 正文改了（22 → 14 字）；**删掉边界 1 条**
+    lockedRemoved: ["不可逆的事先问"]（只 1 条，对的）
+    结论: **删掉了 1 条边界短语**；文档有改动；1 处链式不一致
+
+## 测试（607 全过，新增 9 条）
+
+  **[回归] deriveLockedPhrases 支持句号后的边界行** /
+  snapshot/listSnapshots / **没有基准时明确说没有** /
+  **报出「删掉几条边界」** / **[重要] local 永远 available=false** /
+  **restoreSnapshot 能退回且可 undo** / 找不到快照要报错 / diffBlock 没变 /
+  链式检查抓陈旧登记
+
+## 诚实边界
+
+- **链式检查只做到 pairwise**。PICON 说三句以上的矛盾 pairwise 会漏，我们没做
+- **local drift 做不了**（需要任务中间输出）
+- **快照只存注入相关字段**（value/limit/lockedPhrases），slots/traits 不存
+- **最多 20 份快照**，超了淘汰最旧
+- **`boundary-conflict` 用的是 judgeConflict**，它在 M9-B 只处理「同实体」，
+  用在边界短语上是复用——可能有噪声
+- **没有前端**：快照/恢复/drift 都只能通过 API 调，面板上没入口
