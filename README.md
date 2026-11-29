@@ -329,6 +329,60 @@ dsh plugin --profile desktop add .
   等第二次印证或用户明说才升正式——一次纠正不等于永久规矩。
 - 自动采用不改变开销：实测记忆 38→52 条，注入字符仍 402、展开准则仍 5 条。
 
+
+#### ⚠️ 能自定义什么、不能自定义什么（PER-21）
+
+**先说一件我原先写错、后来查运行时纠正的事**：
+
+本计划的初稿写「宿主核心层改不了」。**查了 DSH 的实际实现，那个说法不准确**——
+
+```
+systemPrompt Service：
+  section(section)               注册 prompt 段
+  context(context)               注册 context 段
+  suppressRuntimeContext()       ⚠️ 抑制 runtime context
+system-prompt/assemble           是 waterfall（能拦截、能改）
+```
+
+**技术上改得了。** 所以这里不撒谎，直接列清：
+
+| 项 | 能改吗 | 为什么 |
+|---|---|---|
+| 人格（怎么说话、按什么判断） | ✅ **能** | 这是你的偏好 |
+| 立场 / 工作准则 / 语感 | ✅ **能** | 同上 |
+| **DSH 是谁做的** | ❌ **不改** | 这是事实，不是偏好 |
+| **当前日期** | ❌ **不改** | 宿主注入，改了对时间判断有害 |
+| **有哪些工具能用** | ❌ **不改** | 说「我有 X」但实际没有，会让你去做无效操作 |
+| **权限 / 审批策略** | ❌ **不改** | 等于绕过你设的闸门 |
+
+> **「自定义人格」不等于「能改 DSH 的身份声明」。**
+>
+> 你可以定义**它怎么跟你说话、按什么判断**；
+> 你不能定义**它是谁、现在是几点、它有什么能力**——那些是事实。
+
+**改系统提示不是配置操作，是攻击技术**——MITRE ATT&CK **AML.T0081**
+`Modify AI Agent Configuration`：
+
+> `an attacker could redirect outputs or tools to malicious services, embed covert
+> instructions that exfiltrate data, or weaken security controls`
+
+**提示词层本身守不住边界**（AEGIS）：
+
+> `Prompt-layer controls (system prompts, instruction hierarchies) can be overridden
+> by prompt injection, cannot govern the full space of emergent agent behaviors, and
+> **produce no audit record of what was blocked**`
+
+所以真正的保护不在提示词里，在代码里。本插件自己加了这些：
+
+- 删边界短语要留 warning + 审计 + 可 undo（PER-18）
+- 改动进 history，能 `asOf` 查任意时刻是什么样（PER-16 / UNIFY-02）
+- 人格快照可回滚（PER-16）
+- 来源要能校验，悬空的不留（UNIFY-02）
+
+**这些都不是「防住恶意」，是「事后说得清」。**
+
+完整说明见 [`docs/capability-boundaries.md`](docs/capability-boundaries.md)，
+也能从 `/cognition-engine/capability-boundaries` 路由问出来。
 ### 人格：它「是谁」（0.12.0）
 
 - 两块：**人格块**（它是什么助手）与**用户画像**（你是谁），各有字数预算（600 / 500）。

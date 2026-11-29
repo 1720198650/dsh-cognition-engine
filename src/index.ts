@@ -5704,6 +5704,66 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
       { method: 'POST', requireAuth: explicitLock },
     );
 
+    // —— PER-21：能力边界自述 ——
+    //
+    // **原来计划写的是「宿主核心层改不了」，我查了 DSH 运行时，那个说法不准确**：
+    // `systemPrompt` Service 有 `suppressRuntimeContext()`，
+    // `system-prompt/assemble` 是 waterfall——**技术上改得了**。
+    //
+    // 所以这个路由不撒谎，它列清「我们实际做了什么、没做什么」。
+    //
+    // 依据 AEGIS：`Prompt-layer controls ... produce no audit record of what was
+    // blocked`——提示词层不产审计，所以边界要能问、能查。
+    route('/cognition-engine/capability-boundaries', () => ({
+      // 我们**做了**的：只追加，不替换
+      appends: [
+        '工作准则（playbook 段）',
+        '资料提示（sourceHint）',
+        '语感样本（voice）',
+        '技能（skill）',
+        '假设台账（assumptions）',
+        '人格块（persona / human）',
+        '立场（stance）',
+      ],
+      // 我们**没做**的：有能力但不碰
+      notTouched: [
+        'DSH 的身份声明',
+        '当前日期',
+        '工具列表（能力边界）',
+        '权限/审批策略',
+        '宿主原有的任何 prompt 段',
+      ],
+      // 技术上能不能改（诚实：能）
+      technicallyModifiable: {
+        identity: true,
+        runtimeContext: true,   // suppressRuntimeContext()
+        promptSections: true,   // system-prompt/assemble 是 waterfall
+        note:
+          '这些**技术上改得了**（DSH 插件是平权的）。我们不做，是因为不该做——' +
+          '不是改不了。MITRE 把「改系统提示」列为攻击技术 AML.T0081。',
+      },
+      // 关键区分
+      distinction: {
+        canCustomize: '这个助手怎么跟你说话、按什么判断（人格/立场/准则/语感）',
+        cannotCustomize: '它是谁、现在几点、它有什么能力（那些是事实，不是偏好）',
+        oneLine: '「自定义人格」不等于「能改 DSH 的身份声明」。',
+      },
+      // 我们自己的防护（都不是防恶意，是「事后说得清」）
+      safeguards: [
+        '删边界短语要留 warning + 审计 + 可 undo（PER-18）',
+        '改动进 history，能 asOf 查任意时刻（PER-16 / UNIFY-02）',
+        '人格快照可回滚（PER-16）',
+        '来源要能校验，悬空的不留（UNIFY-02）',
+        '写入时记断言者（UNIFY-01）',
+      ],
+      // 我们**做不到**的（诚实）
+      limitations: [
+        '阻止不了另一个插件改系统提示——DSH 插件是平权的',
+        '检测不到别人有没有改',
+        'lockedPhrases 是意图提醒，不是安全边界（AEGIS：提示词层守不住）',
+      ],
+      doc: 'docs/capability-boundaries.md',
+    }));
     // —— 语感层：只读公开讨论，学句式不学观点 ——
     route('/cognition-engine/voice/list', () => ({
       items: voice.list(50),
