@@ -31,6 +31,29 @@
  * - 轨迹**不能**直接变准则（一次经历变约束 = 把偶然当规矩）
  */
 export declare const PLAYBOOK_SECTIONS: readonly ["约定", "坑", "状态", "未分类"];
+/**
+ * tentative（弱准则）试运行的节奏（2026-12-02）。
+ *
+ * ## 为什么要有这个
+ *
+ * 原来 tentative 条目在 renderDetailed 里被**硬过滤**，永远不注入。
+ * 而「升正」的判断依据是 usage.implicitOk —— 需要它被注入过才有反馈。
+ * 于是形成死锁：不注入 → 没反馈 → 永远不升正 → 永远不注入。
+ *
+ * 这跟 MAGE-01 解决过的「从没注入→分数追不上→永远不注入」是同一类问题，
+ * 但 MAGE 的 recency bonus 只解决了分数，管不了 tentative 这个布尔硬过滤。
+ *
+ * ## 怎么破
+ *
+ * 每 TENTATIVE_TRIAL_EVERY 轮，挑 TENTATIVE_TRIAL_MAX 条**最久没注入的**
+ * tentative 条目混进注入（试运行）。拿到 implicitOk 后，
+ * promoteTentative() 按阈值自动升正。这样死锁被打通。
+ */
+export declare const TENTATIVE_TRIAL_EVERY = 8;
+/** 一次试运行最多带几条 tentative（别挤占正式条目的预算）。 */
+export declare const TENTATIVE_TRIAL_MAX = 1;
+/** 升正阈值：隐含应用这么多次且零纠正，就认为这条站得住。 */
+export declare const TENTATIVE_UPLIFT_IMPLICIT = 3;
 export type PlaybookSection = (typeof PLAYBOOK_SECTIONS)[number];
 export type PlaybookStatus = 'active' | 'pending' | 'retired' | 'expired' | 'rejected';
 /** 来源等级：只升不降，agent 不能自封 human。 */
@@ -324,6 +347,13 @@ export interface PlaybookStats {
     audited: number;
     helpfulTotal: number;
     harmfulTotal: number;
+    /**
+     * 还挂着 tentative 的生效条数（2026-12-04）。
+     *
+     * 面板要显示「N 条待确认」并给一键升正按钮。
+     * 这些条目每 TENTATIVE_TRIAL_EVERY 轮才试运行一次，不点按钮就得等几十轮。
+     */
+    tentative: number;
 }
 export declare class PlaybookStore {
     private readonly filePath;
@@ -517,6 +547,40 @@ export declare class PlaybookStore {
      * 返回实际更新的条数（0 表示没有匹配的条目，不静默当成功）。
      */
     markInjected(ruleIds: readonly string[], turn: number): number;
+    /**
+     * 弱准则自动升正（2026-12-02）。
+     *
+     * 依据：tentative 条目现在会轮转试运行（见 renderDetailed 的 trial 逻辑）。
+     * 试运行攒到 implicitOk ≥ TENTATIVE_UPLIFT_IMPLICIT 且零纠正零差评，
+     * 说明这条在真实对话里站得住，升为正式准则（不再 tentative）。
+     *
+     * 为什么用 implicitOk 而不是 appliedGood 作升正依据：
+     *   implicitOk 是「跟着做了且没被反驳」的弱信号，数量多、能反映真实使用；
+     *   appliedGood 要用户明确确认，极其罕见，拿它当门槛等于永远不升。
+     * 所以用 implicitOk 升正、用 appliedBad/userCorrected 一票否决——保守组合。
+     */
+    promoteTentative(minImplicit?: number): {
+        promoted: string[];
+    };
+    /**
+     * 手动强制升正单条弱准则（2026-12-04）。
+     *
+     * 为什么不复用 promoteTentative 的阈值：那条要攒够 implicitOk 才升，
+     * 而刚上线的弱准则 implicitOk=0，用户等不了几十轮。
+     * 用户看一眼内容觉得对，就该能立刻让它生效——判断权归用户，不归计数器。
+     *
+     * 只允许对 active + tentative 的条目操作：
+     *   - pending（没审过）不走这里，该走 accept()
+     *   - 已 retired / rejected 的不能靠这个复活，该走 revive()
+     */
+    forcePromote(id: string): boolean;
+    /** 一键升正全部弱准则（面板「全部升正」按钮用）。 */
+    forcePromoteAll(): {
+        promoted: string[];
+        skipped: string[];
+    };
+    /** 当前还挂着 tentative 的条目（面板要显示「有几条待确认」）。 */
+    tentativeEntries(): PlaybookEntry[];
     /**
      * 分项打标。
      *

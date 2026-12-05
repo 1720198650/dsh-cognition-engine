@@ -44,6 +44,14 @@
  * 所以没有理由把它写死在我的代码里。
  */
 export interface PetLinkConfig {
+  /** 观察源：session = 看 DSH 会话活动（默认）；window = 看活动窗口标题。 */
+  source?: 'session' | 'window';
+  /** 会话观察的触发阈值（可说度）。默认 0.4：单次失败/长任务就能开口。 */
+  sourceThreshold?: number;
+  /** 会话观察的最短间隔（毫秒）。默认 8 分钟。 */
+  sourceMinIntervalMs?: number;
+  /** 会话观察每小时最多说几句。默认 4。 */
+  sourceMaxPerHour?: number;
   /** 总开关。关掉 = 完全不碰桌面也不注册 provider。 */
   enabled?: boolean;
   /** 允许**主动**吐槽（`/broadcast`）。关掉后仍然能被动对话。 */
@@ -79,6 +87,21 @@ export interface PetLinkConfig {
 /** 配置解析后的形状（全部必填）。 */
 export interface ResolvedPetLinkConfig {
   enabled: boolean;
+  /**
+   * 观察源（2026-12-01 新增）。
+   *
+   * - `session`：看 DSH 会话活动（轮次时长、工具调用、失败）——**默认**。
+   *   这是真实工作内容，比窗口标题有信息量得多。
+   * - `window`：看活动窗口标题（旧行为）。只知道你在用哪个软件，
+   *   吐槽容易变成「你在弄 DSH 插件」这种废话。
+   */
+  source: 'session' | 'window';
+  /** 会话观察的触发阈值。 */
+  sourceThreshold: number;
+  /** 会话观察的最短间隔（毫秒）。 */
+  sourceMinIntervalMs: number;
+  /** 会话观察每小时最多说几句。 */
+  sourceMaxPerHour: number;
   broadcastEnabled: boolean;
   maxPerDay: number;
   minIdleMs: number;
@@ -102,6 +125,10 @@ export const PET_LINK_DEFAULTS = {
   captureEnabled: true,
   injectVoice: true,
   petId: 'main',
+  source: 'session' as 'session' | 'window',
+  sourceThreshold: 0.4,
+  sourceMinIntervalMs: 8 * 60_000,
+  sourceMaxPerHour: 4,
 } as const;
 
 /** 把用户配置归一化成全部必填的形状。非法值回落默认。 */
@@ -111,6 +138,11 @@ export function resolvePetLinkConfig(raw: PetLinkConfig | undefined): ResolvedPe
     if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
     return Math.min(max, Math.max(min, Math.round(v)));
   };
+  /** 小数版：num() 会四舍五入成整数，阈值（0.4 这种）不能用它。 */
+  const num2 = (v: unknown, fallback: number, min: number, max: number): number => {
+    if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
+    return Math.min(max, Math.max(min, v));
+  };
   const quiet = Array.isArray(src.quietHours) && src.quietHours.length === 2
     && typeof src.quietHours[0] === 'number' && typeof src.quietHours[1] === 'number'
     && src.quietHours[0] >= 0 && src.quietHours[0] <= 23
@@ -119,6 +151,14 @@ export function resolvePetLinkConfig(raw: PetLinkConfig | undefined): ResolvedPe
     : PET_LINK_DEFAULTS.quietHours;
 
   return {
+    // 默认 session：会话活动有信息量，窗口标题只说明「在用哪个软件」
+    source: src.source === 'window' ? 'window' : 'session',
+    // 阈值 0.1~1：低于 0.1 等于每件事都说，高于 1 基本不会说
+    sourceThreshold: num2(src.sourceThreshold, 0.4, 0.1, 1),
+    // 最短间隔 1 分钟~2 小时
+    sourceMinIntervalMs: num(src.sourceMinIntervalMs, 8 * 60_000, 60_000, 2 * 60 * 60_000),
+    // 每小时 0~20 句
+    sourceMaxPerHour: num(src.sourceMaxPerHour, 4, 0, 20),
     enabled: src.enabled === true,
     broadcastEnabled: src.broadcastEnabled === true,
     // 一天最多 0~100 次
@@ -247,7 +287,7 @@ export const WINDOW_TITLE_CAP = 80;
  * 4. 压空白、截断
  *
  * **第 1 步为什么是「留文件名」而不是「删整段」**（2026-11-29 实测踩的）：
- * 早期写法把 `C:\Users\tce\项目计划.xlsx` 整段删掉，剩下 ` - Excel`，
+ * 早期写法把 `<home>\项目计划.xlsx` 整段删掉，剩下 ` - Excel`，
  * 而后缀匹配要找 ` - `（带前导空格），`- Excel` 匹配不上，最后输出 `- Excel`。
  */
 export function cleanWindowTitle(raw: string): string {
@@ -359,6 +399,105 @@ export function buildChitchatPrompt(
 }
 
 /**
+ * 把消息历史压成「用户：… / 你：…」的行（2026-12-01）。
+ *
+ * ## 为什么要有这个
+ *
+ * 用户指出「是不是没有上下文呀」——原来 petReply 只把当前这一句喂给模型，
+ * 前面聊过的全丢，所以它只能答「我哪知道你问啥」。
+ *
+ * ## 两个容易错的点
+ *
+ * 1. **必须丢掉最后一条**：调用前 petWindowOnce 已把本次用户消息写进历史，
+ *    不切掉就会和下面单独拼的「用户随口对你说」重复，模型会以为用户在自言自语。
+ * 2. **单条要截断**：历史是背景不是正文，一条几百字会把上下文吃光。
+ *
+ * @param messages 完整消息历史（按时间升序）
+ * @param currentText 本次要回复的用户消息
+ * @param maxEntries 最多取几条（默认 8 = 4 轮）
+ */
+export function buildHistoryLines(
+  messages: ReadonlyArray<{ role: string; text: string }>,
+  currentText: string,
+  maxEntries = 8,
+): string[] {
+  if (messages.length === 0) return [];
+  const last = messages[messages.length - 1];
+  // 只在「最后一条确实是本次这句」时才切，避免误删真实历史
+  const trimmed =
+    last !== undefined && last.role === 'user' && last.text === currentText
+      ? messages.slice(0, -1)
+      : messages;
+  const out: string[] = [];
+  for (const m of trimmed.slice(-Math.max(1, maxEntries))) {
+    const who = m.role === 'user' ? '用户' : '你';
+    const said = m.text.replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (said.length === 0) continue;
+    out.push(`${who}：${said}`);
+  }
+  return out;
+}
+
+/**
+ * 生成「看着你干活」的吐槽提示词（2026-12-01，会话观察模式）。
+ *
+ * ## 与 buildChitchatPrompt 的区别
+ *
+ * 窗口模式只知道标题，所以提示词里反复强调「不确定就别猜」。
+ * 会话模式拿到的是**真实工作内容**：一轮跑了多久、调了什么工具、是不是挂了。
+ * 这时反而要它**具体说事**——不许再讲「你在弄 DSH 插件」那种废话。
+ *
+ * ## 为什么单独一个函数而不是加参数
+ *
+ * 两种模式的约束是相反的（一个要克制、一个要具体），塞进同一个函数
+ * 会让提示词变成一堆 if，模型也分不清当前该走哪套。
+ *
+ * @param context SessionWatcher 生成的现场摘要（多行）
+ */
+export function buildSessionCommentPrompt(
+  context: string,
+  options: { persona?: string; voice?: string } = {},
+): string {
+  const parts: string[] = [];
+
+  const personaText = (options.persona ?? '').trim();
+  if (personaText.length > 0) {
+    parts.push('【你是谁】下面这段是你的身份和说话方式，**照着它说话，不要复述它**：', personaText, '');
+  }
+
+  const voiceText = (options.voice ?? '').trim();
+  if (voiceText.length > 0) {
+    parts.push('【你最近学到的说话方式】学的是句式，不是观点；能用就用，不贴切就别硬套：', voiceText, '');
+  }
+
+  parts.push(
+    '【你看到的情况】你就在旁边看着对方干活，刚才发生的是：',
+    context.trim().length === 0 ? '（没什么特别的）' : context.trim(),
+    '',
+    '【此刻】用一句话搭个话或吐槽。硬要求：',
+    '1. 不超过 40 字，因为是桌宠气泡显示；',
+    '2. **只谈这两样之一**：',
+    '   （a）这活儿本身：在做什么、卡在哪、改到什么程度——从「用户说的」里读；',
+    '   （b）对方这个人：又改主意了、连着发好几条、就丢了一句「继续」、来回折腾同一件事；',
+    '3. **绝对不要数次数**：不许说「连调 N 次工具」「跑了 N 分钟」「翻了 N 个文件」',
+    '   「N 次 pwsh / run_code / edit / 浏览器」。那些是机器日志，不是人话，用户明确说了不要；',
+    '4. 说人话，像旁边坐着的人随口一句；不要「检测到」「看起来您」这种腔；',
+    '5. 不要给建议、不要说教、不要安慰，也不要表决心；',
+    '6. **只输出那句话本身**：不要引号、不要解释、不要 markdown。',
+    '',
+    '好例子（照这个方向）：',
+    '- 「这个 BOM 你到底想改到哪年去」（谈工作内容，带情绪）',
+    '- 「又改方案了，今天第三回了吧」（谈用户行为）',
+    '- 「你就回了个『继续』，我哪知道要继续啥」（谈用户行为）',
+    '坏例子（下面这种一律不要）：',
+    '- 「19 次 run_code，这轮真能磨」（数次数）',
+    '- 「翻了十来个文件，眼都花了」（数文件）',
+  );
+
+  return parts.join('\n');
+}
+
+/**
  * 判断生成的回复是不是「元话术」而不是真吐槽。
  *
  * **为什么要这层**（2026-11-29）：提示词里已经写了「只输出那句话、不要说好的」，
@@ -381,4 +520,23 @@ export function looksLikeMeta(reply: string): boolean {
   // 整句被引号包着（模型把自己当转述者）
   if (/^["「『].*["」』]$/.test(reply.trim())) return true;
   return false;
+}
+
+/**
+ * 判断回复是不是在「报工具次数」而不是真吐槽（2026-12-04）。
+ *
+ * 为什么单列：用户明确说不要「19 次 run_code，这轮真能磨」这种机器日志。
+ * 提示词改了也可能漏，加一道确定性拦截兜底——命中即丢（不弹日志）。
+ *
+ * 只拦「工具/机制 + 次数」，不拦「用户行为 + 次数」：
+ *   「又改方案了，今天第三回了吧」是**好吐槽**（谈用户行为），必须放行；
+ *   「连调十次工具」才是要拦的。
+ */
+export function looksLikeActivityMetrics(reply: string): boolean {
+  const t = reply.trim();
+  if (t.length === 0) return false;
+  const hasCount = /[0-9０-９一二三四五六七八九十百千万几]+\s*[来多]?\s*(次|遍|分钟|个)/.test(t);
+  if (!hasCount) return false;
+  const mechanism = /(工具|调用|run_code|pwsh|edit|浏览器|文件|read|bash|grep|tsc|命令|分钟)/i;
+  return mechanism.test(t);
 }

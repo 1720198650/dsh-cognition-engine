@@ -138,4 +138,4 @@ export interface SkillEntry {
 - Agent Skills：规范 <https://agentskills.io/specification>｜最佳实践 <https://agentskills.io/skill-creation/best-practices>｜Anthropic 文档 <https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview>
 - Voyager <https://arxiv.org/abs/2305.16291>｜ExpeL <https://arxiv.org/abs/2308.10144>｜AWM <https://arxiv.org/abs/2409.07429>｜CoALA <https://arxiv.org/abs/2309.02427>
 - SkillHone <https://arxiv.org/abs/2606.08671>｜Skill Shadowing <https://arxiv.org/abs/2605.24050>｜Skill Scaling Laws <https://arxiv.org/abs/2605.16508>
-- 本仓既有：[docs/l3-anchor.md](<D:/dshgz/cognition-engine/docs/l3-anchor.md>)（锚校验）、`src/learning.ts`（Anchor / 候选队列）、`src/playbook.ts`（边界与计数铁律）
+- 本仓既有：[docs/l3-anchor.md](<<workspace>/cognition-engine/docs/l3-anchor.md>)（锚校验）、`src/learning.ts`（Anchor / 候选队列）、`src/playbook.ts`（边界与计数铁律）

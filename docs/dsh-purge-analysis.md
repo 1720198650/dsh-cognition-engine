@@ -76,7 +76,7 @@ cognition-style.jsonl       153.7 KB
 
 `injection.jsonl` / `register.jsonl` / `style.jsonl` 里存的是**用户原话**。
 
-**里面有站名、人名、文件路径，可能还有密钥（我们这几轮就出现过 `D:\dshgz\key.txt`）。**
+**里面有站名、人名、文件路径，可能还有密钥（我们这几轮就出现过 `<workspace>\key.txt`）。**
 
 **理论支撑**：FSFM（2604.20300）把选择性遗忘的价值分三维度：
 

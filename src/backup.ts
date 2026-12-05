@@ -188,7 +188,7 @@ export function listBackups(backupDir: string): BackupEntry[] {
       try {
         const buf = readFileSync(path);
         bytes = buf.byteLength;
-        const payload = JSON.parse(gunzipSync(buf).toString('utf8')) as BackupPayload;
+        const payload = JSON.parse(gunzipSync(buf).toString('utf8').replace(/^\uFEFF/, '')) as BackupPayload;
         files = Object.keys(payload.files ?? {}).length;
         digest = sha256(JSON.stringify(payload));
       } catch {
@@ -244,7 +244,7 @@ export function restoreBackup(options: {
 }): RestoreResult {
   const now = options.now ?? Date.now();
   const buf = readFileSync(options.archivePath);
-  const payload = JSON.parse(gunzipSync(buf).toString('utf8')) as BackupPayload;
+  const payload = JSON.parse(gunzipSync(buf).toString('utf8').replace(/^\uFEFF/, '')) as BackupPayload;
   const files = payload.files ?? {};
   if (Object.keys(files).length === 0) {
     throw new Error('备份里没有文件，拒绝恢复');

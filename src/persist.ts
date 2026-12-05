@@ -98,7 +98,7 @@ export class JsonStateStore<T> {
     }
     let data: T;
     try {
-      data = JSON.parse(raw) as T;
+      data = JSON.parse(raw.replace(/^\uFEFF/, '')) as T;
     } catch {
       this.quarantine();
       return false;
@@ -119,7 +119,7 @@ export class JsonStateStore<T> {
       const raw = readFileSync(this.filePath, 'utf8');
       // 同步路径不校验 checksum：加载阶段宁可先起来，也不要因为校验失败丢光数据。
       // 校验失败的情况交给下一次 load()/写入前的检测。
-      this.restore(JSON.parse(raw) as T);
+      this.restore(JSON.parse(raw.replace(/^\uFEFF/, '')) as T);
       try {
         const st = statSyncLite(this.filePath);
         if (st !== null) this.lastDiskMtimeMs = st;
@@ -264,7 +264,7 @@ export class JsonStateStore<T> {
           await writeFile(this.checksumPath, sha256(raw), 'utf8');
           await this.rememberDiskMtime();
         });
-        this.restore(JSON.parse(raw) as T);
+        this.restore(JSON.parse(raw.replace(/^\uFEFF/, '')) as T);
       })
       .catch(() => {
         /* 回滚失败不抛，由调用方按返回值/后续读取判断 */

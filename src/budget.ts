@@ -124,7 +124,7 @@ export class BudgetStore {
     this.loaded = true;
     try {
       if (!existsSync(this.filePath)) return false;
-      const raw = JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<BudgetDoc>;
+      const raw = JSON.parse(readFileSync(this.filePath, 'utf8').replace(/^\uFEFF/, '')) as Partial<BudgetDoc>;
       if (raw === null || typeof raw !== 'object' || raw.schema !== 'cognition.budget') return false;
       this.doc = {
         schema: 'cognition.budget',

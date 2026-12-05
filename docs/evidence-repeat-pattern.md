@@ -101,12 +101,12 @@ Time sampled while preparing turn / Tokens prefixed with @
 ## 修的过程里又踩了三个小坑
 
 1. **`<path>` 没有闭合标签**：`excerpt` 被截断到 40 字，
-   `<path>D:\dshgz\2026工作\...\微` 根本没有 `</path>`。
+   `<path><workspace>\工作目录\...\微` 根本没有 `</path>`。
    要求成对闭合的正则**一条都匹配不上**，路径全漏进来。
    → 改成「以 `<path>` 开头就拦」。
 2. **`Agent \w+ sent a message` 匹配不上带连字符的 id**（`rev1118-a2`）。
    → 改成 `[\w-]+`。
-3. **纯路径没被拦**：`D:\dshgz\2026工作\11.08` 这种没有 `<path>` 包裹的整条消息。
+3. **纯路径没被拦**：`<workspace>\工作目录\11.08` 这种没有 `<path>` 包裹的整条消息。
    → 加 `PURE_PATH` 判据。
 
 ## 还有一个：同一件事被分成两簇

@@ -104,7 +104,7 @@ export class TopicStore {
 
   loadSync(): boolean {
     try {
-      this.restore(JSON.parse(readFileSync(this.filePath, 'utf8')) as TopicFile);
+      this.restore(JSON.parse(readFileSync(this.filePath, 'utf8').replace(/^\uFEFF/, '')) as TopicFile);
       return true;
     } catch {
       this.data = { version: 1, revision: 0, updatedAt: 0, topics: [] };
@@ -114,7 +114,7 @@ export class TopicStore {
 
   async load(): Promise<boolean> {
     try {
-      this.restore(JSON.parse(await readFile(this.filePath, 'utf8')) as TopicFile);
+      this.restore(JSON.parse((await readFile(this.filePath, 'utf8')).replace(/^\uFEFF/, '')) as TopicFile);
       return true;
     } catch {
       this.data = { version: 1, revision: 0, updatedAt: 0, topics: [] };

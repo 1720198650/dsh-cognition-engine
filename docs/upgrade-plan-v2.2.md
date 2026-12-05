@@ -1,5 +1,10 @@
 # 认知引擎升级方案 v2.2 —— 从「可信记忆」到「可复用经验层」
 
+> ⚠️ **「经验层」部分已被 [upgrade-plan-experience-v3.md](upgrade-plan-experience-v3.md) 取代**（2026-12-04）。
+> v3 保留本文的 Episode 方向，但修掉三处：补 2025–2026 成熟工作（ExpeL/AWM/ReMe 等）、砍越界的 MCP/BYOB、补「结果信号可信度」这个命门。
+> 本文其余内容（数据模型、三闭环思路）仍可作决策记录参考。
+
+
 > **状态**：方案（未实现）。**前置**：[upgrade-plan-v2.1.md](upgrade-plan-v2.1.md)（可信度治理）与 `playbook-plan.md`。
 > **一句话**：在 v2.1「让记忆可信」之上补三层——**Episode（原始经验，一等证据）→ Experience（可复用经验，带战绩与证据链）→ Portability（MCP / SKILL / BYOB 外壳）**，并把「自动合并」降级为**显式闸门**。
 > **不做**：编排引擎、沙箱/VM、模型训练、协议标准（这些已由 superagent / BYOB / MCP / A2A 占位）。

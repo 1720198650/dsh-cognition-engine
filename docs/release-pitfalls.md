@@ -132,7 +132,7 @@ $pkg = "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\dsh-cognition-engine
 ### 现象
 
 ```
-[ENOENT] no such file or directory, stat 'D:\dshgz\cognition-engine\dsh-cognition-engine-0.14.0.tgz'
+[ENOENT] no such file or directory, stat '<workspace>\cognition-engine\dsh-cognition-engine-0.14.0.tgz'
 ```
 
 ### 根因
@@ -140,7 +140,7 @@ $pkg = "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\dsh-cognition-engine
 `profile/package.json` 的依赖是：
 
 ```json
-"dsh-cognition-engine": "file:D:/dshgz/cognition-engine/dsh-cognition-engine-0.14.0.tgz"
+"dsh-cognition-engine": "file:<workspace>/cognition-engine/dsh-cognition-engine-0.14.0.tgz"
 ```
 
 **版本号写死在路径里**。所以：

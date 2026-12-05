@@ -1,4 +1,1554 @@
-﻿# 更新报告
+# 更新报告
+
+## v0.16.63（2026-12-06）— 发版：npm 首发 0.16.63（0.16.62 被 npm 状态 bug 卡住）
+
+### 为什么跳号
+0.16.62 执行 ``npm publish`` 后 npm 返回：
+``````
+E409 Conflict — Cannot publish over previously staged version "0.16.62"
+``````
+但复查三项全部为空：
+- ``npm stage list dsh-cognition-engine`` → **No staged versions**
+- ``.....0.16.62.tgz`` → **404**
+- registry 元数据 ``versions`` → **没有 0.16.62**
+
+即版本号被服务端标记占用、包却没上去（npm/cli#9889 同类现象）。改为 0.16.63 发布。
+
+### 本次发版前做的六步（ctxt-00001）
+1. **卸载验证**：``apply()`` 返回 ``disposeAll``，清理 5 个 ``setInterval`` + ``stateStore.close()`` + 全部 ``disposers`` —— 静态确认无悬挂监听
+2. **兼容性**：``engines.dsh`` = ``>=0.2.1-rc.2 <0.3.0-0``，当前生态 0.2.2-rc.x 落在范围内；``node >=22``（实际 v22.23.2）
+3. **代码优化**：清掉 3 处调试打点（``feedback.enter`` / ``trace.attempt`` / ``usertext.assign``），保留 ``success-trace.recorded`` 正常审计
+4. **README**：重写「界面」章节（旧六页 → 新 11 组），补「技能页」「资料库自动收录」两节，清掉 CHANGELOG 里 49 个 BOM
+5. **安装验证**：``npm pack`` → 干净目录 ``npm install`` → ``require`` 成功、6 个关键子模块可加载；包内 198 文件、无 ``.bak``
+6. **发布**：``npm publish --registry=https://registry.npmjs.org``
+
+### 包内容
+
+---
+## v0.16.62（2026-12-06）— L8：撤除旧认知引擎面板（用户：「老认知引擎ui可以舍去了」）
+
+### 改动
+- **删除旧面板的两个注册点**：
+  - `main` key `cognition-engine`（组件 `Panel`）
+  - `sidebar.panellist` id `cognition-engine` order 30（组件 `CogIcon`）
+- **新面板接管**：key/id 从 `cognition-engine-next` 改为 `cognition-engine`，
+  名称从「认知引擎（新）」改为「**认知引擎**」，order 31 → 30
+- 结果：侧边栏只剩一个「认知引擎」入口
+
+### 为什么保留旧组件定义
+`Panel` / `CogIcon` 的代码还在文件里，只是不再注册。
+理由：删代码风险大于收益（client.js 5900 行，删错一处就白屏），留着便于回滚。
+确认新版稳定后再单独清理。
+
+### 踩的坑
+第一次替换失败：锚点里把组件名 `CogIcon` 写成了 `PanelIcon`。
+改为**按行号精确删除**（先校验 8 行内容含 `key: 'cognition-engine'` 和 `CogIcon` 才动手）。
+
+### 边界
+- 待重启验收：侧栏应只有一个「认知引擎」，点开是新面板。
+- 旧面板代码未删（死代码）。
+- 发布六步未做。
+
+---
+
+## v0.16.61（2026-12-06）— S3：双编码匹配（surface + structure，灰区不注入步骤）
+
+### 依据（已入库）
+**[src-96] Cross-Domain Transfer of the Procedural Skill Cache（IEEE）**：
+`naive cross-domain retrieval that ignores this structure risks **negative transfer**
+by applying an inappropriate skill without adaptation`；
+解法是「encodes cached skills both by **surface features** and by a
+**domain-invariant structural schema**」。
+
+### 新增（src/skill.ts）
+- `structureScore(steps, taskTokens)`：技能 steps 与当前任务的重合率（结构维）
+- `dualMatch(skills, task)`：返回 `{ surface, structure, final, uncertain }`
+  - `final = 0.7 * surface + 0.3 * structure`
+  - `uncertain = structure < 0.25`（灰区）
+- 常量：`DUAL_SURFACE_WEIGHT=0.7` / `DUAL_STRUCTURE_WEIGHT=0.3` / `DUAL_STRUCTURE_FLOOR=0.25`
+
+### 接入（index.ts:renderSkillHint）
+灰区技能**只给名字和分数、不注入步骤**——让模型知道「可能有这条路」，
+但不给它一套照搬就会错的做法。
+
+### 试算（真实技能库）
+```
+照片文档整理  ← 「这个照片文档要整理成 docx」  表层1.00 结构0.33 → 正常注入
+论文研究并入计划 ← 「查一下论文有什么支撑」    表层0.67 结构0.00 → 灰区，不注入步骤
+今天天气怎么样 → 无匹配
+```
+
+### 修了一个自己踩的坑
+第一版 structureScore 分母用 `min(5, 词数)`，「照片文档」结构分只有 0.20 → 误判灰区。
+**matchScore 的注释里就写着「比率算法把短任务稀释了」，我在旁边又踩一次。** 改 `min(3)` 后正常。
+
+### 已知局限（未解决）
+「帮我**发个版**」匹配不上 trigger 的「**发版**」—— CJK bigram 切出「发个」「个版」，
+碰不到「发版」。要修需词典级分词，代价大，先记录。
+
+### 边界
+- 诊断打点仍在（4 处）。
+- 发布六步未做。
+
+---
+
+## v0.16.60（2026-12-06）— 修：两处写同一文件，赋值处把 tools 覆盖了
+
+### 0.16.59 验证结果
+```
+cognition-last-user.json = {"lastUserText":"重启了","at":...}   ← 没有 tools 字段
+00:16:28  trace.attempt  task=重启了  result=suc-mxam7geo-fizh
+00:16:28  success-trace.recorded  weak / 步骤 0 条：
+```
+首句能记（task 有、result 有），但 **steps 仍 0 条**。
+
+### 根因
+两处写同一个文件、格式不同：
+- `turn/end` 写 `{ lastUserText, tools }`
+- `user/message`（赋值处）写 `{ lastUserText }` ← **整体覆盖，tools 没了**
+
+### 改法
+赋值处改成**读-改-写**：先读现有内容、展开、只覆盖 `lastUserText`，
+保留 `turn/end` 写进去的 `tools`。
+
+### 现状
+```
+带 tool: 序列的轨迹 = 2 条（turn=1042/1043，都是 [tool:pwsh]）
+技能库 = 5 条，全部 sourceTraceIds=0（手写的，还没被自动蒸馏替换）
+```
+
+### 边界
+- 诊断打点仍在（4 处）。
+- 发布六步未做。
+
+---
+
+## v0.16.59（2026-12-06）— 工具序列也持久化（重启后首条轨迹 steps 为空）
+
+### 0.16.58 验证结果：持久化通了
+```
+✓ cognition-last-user.json = {"lastUserText":"重启了",...}
+00:14:20  trace.attempt        task=重启了  result=suc-mxam4pg9-cfh3   ← 重启后首句记上了
+00:14:20  success-trace.recorded  weak / 步骤 0 条：
+```
+**「重启后第一句不算证据」这个缺陷修好了。**
+
+### 但 steps 是 0 条
+`lastTurnToolSeq` 同样是**内存变量**，重启就丢 —— 所以首条轨迹只有 task、没有工具序列。
+
+### 改法
+1. 同一个文件里增存 `tools` 数组（turn/end 快照工具序列时写入）
+2. 启动时恢复进 `lastTurnToolSeq` 的 `__restored__` 键
+3. `record` 读工具序列时，会话键取不到就退回 `__restored__`
+
+### 当前轨迹现状
+```
+带 tool: 序列 = 2 条，都是 [tool:pwsh]
+```
+再攒几条同类就能触发 LCS 聚类（阈值 0.6，需要 3 条同簇 + 30 分钟冷却）。
+
+### 边界
+- 诊断打点仍在（4 处），确认稳定后清理。
+- 发布六步未做。
+
+---
+
+## v0.16.58（2026-12-06）— 持久化改到赋值处（turn/end 里没写成）
+
+### 实测（0.16.57 重启后）
+1. `cognition-last-user.json` **不存在** —— turn/end 里那段嵌套 try 没写成
+2. 重启后第一句 `00:12:50` 仍然 `lastUser= / result=undefined`（符合预期：文件没生成所以恢复不到）
+
+### 好消息
+重启前两轮都成功记了轨迹：
+```
+00:10:25  turn=1042  task=重启了  steps=[tool:pwsh]
+00:11:18  turn=1043  task=......  steps=[tool:pwsh]
+```
+轨迹库 `带 tool:` = **2 条**。
+
+### 改法
+把 `writeFileSync(lastUserFile, ...)` 从 turn/end 移到**赋值处**
+（`lastUserText = text` 之后）—— 那里有 `usertext.assign` 打点证明每轮必执行。
+
+### 边界
+- 每轮写一个几十字节的小文件，开销可忽略。
+- 诊断打点仍在。
+- 发布六步未做。
+
+---
+
+## v0.16.57（2026-12-06）— 修：重启后第一句话不算证据（链路已验证全通）
+
+### 先报喜：链路已通
+0.16.56 实测（**不重启**连说两句）：
+```
+00:10:25  feedback.enter          ids=1  msg=......  lastUser=重启了
+00:10:25  trace.attempt           task=重启了  result=suc-mxalzomu-wap9
+00:10:25  success-trace.recorded  weak / 步骤 1 条：tool:pwsh
+```
+轨迹库 `带 tool: 序列` 从 **0 → 1**，steps 是 `["tool:pwsh"]`，不再是文本噪音。
+
+**我前五轮验证全失败的原因**：每次都「部署→重启→你说一句→查」，
+而重启后 `lastUserText` 必为空 → record 拒收。等于反复测一个不可能成功的场景。
+真因 0.16.54 就修好了，0.16.55/56 是白折腾。
+
+### 本次修这个真缺陷
+`lastUserText` 是内存变量，重启后空串 → 重启后第一句话拿不到 task。
+
+修法：
+- 新增 `cognition-last-user.json` 持久化它
+- 启动时恢复（`existsSync` + JSON 解析，失败不阻塞）
+- `turn/end` 时写入（与 `lastTurnUserText` 同一处）
+
+恢复后，重启后第一句话判定的是「重启前最后一轮」，语义也说得通。
+
+### 边界
+- 诊断打点（feedback.enter / trace.attempt / usertext.assign）仍在，确认稳定后一并清掉。
+- 发布六步未做。
+
+---
+
+## v0.16.56（2026-12-06）— 诊断：lastUserText 到底有没有被赋值
+
+### 上一版结果（0.16.55 重启后，00:07:32）
+```
+feedback.enter  ids=1 msg=重启了 lastUser=        ← 仍是空
+trace.attempt   strength=weak task= result=undefined
+```
+改了 4110（真 record），task 依然取不到值。
+
+### 现在只剩一个未知
+```
+let lastUserText = '';
+if (!isRuntimeContext(text) && text.trim().length > 0) { lastUserText = text; }
+```
+这里有两个可能的断点：
+1. `isRuntimeContext(text)` 对用户消息误判为 true
+2. 这段代码根本没执行到
+
+已加打点 `usertext.assign`：记录 `runtime=` / `len=` / `head=`（前 24 字符）。
+- 有这条且 runtime=false → 赋值应该生效，问题在别处（比如闭包实例不一致）
+- 有这条且 runtime=true → isRuntimeContext 误判，要去修它
+- **没有这条** → 这段代码根本没执行，说明 user/message 分支本身有问题
+
+### 边界
+- 诊断打点已有 4 处（feedback.enter / trace.attempt / usertext.assign），确认后要一并清掉。
+- 发布六步未做。
+
+---
+
+## v0.16.55（2026-12-06）— 修：改错了位置（4110 才是 record）
+
+### 证据（0.16.54 重启后）
+```
+trace.attempt  strength=weak  task=   result=undefined
+```
+task 仍为空。
+
+### 根因：我改的是 episode，不是 record
+```
+4107  const trace = successTraces.record({   ← 真 record
+4110    task: lastUserText,                   ← 这里没改！
+4147    task: lastTurnUserText.get(...) ...   ← 我上一版改的是 episodeFromFeedback
+```
+两处都在 `applyFeedback` 里，长得像，我 grep 到了错误的那个。
+
+### 修法
+把 4110（record 的 task）改成 `lastTurnUserText.get(sessionId) ?? lastUserText`，
+诊断打点同步显示实际使用的值。
+
+### 教训
+同一函数里有两处 `task:`，我按「第一次匹配就改」下手，没核对上下文。
+这次改完把 4105-4122 打出来逐行确认，才敢部署。
+
+### 边界
+- 诊断打点保留。
+- 发布六步未做。
+
+---
+
+## v0.16.54（2026-12-06）— 修两个时序错位：record 挪到 turn/end + task 取上一轮用户文本
+
+### 证据（0.16.53 重启后的打点）
+```
+feedback.enter  subject=implicitOk  ids=1  msg=重启了  lastUser=   ← 空
+trace.attempt   subject=implicitOk  strength=weak  task=   result=undefined
+```
+**applyFeedback 终于被调用了**（门槛拆对了），但 `record` 因为 `task` 为空而拒收。
+
+### 两个时序错位
+**错位 1（原有）**：`applyFeedback` 在 4515 用 `lastUserText`，而 `lastUserText`
+在同一分支 4533 才赋值 → 永远拿到「上上轮」的话，重启后是空串。
+
+**错位 2（我上一版引入）**：`injectionLog.record` 放在 **turn/start**，记的是**当前轮**；
+下一轮 `user/message` 时 `latest()` 取到的最新一条正是它 —— 等于**拿自己判自己**，
+判完变 scored，真正的上一轮再也判不到。
+
+### 修法
+1. `injectionLog.record` 从 turn/start **挪到 turn/end**（记已结束的这一轮）
+2. 新增 `lastTurnUserText` Map：turn/end 时保存本轮用户文本
+3. `applyFeedback` 的 `task` 改用 `lastTurnUserText`，取不到再退回 `lastUserText`
+
+### 边界
+- 诊断打点暂时保留。
+- 发布六步未做。
+
+---
+
+## v0.16.53（2026-12-06）— 去掉证据门槛：短句也算证据
+
+### 诊断打点结果（0.16.52 重启后）
+```
+feedback.enter 一条都没有  →  applyFeedback 根本没被调用
+轨迹最新仍是 turn=1032
+```
+
+### 卡点
+上一版判据：`text.length >= 4 || prevToolCount >= 2`
+- 用户说「重启了」= 3 字 → 第一条不满足
+- `lastTurnToolSeq` 是**内存变量**，重启就清空 → `prevToolCount = 0` → 第二条也不满足
+
+**两道条件同时失效。** 上一轮明明调了十几次工具，重启一清全没了 ——
+这是我把它建在内存变量上的设计缺陷。
+
+### 改法
+```ts
+const enoughEvidence = text.trim().length > 0;
+```
+只要是你说的、非运行时注入块，就算证据。
+
+### 风险（已评估，可接受）
+「B」「对」「嗯」都会记轨迹。但轨迹只是**候选**：
+要攒够 3 条同类（LCS 相似度 ≥0.6）、过 30 分钟冷却、且经 `redactSensitive` 脱敏，
+才可能固化成一个技能。噪音进不了技能库。
+
+### 边界
+- 诊断打点（feedback.enter / trace.attempt）暂时保留，确认链路通了再降级。
+- 发布六步未做。
+
+---
+
+## v0.16.52（2026-12-06）— 诊断：applyFeedback 是否被调用、record 返回什么
+
+### 上一版验证结果（0.16.51 重启后）
+**注入链已通**：`cognition-injection.jsonl` 新增 10 条，
+turn=1035 出现 `pending → scored`（说明 markVerdict 在跑）。
+
+**但轨迹仍未新增**（最新停在 turn=1032 / 23:31）。
+
+### 两个已知事实的矛盾
+- injection.jsonl 里 turn=1035 `rules=1` → markVerdict 应返回 1 个 ruleId
+- 审计里 `success-trace.recorded` 最新一条还是 23:31
+→ 说明 `applyFeedback` 要么没被调用，要么 `record` 返回了 undefined。
+
+### 本次改动（纯诊断）
+在 `applyFeedback` 入口与 `record` 出口各写一行审计：
+- `feedback.enter`：kind / ids.length / message / lastUserText
+- `trace.attempt`：strength / task / record 返回值（id 或 undefined）
+
+下次重启后看这两行就能定位：没 enter = 上游没调；enter 但 result=undefined = record 拒收（task/approval 为空）。
+
+### 边界
+- 诊断日志确认后应降级（audit 文件已 1.1MB，不能长期每轮两行）。
+- 发布六步未做。
+
+---
+
+## v0.16.51（2026-12-06）— **重大发现**：injectionLog.record 全项目 0 次调用，学习链整体是死的
+
+### 怎么发现的
+用户说「2 个字」后轨迹仍未新增（最新停在 turn=1032）。继续往上追，发现：
+
+```
+injectionLog.record(...)   ← 全项目一次都没被调用！
+```
+
+### 这条死链的完整因果关系
+```
+injectionLog.record 从不调用
+  → injectionLog 永远空
+  → latest(sessionId) 永远 undefined
+  → implicitOk / confirmation 判定全部跳过（代码里 if (prev !== undefined)）
+  → applyFeedback 从不执行
+  → successTraces.record 从不执行
+  → 技能从不蒸馏
+```
+
+**所以 0.16.47 ~ 0.16.50 我做的「自动蒸馏」全部跑在一条没有输入的链上。**
+之前的 auto_scheduler、LCS 判据、证据门槛，逻辑都对，但上游没数据。
+
+### 修法
+在 `turn/start` 里补 `injectionLog.record(sessionId, turn, ruleIds, chars)`：
+- 这里同时拿得到 sessionId 和 turn，且**每轮只有一次**
+- **不能**放在 `systemPrompt.text()` 里：那个函数每次装配都调
+  （代码注释里写着 v0.11.0 在这里写过日志，结果把注入表写成了轮询计数器，所以被改回纯函数）
+- `renderInjectedContext()` 是纯函数，这里调它只预览本轮会注入什么，无副作用
+
+### 诚实说明
+这条链坏掉不是这一版才坏的 —— 从 injectionLog 引入起就没接过写入点。
+我前面几轮反复「修自动蒸馏」，一次都没往下追到 record，是验证不到位的表现。
+
+### 边界
+- 待重启后验证：轨迹应开始新增、steps 带 tool: 前缀
+- 发布六步未做
+
+---
+
+## v0.16.50（2026-12-06）— 证据门槛：短句 + 有工具调用也算
+
+### 问题（重启后实测发现）
+`cognition-success-traces.json` 里最新轨迹停在 turn=1032，之后一条没新增。
+查下来不是代码断链，是**证据门槛挡住**：
+
+```
+if (!isRuntimeContext(text) && text.trim().length >= 4 && config.autoFeedback)
+```
+
+而用户最近说的是 `B`(1字) / `A+B`(3字) / `重启了`(3字) / `正常吗`(3字) ——
+**全部 <4 字，隐式正信号从不判定，轨迹从不记录，整条学习链不启动。**
+
+这不是 bug，但对说话简洁的用户不友好：永远攒不起经验证据。
+
+### 用户选 A：短句 + 上一轮有 ≥2 次工具调用也算证据
+```ts
+const prevToolCount = (lastTurnToolSeq.get(sessionId) ?? []).length;
+const enoughEvidence = text.trim().length >= 4 || prevToolCount >= 2;
+```
+理由：工具调用是**硬行为**，比语气可靠；短句 + 一串工具动作，说明上一轮的活确实推进了。
+
+### 顺带说明前几轮的错误预期
+我上一版说「重启后应该能看到 tool: 前缀」——**这个预期是错的**，因为没算到这层门槛。
+`record` 收 toolSequence 的能力本身已用单元测试验证过（3 条同序轨迹 → 产出技能，
+steps=["tool:read","tool:edit","tool:test","tool:pwsh"]），但 `index.ts` 的传递链
+要等真实触发才能证明。
+
+### 边界
+- 轨迹库 FIFO 上限 50，老的 50 条没有 toolSequence，要被新轨迹挤掉才有足够样本。
+- 发布六步未做。
+
+---
+
+## v0.16.49（2026-12-06）— 修：工具序列快照漏了，导致轨迹 steps 还是噪音
+
+### 现象（重启后实测）
+`cognition-success-traces.json` 里 **50 条轨迹，带 tool: 序列的 0 条**。
+steps 仍是老样子：`/prefer/forbid | /D3/D4 | /result` 这种从回复文本抽的噪音。
+
+### 根因
+0.16.48 里只加了 `tool/call` 的**累积**（turnToolSeq.set），
+但 `turn/end` 的**快照**（lastTurnToolSeq.set）在那次回滚中被一起删掉了，
+而 `record` 读的正是 `lastTurnToolSeq` —— 于是永远是空数组，
+每一步都退回 `extractSteps(answer)` 的文本抽取。
+
+### 修法
+在第二个 handler 的 `turn/end` 分支（cacheBuffers 之后）补快照：
+本轮 turnToolSeq → lastTurnToolSeq，然后清空 turnToolSeq。
+
+### 核对（三处齐全）
+- 4109 `lastTurnToolSeq.get`  ← record 读取
+- 4641 `turnToolSeq.set`      ← tool/call 累积
+- 4677 `lastTurnToolSeq.set`  ← turn/end 快照（本次补）
+
+### 边界
+- 老轨迹（前 50 条）没有 toolSequence，不会追溯补；新轨迹才会带。
+- 轨迹库 FIFO 上限 50，要等新轨迹挤掉旧的才有足够样本聚类。
+- 发布六步未做。
+
+---
+
+## v0.16.48（2026-12-06）— 蒸馏判据改 LCS 序列相似度（有论文支撑）
+
+### 用户追问「你查了相关项目和论文支撑吗」
+**答案：没查就改了，是错的。** 补查后发现自己第一版设计有实质缺陷。
+
+### 查到的证据（已入库 src-99 ~ src-102）
+- [src-99] **GraphMind**（arXiv:2605.17617）：从操作轨迹提 workflow 要抓 actions
+  **and their causal relationships**；原话「operational traces … remain underutilized
+  as structured, reusable knowledge」
+- [src-100] **WISE-Flow**（ACL 2026 Findings）：区分 trajectory-wise 与 task-wise 两种抽取
+  —— 本插件走 task-wise（同任务轨迹聚合成一个技能）
+- [src-101] **Inducing Reasoning Primitives from Agent Traces**（arXiv:2606.02994）：
+  从轨迹归纳可复用原语；但那是**可执行原语**，本插件技能是自然语言步骤，能力上限不同
+- [src-102] **Trace clustering**（process mining, ITOR / simOutrank）：trace 是**有序事件序列**，
+  聚类必须尊重顺序；阈值应用 silhouette 评估
+
+### 我第一版的错误
+用**集合 Jaccard** 比较工具序列，**丢掉了顺序**：
+```
+read→edit→test  与  test→edit→read   集合相同 → Jaccard=1.0 → 误判成同一模式
+```
+而 [src-99] 的 causal relationships 与 [src-102] 的有序 trace 都反驳这种做法。
+
+### 改法
+- `success_trace.record` 新增 `toolSequence` 入参：steps 优先用**工具调用序列**
+  （如 `tool:read / tool:edit / tool:test`），不再只从回复文本正则抽
+  （原来抽出的是 `/result`、`/prefer/forbid` 这种噪音）
+- `index.ts` 在 `tool/call` 累计本轮工具名、`turn/end` 快照成「上一轮」、`record` 时传入
+- 蒸馏判据改为 **LCS（最长公共子序列）/ max(len)** 序列相似度
+
+### 实测（真跑的单元验证）
+- 同类聚簇：3 条 `read→edit→test` → ✅ 产出技能 `read→edit→test`，steps 4 条，sourceTraceIds=3
+- **顺序敏感**：2 条正序 + 1 条逆序 → ✅ **正确地不产出**（集合 Jaccard 会误判成 3 条）
+- npm test 771 passed
+
+### 未解决（如实标注）
+- 聚类阈值 0.6 **没有在本插件真实轨迹上评估过**（process mining 用 silhouette 选阈值）。
+  代码注释里写明了这是简化版，等轨迹攒够应改用 silhouette 复核。
+
+---
+
+## v0.16.47（2026-12-06）— 死模块接自动：repeat_pattern / bandit / admission
+
+### 用户要求
+「不能有全手动的死模块，找一个合适的地方完成自动。」
+
+### 先纠正我自己的错误判断
+我一开始用 `grep success_trace` 判断「0 引用」，结论**是错的**：真实代码里是
+`SuccessTraceStore` / `successTraces`（驼峰），而且：
+- `index.ts:1165` 早就 `new SuccessTraceStore()`
+- `index.ts:4101` 在 `applyFeedback` 里已经在 `record`
+- `index.ts:10429` 已经在调 `skills.proposeFromTraces`
+
+所以**轨迹记录与技能提议这条链本来就存在**，缺的是最后一段：`proposeFromTraces`
+只产出「提议」，要人点接受 —— 于是 5 条技能全是 2026-11-28 手写的、`sourceTraceIds` 全空。
+
+### 本次新增 `src/auto_scheduler.ts`
+把三个**确实 0 引用**的模块串成一条自动链（每轮 turn/end 调一次，内部有 30 分钟冷却）：
+1. `repeat_pattern.detectRepeatedPatterns` —— 从最近 20 条轨迹里找「同一类任务出现 ≥3 次」
+2. `bandit.selectArm` —— 在多个模式里按后验分布挑一个（不是简单取最多的）
+3. `admission.redactSensitive` —— 落库前脱敏
+4. `skill.add({ sourceTraceIds })` —— **这一步让「从成功轨迹蒸馏」变成真的**
+
+三重门槛：30 分钟冷却 / 至少 3 条轨迹 / 技能库未满且不同名。
+链失败一律 catch，绝不影响会话。
+
+### 仍保持手动的（说明理由，不假装接了）
+- `lookup_route`：会改变「要不要联网」行为，接错会多花钱，要等真实检索日志
+- `proactive_scan`：需「待办/缺口/过期准则」三份输入，属定时扫描不属回合结算
+- `voice_source` / `ab_test` / `eval`：评估与实验性质，不适合自动改变行为
+
+### 边界
+- 自动蒸馏出来的技能没有人工审查环节（与导入技能不同——那是外部来源）。
+- 待重启后观察是否真的产出技能；发布六步未做。
+
+---
+
+## v0.16.46（2026-12-06）— 补回漫游页的桌面悬浮窗控制
+
+### 用户指出
+新漫游页只剩对话，**窗口显示/关闭和外观调节丢掉了**——旧面板在这一页就有。
+
+### 补回（对齐旧面板功能）
+- **窗口开关**：`windowVisible` → 「关闭窗口 / 显示窗口」
+- **背景透明度**：6 档（40% / 60% / 75% / 85% / 96% / 100%）
+- **气泡透明度**：4 档（50% / 70% / 85% / 100%）
+- 写走 `POST /pet-window/config`，只提交变更字段（服务端浅合并）；失败弹 toast 提示，不假装成功
+
+### 依据现有结构
+`pet-window/config` 路由与字段名（windowVisible / bgAlpha / bubbleAlpha）全部照旧面板实测，没有新造。
+
+### 边界
+- 当前选中值用品牌色描边表示，不是滑块（与旧面板一致，避免引入新交互）。
+- 待重启刷新截图验收；发布六步未做。
+
+---
+
+## v0.16.45（2026-12-06）— 技能检索：加可点源链接
+
+### 用户指出
+搜索结果没有链接可以直接点进 skill 的源网页。
+
+### 改动
+- 搜索列表：**技能名可点** → `https://www.skills.sh/{id}` 详情页；**来源可点** → `https://github.com/{owner}/{repo}`
+- 补一个缺口：`skill-fetch` 原来**没存来源**，导入后不知道从哪来。现在存 `origin`（owner/repo/skill），
+  详情页显示「来源：skills.sh ↗ / GitHub ↗」
+- 手动粘贴导入的没有 origin，不显示来源行
+
+### 边界
+- GitHub 在本机插件内 fetch 被墙，但**浏览器打开**走系统网络，通常能通（这是浏览器行为，不是插件抓取）。
+- 待重启刷新截图验收；发布六步未做。
+
+---
+
+## v0.16.44（2026-12-06）— 技能检索：补简介 + 显示全部
+
+### 用户指出
+搜索结果只有名字和安装量，没简介；只有 30 条不能继续看。
+
+### 探测结论（先验再改）
+- skills.sh 搜索 API **不支持分页**：`limit / offset / page / perPage` 全部无效，永远返回 100 条（`count=100` 是上限）
+- **详情页 `<meta name="description">` 有简介**，内容就是 SKILL.md 的 description
+
+### 改动
+- 搜索返回**全部条目**（原来截 30 条 → 现在全返回）
+- 前 **12 条**并发抓详情页 meta 补简介（4 秒超时，抓不到留空，不阻塞搜索）
+- 前端列表：名字 + **两行简介** + 来源 + 安装量；列表高度 32vh → **50vh**
+- 顶部显示「共 N 条（skills.sh 单次上限 100）· 前 12 条带简介」，如实说明为什么后面的没简介
+
+### 边界
+- 简介只能覆盖前 12 条（每条要抓一次详情页，全抓 100 条太慢）
+- 点「抓取并待审」时会拿完整正文，那时简介自然不缺
+- 待重启刷新截图验收；发布六步未做。
+
+---
+
+## v0.16.43（2026-12-06）— S2.1：技能联网检索（skills.sh）
+
+### 数据源实测（不猜）
+- `GET https://www.skills.sh/api/search?q=xxx` → JSON `{skills:[{id, source, skillId, name, installs}]}`（100 条）
+- `GET https://www.skills.sh/{id}` → HTML 里含**完整正文**
+- `api.github.com` / `raw.githubusercontent.com` 本机 **fetch failed（被墙）** → 只能走 skills.sh
+
+### 新增
+- `GET /cognition-engine/skill-search?q=`：调 skills.sh 搜索，返回前 30 条（id/name/installs）
+- `GET /cognition-engine/skill-fetch?id=owner/repo/skill`：
+  - 抓详情页 HTML → `htmlToSkillText` 去标签转文本 → `parseSkillMarkdown` 解析 → 进 **pending**
+  - 抓不干净（<200 字符）**直接报错让人手动粘贴**，不硬塞导航垃圾
+- 前端「技能」页顶部加检索框：输入 → 结果列表（名字 + 安装量）→「抓取并待审」
+
+### 边界
+- 只做**搜索 + 抓取到待审**；不自动安装、不自动启用（外部技能一律人工审查）。
+- 抓取质量依赖 skills.sh 页面结构，结构一变就可能提不干净 → 会报错而不是静默存垃圾。
+- 待重启刷新截图验收；发布六步未做。
+
+---
+
+## v0.16.42（2026-12-06）— S2：技能页（索引 + 人工审查 + 导入）
+
+### 依据（均已入库）
+- [src-95] Claude 规范：外部 skill 不能自动信任，官方自带人工审查清单 → **pending 只能人工转 approved**
+- [src-96] 负迁移论文：只按关键词跨域匹配会 negative transfer → 冲突显式提示
+- [src-93] Voyager：技能库价值在「存 + 取」→ 插件自有技能显示使用次数/成功率
+
+### 服务端
+- 新增 `POST /cognition-engine/skill-review`：`approve` / `reject` / `delete`
+  - **只有人点了才改状态**，插件自己永远不把 pending 转 approved
+  - delete 只删导入候选，不动插件自有技能
+
+### 前端（rail 新增「技能」，观察之后、诊断之前）
+- 主从布局（复用 mdPage）：左列表带审查状态色点（绿通过/黄待审/红否决）
+- 详情：来源徽章、步数、使用次数、成功率、**冲突警告**、审查说明
+- 操作：审查通过 / 否决 / 删除候选（导入项才有）
+- 底部「＋ 导入外部 SKILL.md」：粘贴 → 解析 → 进 pending（不自动启用）
+
+### 边界
+- 插件自有技能不走导入审查（它们是成功轨迹蒸馏的）。
+- 待重启刷新截图验收；发布六步未做。
+
+---
+
+## v0.16.41（2026-12-06）— 自动落库验收通过 + 诊断保留并防膨胀
+
+### 验收证据（0.16.40 实测，插件自己写的日志）
+```
+{"op":"matched","url":".../target-size.html","chars":40928,
+ "valueKind":"object","valueKeys":["url","statusCode","body","truncated"]}
+{"op":"archived","id":"src-97","chars":40928}
+```
+资料库 61 → **62 条目**、721 → **795 块**、账本 69 → **70**。
+全程**没有调用落库接口**，是插件自己收的。
+`src-97` 提炼状态 `ready`，摘要准确（还诚实指出"具体准则正文在抓取内容中被省略"）。
+
+### 真实结构（终于确认，不再猜）
+web_fetch 的 `result.value` = `{ url, statusCode, body, truncated }`，正文在 **body**。
+之前猜 `text` / `content` 全是错的，所以 chars 恒为 0。
+
+### 本次改动
+用户选择**保留诊断日志**（结构一变能立刻发现）。加防膨胀：文件超 2MB 时只保留最近 500 行。
+
+### 边界
+- 单篇 40928 字偏大（74 块 + 提炼成本）；是否截断未定，暂保持全存。
+- 发布六步未做。
+
+---
+
+## v0.16.40（2026-12-06）— 修自动落库：正文提取失败（chars 恒为 0）
+
+### 诊断证据（0.16.39 实测）
+```
+{"op":"hook-mounted","autoArchive":true}
+{"op":"matched","url":"https://www.w3.org/...","chars":0,"valueKind":"object"}
+{"op":"skip-short","chars":0,"valueKind":"object"}
+```
+事件到了、URL 也对，**是正文提取失败**：`result.value` 是对象，但既不是裸字符串，也不是
+`{text}` / `{content:[{text}]}` 这两种我原来猜的形状 → chars 恒为 0，被 400 字门槛拦下。
+
+### 修法
+`textOfToolResult` 改成**结构无关**：递归遍历到 4 层，取**最长的那个字符串**。
+正文一定是结果里最长的字符串（其余是 url/标题/状态这类短字段），比继续猜字段名可靠。
+
+### 本地验证（不依赖重启）
+用 8 种可能结构测：裸字符串 / `{text}` / `{content:[{type,text}]}` / `{content:string}` /
+`{data:{text}}` / `{body,url,title}` / MCP 风格 / `{result:{content:[...]}}` —— **8/8 通过**。
+
+### 诊断加强
+`matched` 记录里加 `valueKeys`，下次能直接看到真实结构。
+
+### 边界
+- 仍需重启后实测一次（抓一个新页面，看 sources 是否 +1）。
+- 发布六步未做。
+
+---
+
+## v0.16.39（2026-12-06）— 诊断：自动落库为何没触发
+
+### 现象
+0.16.37 部署后实测：调用 web_fetch 抓了 W3C 长文，**资料库没有新增条目**（61 → 61）。
+
+### 本次改动（纯诊断，不改逻辑）
+往 `cognition-autoarchive.log` 写 5 类记录：
+- `hook-mounted` —— 插件加载时是否执行到订阅代码
+- `unmatched-tool` —— 名字里含 fetch/browse 但没匹配上的真实工具名
+- `matched` —— 匹配到 web_fetch，记 url/字数/value 的类型
+- `skip-short` —— 被 400 字门槛拦下
+- `archived` —— 真的落库了（带 id）
+
+### 可能的原因（待诊断确认，不猜结论）
+1. `ctx.on('tools/result')` 在本 DSH 版本不触发
+2. 工具名不是 `web_fetch`
+3. `result.value` 结构里取不到正文
+4. 整块代码没执行（`ctx.on` 不可用走 else 分支）
+
+### 边界
+- 诊断日志确认链路通之后要降级或删除。
+- 发布六步未做。
+
+---
+
+## v0.16.38（2026-12-06）— S1：技能索引 + SKILL.md 导入
+
+### 实测发现（推翻了方案里的假设）
+本机**没有任何 SKILL.md**：`~/.dsh`、`~/.claude`（不存在）、DSH resources 都找过了。
+DSH 内置技能打包在 asar / 运行时注册，文件系统扫不到。
+所以「扫三处目录」是空设计，S1 改成能真跑的两件事。
+
+### 新增
+- `src/skill_index.ts`：
+  - `parseSkillMarkdown` —— 解析 SKILL.md frontmatter（name/description）+ 正文步骤，
+    按规范校验 name≤64 小写连字符、description≤1024 且必须声明「何时用」；
+  - `findConflict` —— 与已有技能做同名/同职责冲突检测（可解释，不调模型）。
+- 路由 `GET /cognition-engine/skill-index`：插件自有技能（5 条，含 pulls/successRate）
+  + 导入候选（review 状态）；返回体里**如实写明** `scan.supported=false` 及原因。
+- 路由 `POST /cognition-engine/skill-import`：粘贴 SKILL.md 正文 → 解析 → 存为 **pending**（不自动启用）。
+
+### 依据（已入库）
+- [src-93] Voyager：skill library 存与取同等重要
+- [src-94] Vercel：skills.sh 已有 100 万 skill —— 不缺 skill，缺「该用哪个」「能不能信」
+- [src-95] Claude 规范：description 是 auto-discovery 输入；官方自带人工审查清单
+- [src-96] 负迁移论文：只按关键词跨域检索会 negative transfer
+
+### 边界
+- **不做**联网批量抓 skills.sh；**不做**自动信任外部技能（一律 pending，人工审）。
+- 审查通过/否决的操作（S2）、UI（S2）、双编码匹配（S3）未做。
+- 发布六步未做。
+
+---
+
+## v0.16.37（2026-12-06）— 自动落库：web_fetch 原文自动进资料库
+
+### 用户要求
+落库必须是**插件功能**，不能「人喊一次落一次」。实测教训：上一轮搜了 10 份资料、读了、没落库，换会话就没了。
+
+### 实现
+- 新配置 `autoArchive`（默认 **true**，`autoArchive: false` 可关）。
+- 订阅 `tools/result`：命中 `web_fetch`（含命名空间前缀）且成功时，把正文写进来源账本。
+- 写入内容：`kind:'web'` + `url` + `locator`，随后 `indexSourceNow` 切块、异步 `distillSourceNote` 提炼。
+
+### 为什么只挂 web_fetch，不挂 web_search
+web_search 返回的是**摘要片段**不是原文，存进去会毁掉资料库「每条结论可回原文核对」的承诺。web_fetch 拿到的是正文，才是来源账本该收的东西。
+
+### 门槛（防垃圾）
+- 只收 `http(s)`，排除 `127.0.0.1 / localhost / ::1`
+- 正文 **≥400 字**（低于这个多半是导航页/空壳）
+- `contentHash` 去重：同一篇反复抓只落一次
+- 提炼异步执行，失败不影响抓取本身
+
+### 验证
+tsc 0 error / npm test 771 passed。待重启后实际调用 web_fetch 验一次。
+
+### 边界
+- 已在库的旧资料不回溯（不重抓）。
+- 发布六步未做。
+
+---
+
+## v0.16.36（2026-12-06）— 设置页三处修正：口令掩码 / 单列 / kv 左对齐
+
+### 用户截图指出
+1. 「锁定与口令」输入框把完整 token 明文显示。
+2. 左右两列分隔线不齐（两列独立排版，高度不同）。
+3. 「当前模式 → real」用 space-between，右端贴边、中间大片空白。
+
+### 改动
+1. 口令输入框改 `type="password"`，加「显示/隐藏」切换按钮（默认掩码）。
+2. 设置页改**单列**（`maxWidth: 860`），分隔线自然对齐。
+3. `kvRow` 从 `space-between` 改左对齐紧挨（`gap: SP.sm` + 值可换行）。
+
+### 边界
+- 口令仍存本机 localStorage（与旧版一致），只是不再明文展示。
+- 待重启刷新截图验收；发布六步未做。
+
+---
+
+## v0.16.35（2026-12-06 00:05 记）— 修三处 frontend-design 点名的 AI tell
+
+### 依据（原文已入库 src-86）
+Anthropic frontend-design SKILL.md 的「AI 生成设计的 tell」清单里明确列出：
+- `meta strings joined with middle dots ('A · B · C')`
+- `a monospace face for small data labels`
+- `the SaaS-card kit: content chopped into identical rounded cards, one border-radius on everything`
+
+### 改动
+1. **列表副标题去 middle-dot**：原来 `生效 · 约定` 串成一行，改成两项靠深浅区分（状态 opacity .9 / 次要 .58）+ 间距分隔，不再用中点串接。学习候选卡片的 `· 主题` 同改。
+2. **高级页去 monospace**：路由路径原来是等宽字体（skill 点名的「小数据标签」手法），改为普通字体 + opacity .65。
+3. **设置页 5 张同款圆角卡 → 分隔线分组**：改为 `border-top` + 标题，去掉卡片感（GitHub/Vercel 设置页做法）。
+
+### 未改（说明理由）
+- 旧面板 2 处 `'· ' + x` 是**列表 bullet**，不是 "A · B · C" 元信息串接，保留。
+- 列表容器/详情卡仍用 RD.card=10、行与控件用 RD.control=6，本身已有两档层级，不算「one radius on everything」。
+
+### 边界
+- 待重启刷新截图验收（设置页视觉变化最大）。
+- 发布六步未做。
+
+---
+
+## v0.16.34（2026-12-05）— 老记录 url 派生（不回写账本）
+
+### 背景
+用户要求补老记录的 url。查数据发现：84 条里 **62 条的 locator 本来就是 http URL**（kind=web），
+只是建账时没单独写 url 字段。
+
+### 做法（不改账本）
+`/sources/list` 返回时**派生**：`record.url ?? (locator 是 http ? locator : null)`。
+理由：账本是 append-only 不可变证据层，历史记录不重写；派生零风险、立即生效。
+
+### 实测
+84 条 → 62 条有 url，22 条仍 null（17 条本机文件路径 + 5 条粘贴，本来无 URL，无从派生）。
+
+### 已知脏数据
+src-22~27 是 `https://example.com/?r=1` 之类**测试记录**，派生后会显示成 example.com 链接。
+不可变账本删不掉，只能留着（或另建 purge 流程，见后续）。
+
+### 边界
+- 服务端改动需重启生效。
+- 发布六步未做。
+
+---
+
+## v0.16.33（2026-12-05）— Q3：资料库支持来源 URL + 外链一次性入库
+
+### 问题（用户指出，已确认）
+1. 资料库记录只有 `locator`（本机路径），**没有 url 字段**，搜来的网页来源无从追溯。
+2. 我搜的论文/项目**从来没写进资料库**，只在对话里说，用完即弃。
+
+### 改动
+- `SourceRecord` 加 `url?` 字段；**刻意不进 hash payload**（现有 82 条记录没有该字段，
+  纳入链上会让历史记录全部校验失败）。内容完整性仍由 `contentHash` 保护。
+- `/inbox/upload/commit` 接受 `url=` 参数：带 url 时 kind 记 `web`，url 与 locator 同时记。
+- 新增 `POST /cognition-engine/sources/add-url`：一次落 {url,title,text}，
+  门槛 url 必须 http(s)、正文 ≥200 字（避免空壳页/导航条入库）。
+- `/sources/list` 返回 `url` 字段；资料卡片显示可点链接（去 https:// 前缀、截 90 字）。
+- web 抓取导入路径补写 url。
+
+### 边界
+- 已有 82 条老记录没有 url，显示时跳过，不做回填（不可变账本不重写）。
+- 待重启后验证：调 add-url 落一条，确认列表出现链接。
+- 发布六步仍未做。
+
+---
+
+## v0.16.32（2026-12-05）— UI 重排 L7：高级·只读诊断区
+
+### 参照现有完整结构
+把 98 条路由里 35 条 ◐ 高级诊断收进「高级」页，分 6 组：
+预算与用量（budget/signals/usage/cache）、准则诊断（shadow/success-traces/correction）、
+记忆诊断（orphans/verbatim/gaps/topics）、学习诊断（autorevise/research/proactive）、
+资料与检索（sources.notes/wiki/cpe/retrieval.log/style）、其它（dreaming/audit.dimensions/capability-boundaries/tickets/backup）。
+
+### 设计（不猜字段）
+通用渲染：递归展开对象到 2 层 → 键值表（标量/数组长度/嵌套对象）+ 「原始 JSON」折叠。
+不认识的数据也能显示，且不假装懂每个字段。
+左侧分组导航，右侧键值 + 原始 JSON；带刷新按钮。
+
+### 边界
+- 只读，不含任何写操作。
+- 待重启刷新截图验收；发布六步未做。
+
+---
+
+## v0.16.31（2026-12-05）— UI 重排 L6：对话区「认知会话」轻条
+
+### 依据（先查 Slot 契约，不猜）
+Cordis Inspect 查 conversation.input.dock：list slot / scope session，
+注册参数 {id, order, label}；已有 todo(0) / goal(10) / queue(20) → 我取 id:'cognition' order:15。
+
+### 设计依据
+- Pousman & Stasko 环境信息系统 + Weiser 平静技术：常驻边缘、低对比、不抢注意力。
+- Shneiderman VISM：条=overview，点开=details。
+- **反面教训**：旧版曾在输入框上方放 66%×60vh 浮层，用户明确说挡视线被删 → 本版只做**单行**。
+
+### 改动
+- 新组件 createCognitionDock：单行「● 认知 · 本轮注入  准则 N · X 字 [详情]」
+- 点「详情」展开：稳定段/动态段占比条 + 字数 + 指向侧栏
+- **本轮无注入（chars<=0）或拿不到数据 → 整条不渲染**（不占位、不吵）
+- 4 秒轮询 /injected；只读，无写操作
+
+### 边界
+- 待重启刷新截图验收（对话页输入框上方应出现）。
+- 发布六步未做。
+
+---
+
+## v0.16.30（2026-12-05）— 状态与操作加语义色（守 §13 对比度）
+
+### 用户要求
+待审/助益/有害/停用 这些状态要有颜色区分。
+
+### 做法（关键约束）
+§13 实测：绿 #22c55e 对比 2.28、黄 #f59e0b 对比 2.15，**当文字色不达标**。
+所以一律用「**色边框 + 浅色填充 + label 深字**」，不用彩字：
+- toneBtn 组件：助益=绿、有害=红、停用=黄、升正/晋升=品牌色、恢复=绿
+- 状态徽章：生效=绿、待审=黄、已拒=红、已停用=灰
+- **列表行左侧状态色点**：绿=生效、黄=待审、灰=停用；记忆 绿=现行/灰=已失效；经验 绿=成功/红=失败；资料 绿=已提炼/黄=提炼中/红=失败
+
+### 意义
+不用彩字也能一眼分状态，且对比度不破底线。
+
+### 边界
+- 待重启刷新截图验收；发布六步未做。
+
+---
+
+## v0.16.29（2026-12-05）— UI 重排 L5：规则操作全套 + 全局 toast 反馈
+
+### 依据「插件现有完整结构」（重要修正）
+查 /playbook/act 源码发现：**accept 必须先有适用边界（envs）**，否则返回 ok:false「先填适用边界」。
+之前「升正」按钮不传 envs 也不读响应 → **点了失败但毫无提示**。本版修掉。
+服务端实际支持的 action：accept/reject/retire/revive/revise/extend/helpful/harmful/delete/flags/promote。
+
+### 改动
+- 规则卡片操作区：**助益 / 有害 / 停用（或恢复）/ 升正 / 晋升**
+  - 升正 → 展开**边界输入框**（必填，空则提示「没有边界的准则会被到处套用」），确认后带 &envs= 提交
+  - tentative 状态显示「晋升」走 promote
+- **全局 toast**：postAction 现在读响应体，ok:false 显示真实原因（红底），成功显示「XX 已生效」（绿底），4 秒自动消失，带「知道了」。带 role="status"。
+- 删除记忆/资料也接入 toast。
+
+### 意义
+之前所有写操作失败都是**静默**的（"点了没反应"），现在一律有反馈——这是诚实性修复，不只是 UI。
+
+### 边界
+- 待重启刷新截图验收；发布六步未做。
+
+---
+
+## v0.16.28（2026-12-05）— 修 L4：rail 单子项组重复 + 人格字数
+
+### 用户截图发现
+1. rail 里「注入/漫游/记忆/规则/经验/设置」各显示两遍（组标题 + 子项同名）。
+2. 人格页「占用 0 字」——读错字段。
+
+### 改动
+- rail：**只有多子项组才显示组标题**；单子项组直接显示子项名（收件/观察仍显示组标题）。
+- 人格：按 usage 真实结构显示「人格 x/limit 字 · 用户 x/limit 字 · 注入 N 字」（原来是 usage.chars，不存在）。
+
+### 边界
+- 沉淀事件里 from/to 显示为 mem-xxx 是**数据本身如此**（旧事件存的是 id 不是文本），非渲染 bug。
+- 待重启刷新截图验收。
+
+---
+
+## v0.16.27（2026-12-05）— UI 重排 L4：rail 分组 + 学习候选/沉淀/人格 三页
+
+### 参照现有完整结构（先查服务端，不猜）
+- /learn/list?status=pending → {stats, items[{id,kind,content,scope,confidence,anchor{quote},needsQuote,anchorFlags}]}
+- /sediment/log?limit=50 → {events[{seq,at,kind,subject,from,to,flip,tension,note}]}；/sediment/verify 校验链
+- /persona → {present,revision,updatedAt,usage,render,saveError}
+- 写操作：/learn/accept?id=（可带 boundary）、/learn/reject?id=&reason=
+- **schemas 页签不做了**：旧 GROUPS 里有但代码早已无实现（死页签），不造空页。
+
+### 改动
+- rail 改**分组**：组标题（小字）+ 子项；收件=资料库/学习候选，观察=沉淀/人格/超级代理。
+- 学习候选页：主从；卡片显示 kind/scope/置信/引文/可疑标记 + 采用/拒绝（二次确认）。
+- 沉淀页：链校验徽章 + 事件列表（类型/序号/时间/翻转/张力/旧→新）。
+- 人格页：版本/更新时间/占用字数 + 渲染预览（只读，编辑留后续）。
+
+### 边界
+- 人格编辑、学习候选补 boundary 的输入框 未做（写操作留后续）。
+- 待重启刷新截图验收；发布六步未做。
+
+---
+
+## v0.16.26（2026-12-05）— 修 L3 视觉：列表焦点环 + 副标题分隔
+
+### 用户反馈
+主从列表选中行有深色方框（抢眼）；副标题「现行 语用模式:…」两个标签黏在一起。
+
+### 改动
+- 列表行加 .cog-row 类：:focus 不显示轮廓，只有 :focus-visible（键盘 Tab）才显示，且用 outline-offset:-2px 内嵌。鼠标点击不再出现深框。
+- 副标题元信息之间加「· 」分隔（空值过滤），不再黏成一串。
+
+### 边界
+- 待重启刷新截图验收。
+
+---
+
+## v0.16.25（2026-12-05）— UI 重排 L3：设置页补全（分组双列）+ 默认选中
+
+### 依据「插件现有完整结构」（重要修正）
+查服务端发现 **/rules/set 只放行 transient**（GUARD-02：防一次调用关掉密钥/注入/权威防护）。
+所以设置页不照抄旧版的 4 个可勾框，而是：**transient 可改，其余三项显示「受保护」**。
+快照恢复需 name 参数 → 先读 /snapshots 再生成按钮。
+
+### 改动
+- 设置页分五组：真模型（三档/autoReflect/effort/provider-model）、记忆规则、数据与快照（合并/导出/导入/恢复/审计）、锁定与口令、危险区。
+- 新面板所有请求带 x-cognition-token 头（上锁后自己还能用）；口令存 localStorage。
+- 主从页默认选中第一条（不再右侧空白）。
+
+### 边界
+- 待重启刷新截图验收；发布六步未做。
+
+---
+
+## v0.16.24（2026-12-05）— UI 重排 L2：列表改「主从两列」
+
+### 依据
+- Linear/Notion/邮件客户端的主从范式（左列表扫读 + 右详情），Shneiderman overview→details。
+- 解决「一条占满整行、50 条滚半天」的低密度问题。
+
+### 改动
+- 通用 mdPage：左列表 38%（紧凑行，可滚，选中左侧品牌竖条+淡底）+ 右详情 62%（内容/徽章/操作）。
+- 记忆 / 规则 / 经验 / 收件 四页套主从；选中态 sel。
+- 详情沿用原卡片（含 编辑/删除/升正/提炼/删除 按钮）。
+- 规则 retired 折叠暂并入列表（状态徽章仍显示）。
+
+### 边界
+- 设置/漫游/观察/注入沿用 L1 布局。
+- 待重启刷新截图验收。
+
+---
+
+## v0.16.23（2026-12-05）— UI 重排 L1：左竖 rail + 右内容 骨架
+
+### 依据
+- Linear/Notion（rail + 内容）；frontend-design（克制、token）；Shneiderman（dashboard→详情）。
+- 参照插件完整结构（98 路由）预留「高级」位。
+
+### 改动
+- 顶部横向分段标签 → **左侧竖 rail 导航**（选中项左侧 3px 品牌竖条 + 淡底），右侧内容区。
+- 头部收窄（标题+构建号一行，底部一条分隔线）。
+- 内容区独立滚动，宽度自适应（不再左半列单列堆叠）。
+- 8 页签沿用已完成页面。
+
+### 边界
+- L1 只做骨架，列表主从(L2)/设置补全(L3)/子页签(L4) 未做。
+- 窄屏(<600) rail 收起适配未做（L1 先固定 132px）。
+- 待重启刷新截图验收。
+
+---
+
+## v0.16.22（2026-12-05）— 修漫游：Enter 发送 + 布局 + 避开右下角浮标
+
+### 用户反馈
+漫游不如旧版、Enter 不能发、点击被浏览器插件（watch.open 浮标）挡。
+
+### 改动
+- **Enter 发送**：输入框 onKeyDown，回车即发（不再依赖鼠标点）。
+- **布局重做**：消息放进独立边框滚动框（maxHeight 52vh），输入框常驻框下方，不再被 120 条消息挤到最底。
+- **避开浮标**：输入行加 paddingRight 96，发送按钮左移，避开右下角 watch.open 覆盖区。
+- 发送后自动滚到底（reloadRoam 里 scrollTop=scrollHeight）。
+
+### 说明
+watch.open 是浏览器扩展浮标，非本插件；Enter 可发后不点也不受影响。
+
+### 边界
+- 待重启刷新截图验收。
+
+---
+
+## v0.16.21（2026-12-05）— UI R4b-2c：记忆编辑 + 漫游发送（写操作收尾）
+
+### 交付（新版面板）
+- 记忆卡片：「编辑」→ 内联表单（内容 textarea + 主题 input）→「保存」走 POST /memory/update，取消可退。
+- 漫游页：底部输入框 +「发送」→ POST /pet-chat/send?text=，800ms 后自动刷新对话。
+
+### 边界
+- 记忆编辑只改 内容+主题（recordedAt/失效标记不改，保持简单）。
+- 漫游发送会真调 LLM（走当前模型模式），测试注意别乱发。
+- 待重启刷新截图验收。
+
+---
+
+## v0.16.20（2026-12-05）— UI R4b-2b：记忆删除 + 规则升正
+
+### 交付（新版面板，写操作）
+- 记忆卡片：「删除」（POST /memory/delete，danger 二次确认，删后自动 reload）。
+- 规则卡片：待审（pending）项显示「升正」（POST /playbook/act?action=accept，成功后 reload）。
+- 复用 R4b-2a 的 danger/miniBtn/execDel 组件。
+
+### 边界
+- 记忆「编辑」表单、漫游「发送」仍未接（R4b-2c）。
+- 待重启刷新截图验收。
+
+---
+
+## v0.16.19（2026-12-05）— UI R4b-2a：收件/设置 写操作（二次确认）
+
+### 参考
+- GitHub Primer：破坏性操作 Danger 样式 + 二段确认；先列影响再确认（Coze/Dify 的删前告知）。
+
+### 交付（新版面板，写操作）
+- 收件页：**提炼/重新提炼**（POST /sources/redistill）、**删除**（POST /sources/delete，二次确认）。
+- 设置页：**清空记忆 / 清空全部**（POST /clear，红字危险区 + 二次确认）。
+- 统一 danger 组件：首点显示「确认？[确认][取消]」，不依赖 window.confirm（Electron 不稳）。
+- 操作后自动 reload 对应列表。
+
+### 边界
+- 本步只做 收件+设置；记忆删除、规则升正、漫游发送 留 R4b-2b。
+- 待重启刷新截图验收（点删除/清空会真生效，注意别误点）。
+
+---
+
+## v0.16.18（2026-12-05）— UI R4b-1：漫游 + 观察 两页接实（新版面板再无占位）
+
+### 参考
+- GitHub Primer：状态徽章（在线/未连接，填充底+深字，守 §13）。
+- 聊天气泡左/右分栏（user 右、assistant 左），延续常见 IM 约定。
+
+### 交付（新版面板）
+- **漫游页**：读 /pet-chat，只读对话气泡（user 右/它左，mine 用 on-brand=bg-base）。
+- **观察页**：读 /superagent/overview，显示 在线/未连接/已暂停 + baseUrl + 运行/排队/上限。
+- 头部 R3 → R4。
+- **8 个页签全部真页面，无「重建中」占位**。
+
+### 边界
+- 漫游**只读**（发消息 R4b-2）；观察的沉积/人格子页 R4b-2 细化。
+- 待重启刷新截图验收。
+
+---
+
+## v0.16.17（2026-12-05）— UI R4a：收件（资料库）+ 设置 两页接实
+
+### 参考
+- GitHub Primer：设置页分组 + 明确标签；状态用 StatusLabel（填充底+深字，守 §13）。
+- Radix/Linear：单选型开关用分段按钮（segmented control）。
+- Shneiderman：资料库列表 overview，条目带状态徽章。
+
+### 交付（新版面板，跳现有路由，零新增后端）
+- **收件页**：读 /sources/list（items+stats），卡片显示 标题/字数/块数/提炼状态徽章/摘要；三态。
+- **设置页**：读 /state 的 model.mode；真模型/本地/关闭 分段切换（POST /model?mode=）；显示存储文件。
+- 路由：inbox/settings 已接；漫游/观察仍占位（R4b）。
+
+### 边界
+- 设置页**暂不含清空数据**（破坏性，留到有二次确认的 R4b）。
+- 收件页**只读**（提炼/删除等写操作 R4b）。
+- 待重启刷新截图验收。
+
+---
+
+## v0.16.16（2026-12-05）— 修 cleanText：记忆正文的行内 markdown 也没清干净
+
+### 问题
+v0.16.15 的 cleanText 只处理行首 `#`，截图里仍见行内 `## 结论`、`**加粗**`、`|---|` 表格残留。
+
+### 修复
+补全清洗：`**` 加粗、行内 `#标题`（# 后带空格）、`[|｜]` 表格、`--` 破折号、反引号；**保留 `#1主变` 这类 # 接数字**（不误伤）。
+
+### 验证
+node --check 通过；单测确认清洗生效且不误伤 #1主变。
+
+---
+
+## v0.16.15（2026-12-05）— UI R3.2：记忆正文剥 markdown + 规则折叠已停用
+
+### 改动
+1. 记忆正文展示层清洗：剥掉 `##` 标题、`|` 表格、`场景：`/`⏵` 等 markdown 噪声（**纯显示，不改数据**）。
+2. 规则页：按 生效→待审→其它 排序，**默认折叠「已停用」**，底部「显示已停用（N）」可展开。
+
+### 验证
+node --check 通过；待截图确认。
+
+---
+
+## v0.16.14（2026-12-05）— UI R3.1：徽章中文化 + 记忆截断 + 头标修正
+
+> 用户截图验收 R3，指出三处，全部修。
+
+### 改动
+1. **徽章英文枚举 → 中文**：状态 active/retired/pending→生效/已停用/待审；结果 success/fail→成功/失败；可信度 verified/reported/inferred→已验证/仅参考/推断；生命周期→生效/候选/过期/已剪。禁止界面蹦英文枚举（§ 文案一致性）。
+2. **记忆内容截断**：默认显示 120 字 +「展开全文 / 收起」，长文不再撑爆卡片（信息层级）。
+3. **头标**：`R1 ·` → `R3 ·`。
+4. 规则页 helpful/harmful → 助益/有害（中文化）。
+5. 清理 2 条验证期造的测试经验（append-only 标 `pruned`，**不重写文件、不删数据**）。
+
+### 验证
+node --check 通过；待用户刷新截图确认（记忆截断/中文徽章/R3）。
+
+---
+
+## v0.16.13（2026-12-05）— UI R3：记忆/规则/经验 三页接实（卡片+三态）
+
+> 在 R1 新面板（独立入口「认知引擎（新）」）里把三页填实，接**现有路由**，零新增后端。
+
+### 交付
+- **记忆页**：读 `/cognition-engine/detail` 的 `memories[]`，卡片显示 内容 + 徽章（现行/已失效/已修正/已并入）+ 主题/时间/id；三态（载入/空/错）。
+- **规则页**：读 `/cognition-engine/playbook` 的 `entries[]`+`stats`，卡片显示 内容 + 状态/分节/helpful·harmful/id；三态。
+- **经验页**：读 `/episode/state` 的 `active[]`+`stats`，卡片显示 问题 + 结果/可信度/生命周期/权重/是否可自动注入；三态。
+- 徽章统一走 Badge primitive（填充底 + label 字，符合 §13）。
+- 顺带清掉上一版 ribbon 块首行误带的 BOM。
+
+### 边界
+- 三页**只读**（编辑/删除等写操作 R4 再补），但列数据/状态是真接口真数据。
+- 「漫游/收件/观察/设置」仍为「重建中」占位。
+- 待用户重启刷新截图验收。
+
+### 验证
+node --check 通过；三页接入；无 BOM。
+
+---
+
+## v0.16.12（2026-12-05）— UI R1.1：注入带语义修正 + 视觉克制
+
+> 用户截图验收 R1，发现两个问题，本版修。
+
+### 问题（用户截图 + 我复核）
+1. **语义错（诚实性）**：把「记忆 245 / 经验 2（全库总量）」放进「本轮注入」——本轮注入的是摘要/片段，不是全库条数，误导（Tufte 图形诚实性）。
+2. **视觉闷重**：三个大色块并排、muddy、无意义配色，违背「一个 bold 其余克制」。
+
+### 改动
+- 「本轮注入」只放**真实注入量**：合计字数 / 准则条数 / 稳定段字数 / 动态段字数（都来自 /injected，真实）。
+- 加**单一占比条**（稳定段 vs 动态段，品牌色深浅），Tufte data-ink，取代三色块。
+- 「全库库存：记忆 N · 经验 N」单独一行，明确标「（非本轮注入）」。
+- 文字仍只用 label 色；占比条只用品牌色（合规 §13）。
+
+### 验证
+node --check 通过；旧误导块已删；待用户重启刷新后再截图验收。
+
+---
+
+## v0.16.11（2026-12-05）— 修 U1b 致命 bug：ONBRAND 自引用 TDZ（会白屏）
+
+### 问题（验证时抓到）
+U1b 我把 `'#FFFFFF'` 全局替换成 `ONBRAND` 时，连**定义本身**也被替换了：
+`const ONBRAND = '#FFFFFF';` → `const ONBRAND = ONBRAND;` 自引用 → **TDZ ReferenceError**，
+整个 client 模块加载即抛错 → 新旧面板全白屏。`node --check` 查不出运行期 TDZ。
+
+### 修复
+- `const ONBRAND = 'var(--dsw-alias-bg-base)';`——既解除自引用，又按 §13 修正为 on-brand 正确值
+  （brand 近黑/近白，bg-base 是其反色，深色主题不再白压白）。
+- 全量扫描 `const X = X;` 自引用：无其它。
+
+### 影响面
+0.16.8 / 0.16.9 / 0.16.10 的 client 均带此 bug（若当时打开过面板会白屏）。本版修复。
+R1 新版面板（独立入口「认知引擎（新）」）不受影响，仍为纯新增。
+
+### 验证
+node --check 通过；无自引用；§13 合规（文字只用 label 色，success/warn 只做填充）。
+
+---
+
+## v0.16.10（2026-12-05）— UI 全量重构 R1：新版面板（独立入口，与旧面板共存）
+
+> 用户决定 UI 全量重构。为**零风险**，R1 以「新增共存」方式落地：旧面板完全不动，
+> 新面板挂在**独立入口「认知引擎（新）」**（侧栏 order 31），可对比、可截图、不破坏在用的功能。
+
+### 依据（严格守 skill）
+- frontend-design：先 token 后写码；少而克制；a11y 底线（focus-visible / reduced-motion / aria / 对比度）。
+- 实测约束（§13）：文字只用 label 色；success/warn 对比 2.15–2.28 **只做填充底+label 字**；on-brand=bg-base。
+- 参考：GitHub Primer（高密度+a11y）、Shneiderman VISM（Overview→details）、Tufte（data-ink）。
+
+### 交付（client.js 新增，旧代码零改动）
+- tokens 层：C（颜色别名）/ TY（字号）/ SP（间距）/ RD（圆角）。
+- primitives：Badge（填充底+label 字，符合 §13）/ Card / SectionTitle / Empty / Btn。
+- shell：标题 + 分段导航（注入/漫游/记忆/规则/经验/收件/观察/设置）+ 内容区。
+- **招牌注入带**：读 /injected + /state + /episode/state，显示 准则/记忆/经验 三层计数 + 合计字数；
+  点「看全部」展开**稳定段 vs 动态段**（Overview→details）。
+- 其余页：诚实的「R3 重建中」空态（不塞假数据）。
+
+### 验证 & 边界
+- node --check 通过。
+- **未做真机视觉验收**（需重启+刷新；届时截图浅/深对比）。
+- 旧面板可随时作对比/回滚；新面板若报错仅影响该入口（try/catch）。
+- 旧代码未删（R1 纯新增），旧入口仍在；回滚只需移除新增块，另有 git diff 可查。
+
+---
+
+## v0.16.9（2026-12-05）— UI U1b：按 frontend-design 底线补无障碍
+
+> 用户指出 U1 没守 skill 的「无障碍/对比度/typography」底线，本版补上能补的。
+
+### 依据（skill 底线，非加分项）
+- frontend-design：响应式 / 键盘焦点 / reduced-motion / 可访问 是底线。
+- WCAG 2.1 SC 1.4.3：正文 4.5:1、大字 3:1。
+
+### 改动（client.js，纯前端零依赖）
+- 注入一次 `<style id="cog-ui-styles">`（作用域 `.cog-ui`，不污染宿主）：
+  - `:focus-visible` 焦点环用 `brand-primary`（键盘可达可见）；
+  - `@media (prefers-reduced-motion: reduce)` 关过渡/动画（尊重系统设置）。
+- 两个根节点加 `className:'cog-ui'`，createDock 里 `ensurePluginStyles()` 幂等注入。
+- 发送按钮/输入框补 `aria-label`。
+- typography：S 核心组件正文/元信息 11px→12px（TY.sm）。
+
+### 未完成 / 诚实边界
+- **对比度未实测**：7401 是需要鉴权的裸入口，拿不到 authenticated URL，浏览器读不到 token 色值。**不声称达标**；自检 snippet 见方案文档，拿到鉴权 URL 或你在页面 console 跑即可。
+- 其余 74 处散落的内联 `fontSize:11` 尚未统一（属 U4，需配截图验收，不盲改）。
+- 无 `prefers-reduced-motion` 之前的过渡只有 1 处、无 animation——已覆盖。
+
+### 验证
+node --check 通过；CLIENT_BUILD 更新；无新引入第三方依赖。
+
+---
+
+## v0.16.8（2026-12-05）— UI 升级 U1：颜色 token 收口 + 修浅色 bug
+
+> 纯前端、零依赖、无构建。改的是 client.js 的配色与尺寸尺度。
+
+### 依据
+
+- WCAG 2.1 SC 1.4.3：正文 ≥4.5:1、大字 ≥3:1（硬指标）。
+- W3C Design Tokens（DTCG 2025.10）：primitive→semantic alias 三层。
+- Radix Colors 语义别名法。
+
+### 改动
+
+- 34 处硬编码色 → 主题 token（32 处 / 后 2 处 ONBRAND 收口）：
+  - 浮层 bg rgba(28,28,32,0.96)→bg-overlay、border rgba(255,255,255,.12)→border-l1（**修浅色模式浮层写死深色的 bug**）
+  - 中性灰 → border-l1/l2、bg-layer-2
+  - 品牌 #2B6CB0/#58a6ff → brand-primary；浅底用 color-mix
+  - 状态 #f85149/#3fb950/#d29922 → state-error/success/warn-primary
+  - 品牌底白字集中为 ONBRAND 常量（主题无 on-brand token，白字对比最稳）
+- 修一个**拼写 bug**：`var(--dsw-alias-bg-l2, …)` 这个 token 不存在（正确是 bg-layer-2）；清掉幽灵 `label-tertiary`。
+- 新增尺寸尺度常量 TY/SP/RD（字号/间距/圆角），供 U4 逐步套用。
+
+### 验证
+
+node --check 通过；剩余硬编码仅：减淡阴影 rgba(0,0,0,0.28)（中性，双主题可用）+ 注释。所有 var(--dsw-*) 均为主题存在的 token。
+
+---
+
+## v0.16.7（2026-12-05）— 经验台账 E4：巡检接入后台节拍（E0–E4 闭环）
+
+> 复用既有 patrol 定时器（每 patrolIntervalHours 跑一次，memory.autoArchive 也挂这里），**不新增定时器**。
+> 默认 episodesEnabled:false，巡检不跑。
+
+### 依据
+
+- ReMe（arXiv:2512.10696）：acquire → reuse → refine 生命周期，反 append-only，要剪过期。
+- HELM（EMNLP 2026）：按 freshness 收敛过期证据。
+- 结构：照搬插件既有 patrol / timer.unref() / disposeAll 清理的写法。
+
+### 改动
+
+- index.ts：patrol() 里加 episodeStore.sweep()（推进生命周期 + 有界淘汰），仅 config.episodesEnabled 时跑，try/catch 不挡巡视，剪枝写审计。
+
+### 测试
+
+771 passed（sweep 逻辑在 [146] 已覆盖；本版只是接线）。
+
+---
+
+## v0.16.6（2026-12-05）— 经验台账 E3：开工前按 scope 召回注入（默认关）
+
+> 走动态段（hidden note），不碰 system prompt 稳定段（保 prompt cache）。默认 episodesInject:false。
+
+### 依据
+
+- HELM（EMNLP 2026, 2026.emnlp-main.721）：semantically relevant recalls can be epistemically invalid — stale observations, failed tool traces, or claims contradicted by newer verified evidence；要按 status/freshness/consistency/recency 过滤重排。
+- Agent-Playbook 四层记忆：Retrieve → Inject，注入要带来源/置信度/时间戳。
+- Generative Agents（Uist'23）：检索 = recency + importance + relevance。
+- arXiv:2603.02473：retrieval method is the dominant factor。
+
+### 改动
+
+- src/episode_recall.ts：recallEpisodesForWork——只取 credibility==='verified' && lifecycle==='active'；相似度做闸门（≥0.15），权重（可信度×胜率×新鲜度）做排序；跨主题降权不排除；失败经验渲染为「别这样」；预算 200 字 / ≤3 条。
+- index.ts：episodesInject 时把经验片段拼进动态段（与 skillHint/noteText 同通道），try/catch 不挡注入。
+
+### 测试
+
+771 passed（E3 新增 3 条：只注入 verified+失败作警示 / 预算上限 / scope 降权）。
+
+---
+
+## v0.16.5（2026-12-05）— 经验台账 E2：用工具结果当「环境验证」信号
+
+> 已用 Cordis Inspect 核实 DSH 原结构：Host 有事件 `tools/result`（"Observe the frozen,
+> lossless-JSON final outcome"，`(exec, result)`）、`tools/post-execute`、`tools/execute`；
+> 服务 `workspaceChanges` 能查真实文件 diff。默认 `episodesEnabled:false`，订阅不挂。
+
+### 采集规则升级（证据支撑）
+
+- pi-persistent-intelligence：`implicit_success` = "deterministically attributed to a recorded
+  successful test, typecheck, lint, build, or validation outcome" → 工具结果就是 deterministic outcome。
+- "How Do Agent Harnesses Create Value?"（arXiv:2609.20474）：只读终端校验器拦 61% 无效、误伤 17%、<1 美分/episode。
+- gbrain《Memory trust》：`tool_observed` 仅次于 `user_confirmed`。
+
+### 改动
+
+- `src/tool_signals.ts`：`classifyTool`（文件/测试/执行）、`signalFromToolResult`（isError + exitCode 判成败）、`ToolSignalBuffer`（按会话有界环形，`bestEnvSignal` 取最强新鲜成功信号）
+- `index.ts`：`episodesEnabled` 时订阅 `tools/result` 记入缓冲（纯内存、try/catch 不影响工具）；采集时优先取环境信号，没有才退回 user-confirm
+- `episodeFromFeedback` 加可选 `envSignal`
+
+### 测试
+
+768 passed（E2 新增 5 条：分类/成败/优先级/失败不入选/env 升级）。
+
+---
+
+## v0.16.4（2026-12-05）— 经验台账 E1-3b：显式确认/纠正自动落 Episode（默认关）
+
+> 按 docs/upgrade-plan-experience-v3.md。默认 `episodesEnabled:false`，采集不跑，零行为变更。
+
+### 采集规则（证据支撑）
+
+**只在「用户显式确认 / 显式纠正」时落 Episode；implicitOk（没纠正）不落。**
+
+| 依据 | 结论 |
+|---|---|
+| CueBank / Project Thalamus（Zenodo 22054927） | 只有人显式批准的记忆能召回；模型无直接写 verified 的权限 |
+| gbrain《Memory trust》 | 信任分层 `user_confirmed > tool_observed > agent_written` |
+| pi-persistent-intelligence | `explicit_reinforcement`=+1.0；`implicit_success` 必须来自测试/build 结果，不是「没纠正」 |
+| Nemori（2508.03341） | 每轮被动抽取产生噪声冗余 → 弱信号不落 |
+
+### 改动
+
+- `episode.ts` 加 `episodeFromFeedback()`：确认→success、纠正→fail，resultSignal `user-confirm / verified / validatedBy:user`
+- `EpisodeStore.ingest()`：收录已构造 Episode
+- `index.ts` `applyFeedback` 里挂采集钩子（`config.episodesEnabled && kind∈{confirmation,correction}`，**try/catch 绝不挡打分**）
+
+### 测试
+
+763 passed（E1-3b 新增 4 条：确认/纠正/空任务/落盘重放）。
+
+---
+
+## v0.16.3（2026-12-05）— 跨会话经验台账 E1：数据模型 + 存储 + 只读诊断接入
+
+> 按 docs/upgrade-plan-experience-v3.md 推进。默认只开诊断/手动，**自动采集关闭**（零行为变更）。
+
+### 新增模块
+
+| 文件 | 内容 | 依据 |
+|---|---|---|
+| `src/episode.ts` | Episode 数据模型 + `deriveCredibility`/`mayAutoInject`/`recordReuse`/`advanceLifecycle`/`pickEvictions` | ExpeL（AAAI24）、ReMe（2512.10696）、MemoryGraft（2512.16962）「环境验证过才可信」 |
+| `src/episode_store.ts` | 只追加事件日志 + 确定性重放（create/reuse/lifecycle） | BPMA（append-only 事件记录）、The Log is the Agent（2605.21997）；规避 replay divergence（2605.20173）——重放不调 LLM |
+
+### 接入（按插件原有结构）
+
+- 配置项 `episodeFile` / `episodesEnabled`（仿 `sedimentFile` 写法）
+- `episodeStore` 跟 `successTraces` 一起实例化，在统一 try 块 `load()`
+- 新增路由 `/cognition-engine/episode/state`（只读诊断）+ `/episode/add`（手动准入，闭环测试用）
+
+### 修的真 bug
+
+- `newEpisodeId` 用 `problem.length` 当随机数 → 同毫秒同长度撞 id，后条覆盖前条。改「自增序列+随机」。
+
+### 测试
+
+759 passed（E1 共新增 15 条：数据模型 9 + 存储 5 + id 唯一 1）。
+
+---
+
+## v0.16.2（2026-12-05）— 桌面宠物「没想出话」兜底：查不出原因 → 可诊断 + 说人话
+
+> 用户截图：漫游里每句话都回「（我这会儿没想出话，再说一次？）」，问「何意味」。
+
+### 真实原因（证据）
+
+- 用户 12:04 打字，**magpie 模型网关 12:05:13 才重启起来**（`%LOCALAPPDATA%\magpie\logs\app.log`：
+  `magpie 0.1.5119 started` + `3425 端口 12:05 才监听`）。
+- 那会儿 `petReply` 调 `llm.stream` 连不上网关 → 抛错 → **被 catch 静默吞成空串** →
+  `petWindowOnce` 写兜底「没想出话」。**不是代码 bug，是网关在重启，但错误被吞了查不出来。**
+
+### 改法
+
+| 位置 | 改动 |
+|---|---|
+| `petReply` | 每个失败分支（模型没配 / llm 服务缺失 / 输出空 / 异常）都调 `fail(reason)`，**写 `pet-reply.failed` 审计**，不再静默 |
+| 兜底文案 | 「我这会儿没想出话」→「**我这边没接通**，稍等一下再跟我说？」——如实说是连接问题，不是不想说 |
+
+### 测试
+
+744 passed（新增 1 条：失败可诊断 + 兜底不说「没想出话」）。
+
+---
+
+## v0.16.1（2026-12-04）— 桌面吐槽改成「谈工作/谈人」，不再数工具次数
+
+> 用户反馈：漫游里的吐槽全是「19 次 run_code，这轮真能磨」「连调十次工具」——
+> 想要的是**以工作内容或用户行为为对象**的吐槽，不是机器日志。
+
+### 根因（两处都错）
+
+1. **上下文只喂工具统计**：`session_watch.#buildContext` 输出「连调 N 次工具（run_code、pwsh…）」，
+   模型只能照着数。
+2. **提示词点名要求数数**：`buildSessionCommentPrompt` 第 2 条写着「说具体的事——跑了多久、翻了多少文件」。
+
+### 改法
+
+| 位置 | 改动 |
+|---|---|
+| `session_watch.#buildContext` | **工具调用不再进上下文**（不写次数、不写工具名）；改为喂 **用户原话（工作内容）+ 用户行为线索**（离开过、连着发几句、最后只说「继续」）。工具活动仍参与 shouldSpeak 触发，只是不给模型看 |
+| `session_watch.record` | 超 30 条时**优先丢最旧的工具事件**，不再一律 shift（实测 40 次工具调用会把用户原话挤出行窗口，只剩「继续」） |
+| `pet_link.buildSessionCommentPrompt` | 重写：只谈「这活儿本身」或「对方这个人」；**明确禁止数次数**，附好/坏例子 |
+| `pet_link.looksLikeActivityMetrics`（新增） | 确定性兜底：命中「数字+次/分钟+工具词」即丢弃不发；但放行「又改方案了，第三回了吧」这种谈用户行为的 |
+
+### 测试
+
+743 passed（新增 4 条：上下文不含工具次数/工具名、提示词禁数数、活动度量过滤器、**工具刷屏不许挤掉用户原话**）。
+
+---
+
+## v0.16.0（2026-12-04）— 事件级结构化记忆（StructMem, ACL 2026）
+
+> 依据 Xu et al., **StructMem: Structured Memory for Long-Horizon Behavior in LLMs**,
+> ACL 2026 Short Papers pp.122–146（arXiv:2604.21748）。详细取舍见
+> `docs/structmem-integration.md`。
+>
+> **核心问题是真的**：我们 `entityCoverage` 实测只有 **0.9%（2/219）**，
+> 事实之间基本没有可用结构，检索退化成浅层相似匹配。
+
+### 一、接入的
+
+| 项 | 变化 | 依据 |
+|---|---|---|
+| **事件级绑定** | 新增 `src/event_memory.ts`：`eventIdOf`（锚优先 turn/tool/source）、`buildEventIndex`（按事件分事实/关系两栏） | StructMem §3.1 式(2) |
+| **读时重建事件** | `eventSiblings()` 按**共享时间锚**重建完整事件；`cognition_recall` 新增 `sameEvent` 输出（≤3 条、≤60 字摘要） | §3.2 式(4) + CMI(2610.36308) 扩太多降准确率 |
+| **关系视角** | `TemporalFact.perspective?: 'fact' \| 'relation'`，不参与 hash，向后兼容 | §3.1 Φ_i/Ψ_i |
+| **跨事件整合** | `/cognition-engine/cross-event/run`（手动触发，要调模型）+ `/state`（只读诊断） | §3.2 式(3)(5)(6) |
+
+### 二、故意没接的（不装照抄）
+
+- **embedding 选种子** → 用库内 BM25 + 余弦（插件零外部依赖）
+- **自动周期整合** → 手动触发（花钱的事不擅自做）
+- **P_rel 每轮抽取** → 暂不接（额外模型调用，先验证整合这条路有没有用）
+
+### 三、三个数值都是量出来的
+
+| 决定 | 实测依据 |
+|---|---|
+| **不用时间分桶** | 243 条真实库：含时间桶 → 102 事件/67 多条目；只用锚 → 189/48。差的 19 个是假的（同 10 分钟内的不相关事实被凑一起）。改成无锚 `solo:<id>` 自成一体 |
+| **种子阈值 0.15** | 候选 223 条：0.2→1 个（填不满 K）、0.15→5 个（刚好够）、0.1→48 个（太松）。原凭感觉的 0.2 实测只能选 1 个 |
+| **缓冲上限 20 条** | 修冷启动死局：首次运行 `lastConsolidatedAt=0` → 缓冲=全库 243 条 → 历史空 → 种子 0 个 → 永远启动不了 |
+
+### 四、防幻觉
+
+- 跨事件综合要求每条假设引用 **≥2 个已知 eventId**
+- 引用**不存在的 eventId → 整条丢弃**（来源造假说明这条本身不可信，不留半条）
+- 提示词明确「推不出来给空数组，不要为交差编一条」
+
+### 五、诚实边界
+
+- **没在真实对话里跑过一次整合**（只做了单元测试 + 离线模拟，需要手动点一次看输出质量）
+- **没复现论文的 LoCoMo 76.82%**——我们没有标注集也没 LLM-as-judge，不能声称达到论文水平
+- 种子阈值 0.15 是单次快照量的，语料变化后要重测
+
+### 六、测试
+
+739 passed（新增 14 条，`[144] 事件级结构化记忆` 段）。含两条回归锁：
+`事件分组不许退回时间分桶（实测教训）`、`冷启动：缓冲取最近 N 条后历史非空`。
+
+---
 
 ## v0.15.0（2026-11-28）— 能查准、能学进去：M7 + M13 + M8 全量落地
 
@@ -68,7 +1618,7 @@
 
 **① 卸载验证抓到的：tgz 不在，DSH 冷启动会崩**
 
-`profile/package.json` 的依赖是 `file:D:/dshgz/cognition-engine/dsh-cognition-engine-0.14.0.tgz`，
+`profile/package.json` 的依赖是 `file:<repo>/dsh-cognition-engine-0.14.0.tgz`，
 但这个 tgz **不在版本控制也没声明忽略**，被清理后 DSH 启动报：
 
 ```
@@ -1169,7 +2719,7 @@ schema    1076 / 1400（未变，卡片不进模型上下文）
 
 ## v0.3.4（2026-11-02）— 清除仓库中的本机路径
 
-线上仓库里仍有 5 处硬编码的 `D:\dshgz` 路径，别人装下来会看到不属于自己的目录。
+线上仓库里仍有 5 处硬编码的 `<workspace>` 路径，别人装下来会看到不属于自己的目录。
 
 | 文件 | 修复 |
 |---|---|
@@ -1183,7 +2733,7 @@ schema    1076 / 1400（未变，卡片不进模型上下文）
 
 ### 可移植性
 
-- **移除写死的绝对路径**：`cordis.patch.yml` 里的 `tasksFile` / `stateFile` 原本硬编码为 `D:/dshgz/...`，
+- **移除写死的绝对路径**：`cordis.patch.yml` 里的 `tasksFile` / `stateFile` 原本硬编码为 `<repo>/`，
   换机器或换平台会直接落盘失败。改为注释状态，走默认值（插件目录下的 `cognition-state.json` / `tasks.json`）。
 - **移除 `private: true`**：现在可以从 GitHub 以 `git+https://` 方式安装，也为将来发布 npm 留出空间。
 - 补 `repository` 字段，便于 npm 与仓库的双向关联。

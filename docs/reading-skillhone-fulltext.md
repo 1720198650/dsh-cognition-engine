@@ -1,7 +1,7 @@
 # SkillHone 全文精读（EMNLP 2026 Industry，腾讯）
 
 > PDF 全文已提取（11 页 / 40,766 字符），本机原无 PDF 解析能力，用 DSH 自带 Python 建独立 venv
-> 装 `pypdf 7.1.1` 解决（`D:\dshgz\_tools\pdfenv`，不污染插件零依赖）。
+> 装 `pypdf 7.1.1` 解决（`<workspace>\_tools\pdfenv`，不污染插件零依赖）。
 > 这是 14 个链接里**跟我们最贴**的一篇，也是唯一给了「记录决策历史值多少分」实测数字的。
 
 ---

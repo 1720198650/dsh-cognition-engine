@@ -19,7 +19,7 @@ dsh-fish 的事件流（`~/.dsh-fish/events.jsonl`）是 append-only，但"不�
 node scripts/fish-observe.mjs
 
 # 指定目录 / 输出 JSON / 留锚点（锚点写到别处，绝不写进它目录）
-node scripts/fish-observe.mjs --dir "C:\Users\你\.dsh-fish" --json --anchor-out D:\dshgz\_work\fish-anchor.json
+node scripts/fish-observe.mjs --dir "C:\Users\你\.dsh-fish" --json --anchor-out <workspace>\_work\fish-anchor.json
 ```
 
 ## 三、实测输出（合成样本）

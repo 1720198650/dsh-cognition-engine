@@ -1,6 +1,6 @@
 # docs 目录一致性检查（2026-11-05，离线，仅本地文件）
 
-范围：`D:\dshgz\cognition-engine\docs\` 下所有 .md（30 个，不含子目录 bench-bm25/、persona/ 内的 js/json/cjs）。
+范围：`<workspace>\cognition-engine\docs\` 下所有 .md（30 个，不含子目录 bench-bm25/、persona/ 内的 js/json/cjs）。
 链接校验口径：`[x](y.md)` 形式取文件名匹配；URL 链接不检；反引号 `` `xxx.md` `` 形式的路径引用也检。
 
 ## 1. 文件与行数

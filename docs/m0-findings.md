@@ -1,6 +1,6 @@
 # M0 侦察结果：真实数据上，正则召回 0/3
 
-> 2026-11-11。用 `C:\Users\tce\.dsh\cognition-engine\cognition-state.json` 的真实数据跑，**只读，未改任何内容**。
+> 2026-11-11。用 `<home>\.dsh\cognition-engine\cognition-state.json` 的真实数据跑，**只读，未改任何内容**。
 > 脚本：`_work/m0_recon.mjs`。结论先说：**正则判定在真实语料上的召回率是 0，必须换 LLM 做语义判定。**
 
 ---
@@ -90,6 +90,6 @@ M1 实现时的不变项：
 ## 七、复现
 
 ```
-cd D:\dshgz\cognition-engine
-npx --no-install tsx D:\dshgz\_work\m0_recon.mjs
+cd <workspace>\cognition-engine
+npx --no-install tsx <workspace>\_work\m0_recon.mjs
 ```

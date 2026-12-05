@@ -441,6 +441,20 @@ export interface CognitionConfig {
     sedimentFile?: string;
     /** 沉积层单次位移系数 η，默认 0.02。 */
     sedimentEta?: number;
+    /** 跨会话经验台账数据文件；默认 ~/.dsh/cognition-engine/cognition-episodes.jsonl。 */
+    episodeFile?: string;
+    /** 是否开启事件驱动的经验采集（默认 false：先只开诊断/手动，自动采集验证过再开）。 */
+    episodesEnabled?: boolean;
+    /** 是否把已验证经验召回注入 hidden note（默认 false，避免挤准则本；与采集分开）。 */
+    episodesInject?: boolean;
+    /**
+     * 是否把 web_fetch 抓到的原文自动收进资料库（默认 true）。
+     *
+     * 用户 2026-12-06 的明确要求：落库必须是插件行为，不能靠人喊一句落一次。
+     * 只收 web_fetch 不收 web_search——后者返回的是摘要片段，存进去会毁掉
+     * 资料库「原文可追溯」这个承诺。
+     */
+    autoArchive?: boolean;
     /** 主题 wiki 目录；默认 ~/.dsh/cognition-engine/wiki。 */
     wikiDir?: string;
     /** 候选收件箱文件；默认 ~/.dsh/cognition-engine/cognition-inbox.json。 */

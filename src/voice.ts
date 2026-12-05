@@ -39,6 +39,9 @@ export const VOICE_MAX_CHARS = 100;
 /** 点赞门槛：0 赞的样本大概率是灌水。 */
 export const VOICE_MIN_LIKES = 20;
 
+/** 样本总数上限：调味料不是资料库，但也别只有几百条（2026-11-30 由 200 提到 600）。 */
+export const VOICE_SAMPLE_CAP = 600;
+
 const PURE_EMOJI = /^[\s[\]\w]+$/;
 /** 纯应援/灌水：整句只有这些词 */
 const CHEER_ONLY = /^(支持|加油|沙发|前排|第一|打卡|签到|马克|收藏了|笑死|哈哈哈+|太强了|牛逼|nb|好耶|爷青回)[!！。.~～\s]*$/i;
@@ -162,8 +165,14 @@ export class VoiceStore {
       addedAt: this.clock(),
     });
     data.nextId += 1;
-    // 样本只留最近的 200 条：这是调味料，不是资料库
-    if (data.samples.length > 200) data.samples = data.samples.slice(-200);
+    // 样本上限 600（2026-11-30 从 200 提到 600）。
+    //
+    // 提到 600 的原因：单靠 B 站弹幕（198 条）学不到「对话该怎么接」，
+    // 补了 LCCC（thu-coai/CDial-GPT 的 toy 样本）之后需要更多槽位。
+    // 仍然保留上限——这是调味料不是资料库，无上限会让注入段无限膨胀。
+    if (data.samples.length > VOICE_SAMPLE_CAP) {
+      data.samples = data.samples.slice(-VOICE_SAMPLE_CAP);
+    }
     this.persist();
     return { added: true };
   }

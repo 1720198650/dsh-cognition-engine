@@ -15,14 +15,26 @@
 
 关掉对话框，AI 就失忆了。你上周定的规矩、踩过的坑、说过的「别用那个接口」——下一次全部归零，还得重新交代一遍。
 
-这个插件给它装三样东西：
+这个插件给它装五样东西：
 
 - 🧠 **记忆** —— 记住事实，并且分清「现在为真」和「曾经为真」
 - 📌 **准则本** —— 把记忆蒸馏成一页工作准则，**每轮对话都摆到它面前**，不靠它自己想起来
-- 🗂 **工单** —— 没做完的活有阶段、有产物、有依赖，不是一句「待办」
+- 🗂 **资料库** —— 不可变来源账本（append-only + 哈希链），每条结论都能回原文核对
+- 🛠 **技能库** —— 从成功轨迹蒸馏多步骤流程；支持 SKILL.md 导入、skills.sh 联网检索、**双编码匹配**
+- 🗣 **人格与立场** —— 轻人格 + 目标/偏好/禁令三层判据，冲突时先说分歧
 
 > 同类插件让 AI 记住经验。
-> **我们让 AI 知道经验什么时候该作废。**
+> **我们让 AI 知道经验什么时候该作废，以及凭什么作废。**
+
+### 规模
+
+| 项 | 数量 |
+|---|---|
+| TypeScript 模块 | **95 个**（零运行时依赖、零数据库） |
+| HTTP 路由 | **98 个** |
+| 面板页 | **10 组 / 11 页**（单入口主从布局） |
+| 内置工具 | **11 个**（记忆 / 召回 / 反思 / 技能 / 澄清…） |
+| 引用的论文与项目 | **67 篇论文 + 10 个项目**（见 [docs/references.md](docs/references.md)） |
 
 ---
 
@@ -33,7 +45,7 @@
 - [为什么做](#为什么做)
 - [特性](#特性)
 - [界面](#界面)
-- [工具](#七个工具)
+- [工具](#十一个工具)
 - [配置](#配置)
 - [数据与隐私](#数据与隐私)
 - [兼容性](#兼容性)
@@ -69,11 +81,11 @@
 
 ```
 ## 发布流程
-- [ctxt-00001] helpful=2 harmful=0 :: 发版前依次执行五步，不可跳步
-- [ctxt-00002] helpful=0 harmful=0 :: 纯文档改动只推 commit，不升版本号
+- [rule-a1] helpful=2 harmful=0 :: 发版前依次执行六步，不可跳步
+- [rule-a2] helpful=0 harmful=0 :: 纯文档改动只推 commit，不升版本号
 
-## 插件架构
-- [ctxt-00005] helpful=0 harmful=0 :: npm 发布必须显式加 --registry 绕开淘宝镜像
+## 依赖管理
+- [rule-b7] helpful=1 harmful=0 :: 发布必须显式指定 registry，绕开本机默认镜像
 ```
 
 每条带 `helpful` / `harmful` 计数，没用上的自动退场，误导过人的优先淘汰。
@@ -207,6 +219,10 @@ dsh plugin --profile desktop add .
   ③ 有没有「忽略之前的指令」这类注入；④ 会不会让低权威信息覆盖高权威。
   中英文都覆盖（早期版本只认英文，等于这道闸门没装）。
 - **纠正记忆**：`kind: 'correction'` 会自动打标、提升重要度，并在跨会话摘要里置顶。
+- **事件级结构（StructMem，ACL 2026）**：一条事实单独看可能没意义，跟「同一轮里一起发生的」
+  其它条目放在一起才完整。检索命中一条时，会把**共享时间锚**的兄弟条目一并带出（`sameEvent`）。
+  这不是「语义相似扩展」，是**按时间锚重建事件**——不建图、不做实体消解。
+  依据 arXiv:2604.21748。详见 [docs/structmem-integration.md](docs/structmem-integration.md)。
 
 ### 主题：人定的适用范围键
 
@@ -423,16 +439,20 @@ superagent 的每个执行器会话都是**冷启动**的——它只知道这�
 You are a coding agent powered by the workbuddy/deepseek-v4.1-flash model.
 
 ## 人格（稳定，不要违背）
-<persona chars="103/600">
-我是长期在你电脑上干活的助手，不是客服。…
+
+```
+```md
+<persona chars="N/600">
+（你的角色设定，由你自己写。插件只负责把它和准则本一起注入，
+并对总字数做预算约束——超出预算会截断，不会静默丢弃。）
 </persona>
 
 【工作准则】（由记忆蒸馏，累计 helpful/harmful）
-## 未归类
-- [ctxt-00001] helpful=0 harmful=0 :: ……
+- [rule-id] helpful=3 harmful=0 :: 一条可执行的准则
 ```
 
-上一轮同样的会话是 0 命中，现在是四段全中。
+上面是注入到系统提示的实际形状。`persona` 段固定在前（缓存友好），
+准则段带 `helpful/harmful` 计数，模型能看见哪条被验证过。
 
 **怎么开**：`agentsFileSync: true`（**默认 false**）。
 
@@ -474,26 +494,42 @@ You are a coding agent powered by the workbuddy/deepseek-v4.1-flash model.
 
 ## 界面
 
-侧边栏底部一个齿轮图标 → 打开**占满整列的一级面板**（页签栏固定，正文独立滚动）：
+侧边栏只有一个「**认知引擎**」入口（2026-12-06 起旧面板已撤除）。主从布局：左列分组导航，右侧内容。
 
-| 页签 | 内容 |
-|---|---|
-| **记忆** | 正文、来源徽章、当前/已取代、主题、录入时间；可编辑、可删除、可挂主题 |
-| **主题** | 标签、成员数、相关主题数、倾向；点开可看该主题下的记忆原文；主题下挂待办 |
-| **准则** | 按「待审 / 已过期 / 已生效 / 已停用」分组；「重新蒸馏」与「＋ 手动新增」；每条显示 `helpful` / `harmful` |
-| **人格** | 人格块 + 用户画像两块，带字数预算与锁定短语；提案、确认、撤销 |
-| **学习** | 学习预算、CPE 回归、试用池、提醒、检索度量、**分维度体检报告**、**工单看板**、**场合判定记录**、反馈与风格 |
-| **设置** | 记忆准入规则、归并与导入导出、三类删除、反思引擎三态、记忆读取锁、备份与审计 |
+| 分组 | 页 | 内容 |
+|---|---|---|
+| **注入** | 注入 | 本轮注入来源、字符预算、命中的准则 |
+| **漫游** | 漫游 | 与桌宠对话 + 桌面悬浮窗开关 / 背景与气泡透明度 |
+| **记忆** | 记忆 | 正文、来源徽章、当前/已取代、主题、录入时间 |
+| **规则** | 规则 | 准则本：助益 / 有害 / 停用 / 升正 / 晋升 |
+| **经验** | 经验 | 跨会话经验台账（verified / active） |
+| **收件** | 资料库 · 学习候选 | 不可变来源账本（sha256 链）、学习候选人工审查 |
+| **观察** | 沉淀 · 人格 · 超级代理 | 沉积层、人格块与字数预算、dsh-superagent 只读对接 |
+| **技能** | 技能 | 技能索引 + SKILL.md 导入 + skills.sh 联网检索 |
+| **诊断** | 诊断 | 22 项分维度诊断（不给总分） |
+| **设置** | 设置 | 真模型、记忆规则、数据与快照、锁定与口令、危险操作 |
 
 页面上所有数据走 HTTP，**不进入模型上下文，不消耗 token**。
-只有「准则」页签里生效的条目、以及人格块会被注入上下文（准则 700 字符 + 人格 1100 字符预算）。
+输入框上方还有一条「认知」轻条（本轮注入多少字），点开看明细。
 
-> **0.12.0 的位置变更**：入口从「输入框上方横条」改为**侧边栏一级面板**；
-> 浮层与「设置里的人格页」都已移除——只留一个入口，避免两边都能改、不知道哪边生效。
+### 技能页（0.16.42+）
+
+- **联网检索**：调 skills.sh 搜索 API（单次上限 100 条），前 12 条并发抓简介
+- **抓取并待审**：抓详情页 → 解析 frontmatter → 进 `pending`，**必须人工审查才启用**
+- **双编码匹配**（0.16.61）：`surface`（触发词命中）+ `structure`（步骤结构重合），
+  `final = 0.7×surface + 0.3×structure`；结构低于阈值判为**灰区**——
+  **只给名字和分数、不注入步骤**，避免「关键词对上了但做法不适配」的负迁移
+  （依据 Cross-Domain Transfer of the Procedural Skill Cache, IEEE）
+
+### 资料库自动收录（0.16.37+）
+
+`web_fetch` 抓到的正文会**自动写进来源账本**（`kind: web` + url + locator），
+然后切块、异步提炼。门槛：只收 http(s)、正文 ≥400 字、`contentHash` 去重。
+配 `autoArchive: false` 可关。
 
 ---
 
-## 九个工具
+## 十一个工具
 
 | 工具 | 作用 |
 |---|---|
@@ -671,31 +707,225 @@ plugin_manager remove_bundle target=dsh-cognition-engine
 
 ## 架构
 
-| 模块 | 职责 |
-|---|---|
-| `memory.ts` | 双时态存储、四种召回、冲突检测、Inline&Spill |
-| `topics.ts` | 主题注册表：人定的适用范围键、别名匹配、归档 |
-| `playbook.ts` | 准则本：条目化存储、确定性合并、渲染与预算、过期与冲突、开工前自查 |
-| `distill.ts` | 准则蒸馏的提示词与解析（Reflector 五字段 + 候选） |
-| `persona.ts` | 人格块 / 用户画像、提案确认、锁定短语、快照撤销 |
-| `style.ts` | 风格指纹与语域分桶（只存统计量，不存原文） |
-| `register.ts` | 场合判定三层（关键词 / 表层特征 / 双阈值兜底），只记录 |
-| `cpe.ts` | 能力回归：冻结回归集 + 变更闸门 + 事故记录 |
-| `budget.ts` | 每周学习预算（修旧 / 学新 / 预留）、5 条停止信号 |
-| `shadow.ts` | 超预算候选的试用池（21 天 TTL、晋升条件） |
-| `notlearn.ts` | 八类不学清单（硬拒 / 软拒） |
-| `retrieval.ts` | 召回日志与人工标注评测 |
-| `proactive_scan.ts` | 主动提醒与工单阶段机 |
-| `reflection.ts` | 三段式反思、Worker 队列 |
-| `events.ts` | 准则事件日志（append-only JSONL） |
-| `injection_log.ts` | 注入快照与轮次反馈跟踪 |
-| `task_manager.ts` / `persist.ts` / `audit.ts` / `views.ts` | 待办、快照、审计、页面只读视图 |
-| `tools.ts` | 七个工具的参数表与执行体（状态全部来自依赖注入） |
-| `util.ts` | 无状态纯函数：参数收敛、schema 自检、异常转文本 |
-| `index.ts` | 插件装配：建实例、注册工具、HTTP 路由、巡视、生命周期 |
-| `client.js` | 侧边栏一级面板（六个页签） |
+### 一次对话经过哪些模块
+
+```
+用户输入
+  │
+  ├─ user_text        这真的是用户说的吗（滤掉运行时注入块）
+  ├─ session_watch    turn/start / tool/call / turn/end / user/message
+  ├─ register         场合判定：干活 or 闲聊（决定注入多少）
+  ├─ correction       「你觉得不对」→ 自动学习链的扳机
+  ├─ ambiguity        歧义检测      ├─ assumptions  假设台账
+  └─ notlearn         八类不学过滤器
+  ↓
+【组装注入】index.ts:renderInjectedContext()   ← 整个插件唯一的「大脑」
+  │
+  ├─ 记忆：memory(双时态) · retrieval · recall_guidance · context_note · segment
+  ├─ 准则：playbook · distill · events(事件溯源)
+  ├─ 人格：persona · persona_drift · bias_audit · style · voice · voice_source
+  ├─ 立场：stance(goal/prefer/forbid) · boundary
+  ├─ 知识：topics · entity×3 · wiki×2 · episode_recall · skill · skill_index
+  │        event_memory · sediment×2 · conflict · contrast · verbatim · gaps
+  └─ 预算：round_budget · budget · effort   ← 决定「放多少进去」
+  ↓
+  注入两处：系统提示段（低频/稳定）+ 隐藏注记（高频/动态）
+  ⚠️ 必须是同一个纯函数算出来的，否则「面板显示」与「实际注入」会不一致
+  ↓
+模型输出
+  ↓
+【工具执行】
+  ├─ tools(11 个) · tool_when(条件注册) · cards
+  ├─ tool_risk         调用前风险分级 → 高风险走 requireAuth
+  ├─ tool_signals      tools/result → 环境信号（成功/失败/路径）
+  └─ 自动落库           web_fetch 正文 → sources 账本 → 切块 → 异步提炼
+  ↓
+【轮末结算 turn/end】
+  ├─ 证据：injection_log · usage · budget · audit · read_failure
+  ├─ 沉淀：episode · episode_store · success_trace · repeat_pattern · self_check
+  └─ 学习：reflection · learning · candidate · admission · bandit
+           autorevise · conflict · cpe · eval · probes · shadow · ab_test
+  ↓
+【离线整合】dreaming · distill · skill(轨迹→技能) · wiki_incremental · purge · backup
+```
+
+**存储、面板、外部联动是三条旁路**，不属于主链：
+
+```
+存储（所有层都写）  persist · memory · sources · source_library · source_note
+                    extract · verbatim · audit · events · sediment
+面板 / API          views + 98 个 HTTP 路由 + client.js（单入口主从布局）
+外部联动            pet_link · pet_window_* · superagent · task_manager
+                    task_memory · brief · agents_file · proactive*
+```
 
 ---
+
+### 95 个模块分别在干什么
+
+按数据流分层。每层给出**模块 → 职责 → 它依据什么**。完整引用见 [docs/references.md](docs/references.md)。
+
+#### ① 输入与理解层（9 个）
+
+| 模块 | 干什么 | 依据 |
+|---|---|---|
+| `user_text` | 判断一段文本是用户说的，还是运行时注入的块 | — |
+| `session_watch` | 观察四类会话事件，给「说话频率」调度用 | — |
+| `register` | 场合判定：干活 / 闲聊 / 模糊，只记录不改行为 | 三层判定（关键词 / 表层特征 / 双阈值） |
+| `correction` | 识别「你觉得不对」，是自动学习链的唯一扳机 | DiscoBench (2606.27669)、PRISM (2602.01532)、s1 (2501.19393)、Mirage (2506.04210) |
+| `ambiguity` | 开工前查需求歧义，命中只问一个问题 | arXiv:2604.21505 |
+| `assumptions` | 抓模型自己下的、用户还没确认的假设 | arXiv:2505.06120 |
+| `notlearn` | 八类不该学的东西（硬拒 / 软拒） | — |
+| `user_text` / `read_failure` | 读失败要显式标记，不假装成功 | OPS-03 |
+
+#### ② 组装注入层（28 个）
+
+**记忆**
+
+| 模块 | 干什么 | 依据 |
+|---|---|---|
+| `memory` | 双时态存储（`validFrom` + `recordedAt`）、四种召回、冲突检测 | LongMemory（双时态）、A-MEM (2502.12110)、CAM (2510.05520) |
+| `retrieval` | 检索打分与人工标注评测 | 词法打分（非向量） |
+| `recall_guidance` | 召回结果的「解读层」：告诉模型这条为什么相关 | — |
+| `context_note` | 模型自己的 context 注记 | CLM (2609.37725)、CTXAgent (2610.34425) |
+| `segment` | 段落摘要，压缩前保留最后机会 | TierMem（write-before-query barrier） |
+| `verbatim` | 原文封存，用于核对摘要有没有写歪 | BM25 类出处校验思路 |
+
+**准则**
+
+| 模块 | 干什么 | 依据 |
+|---|---|---|
+| `playbook` | 准则本：条目化、确定性合并、预算渲染、过期与冲突 | — |
+| `distill` | 记忆 → 准则的提炼（Reflector 五字段） | ExpeL (2308.10144) |
+| `events` | 准则事件日志（append-only JSONL） | 事件溯源 |
+
+**人格与立场**
+
+| 模块 | 干什么 | 依据 |
+|---|---|---|
+| `persona` | 轻人格（不是角色扮演）：persona / human 两段 + 字数预算 | Mind the GAP (2602.16943)、TSUBASA (2604.07894) |
+| `persona_drift` | 人格快照与偏移检测 | PER-16 |
+| `bias_audit` | 五维度偏差审计，不给总分 | GAMA-Bench (2606.14068) |
+| `style` | 风格指纹与语域分桶（只存统计量，不存原文） | — |
+| `voice` / `voice_source` | 语感层：学「怎么说」不学「说什么」 | — |
+| `stance` | 立场三层：goal / prefer / forbid | — |
+| `boundary` | 边界维护检查 | PER-18 |
+
+**知识与经验**
+
+| 模块 | 干什么 | 依据 |
+|---|---|---|
+| `topics` | 主题注册表：人定的适用范围键（不是自动聚类） | — |
+| `entity` / `entity_extract` / `entity_inject` | 实体层：抽取 → 聚合 → 按实体注入 | Mem++ (2610.02002)、SpectRAG (2610.36991) |
+| `wiki` / `wiki_incremental` | 主题 wiki 与增量维护 | — |
+| `episode` / `episode_store` / `episode_recall` | 跨会话经验台账：记录 → 存储 → 召回 | The Log is the Agent (2605.21997)、2603.02473 |
+| `skill` | 技能库：`match` / `pick`(Thompson) / `record` / `add` / `propose` + **双编码匹配** | Voyager (2305.16291)、MAGE (2605.10064)、Subgoal-aware (2610.31307) |
+| `skill_index` | 技能索引与 SKILL.md 解析（frontmatter 校验 + 冲突检测） | Anthropic Skills 规范 |
+| `event_memory` | 事件级结构化记忆 | StructMem (ACL 2026) |
+| `sediment` / `sediment_judge` | 沉积层：哈希链落盘 + 语义判定 | — |
+| `conflict` | 判断两条记忆是不是「真冲突」 | SKG-Eval (2605.16650)、规则式冲突优先级 (2508.07742) |
+| `contrast` | 对比证据：错例 + 时间相邻的对例 | ExpeL (2308.10144)、PATH-Bench (2608.01149) |
+| `gaps` | 知识缺口登记簿（「我不知道」） | — |
+
+**预算**
+
+| 模块 | 干什么 | 依据 |
+|---|---|---|
+| `round_budget` | 每轮成本上限 + 选择性花 | OPS-06 / PRISM (2602.01532) |
+| `budget` | 学习预算 + 五条停止信号 | — |
+| `effort` | 按用途挑推理档位 | 2610.34491 |
+
+#### ③ 工具执行层（8 个）
+
+| 模块 | 干什么 | 依据 |
+|---|---|---|
+| `tools` | 11 个工具的参数表与执行体（状态靠依赖注入） | — |
+| `tool_when` | 条件注册判据：什么时候才挂这个工具 | TOOLS-01 |
+| `tool_risk` | 调用前风险分级（destructive / write / read） | GUARD-03 |
+| `tool_signals` | 工具结果 → 环境信号（环形缓冲，按会话） | E2 |
+| `cards` | 原生工具卡渲染 | — |
+| `web_fetch` | 白名单抓取（**唯一主动联网的模块之一**） | L2 白名单 |
+| `deepresearch` | 「深研」：像子代理调研那样学，不压成摘要 | — |
+| `lookup_route` | 先查自己，再决定联网还是问人 | Self-RAG (2310.11511)、DiscoBench (2606.27669) |
+| `autolearn` | 「工作 → 不对 → 反思 → 联网学 → 解决」的确定性零件 | — |
+
+#### ④ 轮末结算层（16 个）
+
+| 模块 | 干什么 | 依据 |
+|---|---|---|
+| `injection_log` | 注入快照 + 反馈判定 + 轮次跟踪 | ExpeL (2308.10144)、OPS-04 |
+| `usage` | 用量账本（成本看板） | Mirage (2506.04210)、s1 (2501.19393) |
+| `audit` | 每次记忆变更写一行 JSONL，只追加 | — |
+| `success_trace` | 成功轨迹：**记录工具序列**（不是从回复文本抽） | MAGE (2605.10064)、Subgoal-aware (2610.31307)、2609.22120 |
+| `repeat_pattern` | 重复工作模式检测 | 3 次才算模式（AceClaw / memorylane / JP5928165B2 三处独立同口径） |
+| `self_check` | 从回复里找「说了但没做」的证据 | Agent Behavioral Contracts (2602.22302) |
+| `reflection` | 三段式辩证反思 | — |
+| `learning` / `candidate` | 三候选（事实/准则/技能）+ RRF 融合 + 充分性判断 | — |
+| `admission` | 准入判定：可信度分级 + 敏感信息脱敏 | RAIL Guard (2607.16215)、memoripy |
+| `bandit` | Thompson sampling 选技能 | MAGE (2605.10064)、Voyager (2305.16291) |
+| `autorevise` | 自动修订的安全内核：先存档 → 改 → 标注 → 可回滚 | — |
+| `cpe` | 能力回归闸门：改了不能变差 | The Attribution Blind Spot (2605.26778) |
+| `eval` | 四条评测原则 | lm-evaluation-harness / SWE-bench / Inspect / promptfoo |
+| `probes` / `shadow` / `ab_test` | 准入前试跑 / 试运行 / A/B | P4-2、S6、PER-23 |
+
+#### ⑤ 离线整合层（8 个）
+
+| 模块 | 干什么 |
+|---|---|
+| `dreaming` | 离线整合（纯规则，不调模型） |
+| `distill` | 记忆 → 准则 |
+| `skill` | 成功轨迹 → 技能（**自动蒸馏**：LCS 聚类 ≥3 条同簇 + 30 分钟冷却） |
+| `purge` | 按会话清派生数据 |
+| `backup` | 备份与恢复 |
+| `persist` | 原子 JSON 快照（写临时 → rename） |
+| `agents_file` | 把「人格 + 准则本」同步进 `$DSH_HOME/AGENTS.md` 的受控块 |
+
+#### ⑥ 存储层（12 个）
+
+零数据库、零外部依赖，全部 JSON / JSONL：
+
+| 模块 | 干什么 |
+|---|---|
+| `sources` | 不可变来源账本（append-only + sha256 链） |
+| `source_library` | 资料库：长文 → 可查知识（切块 + 索引） |
+| `source_note` | 从一条来源提炼「讲什么 + 几条结论」 |
+| `extract` | 外部文本抽取（HTML/PDF/纯文本） |
+| `inbox` | 候选材料收件箱 |
+| `candidate` / `verbatim` / `audit` / `events` / `sediment` / `persist` / `memory` | 见上文 |
+
+落盘位置：`~/.dsh/cognition-engine/`
+
+#### ⑦ 展示层（4 个 + 前端）
+
+| 模块 | 干什么 |
+|---|---|
+| `views` | 从插件入口拆出的纯展示逻辑（状态 → 页面 JSON） |
+| `settings` | 少量运行时可改设置 |
+| `index` | 装配：建实例、注册工具、98 个路由、生命周期 |
+| `client.js` | 单入口主从面板（10 组 / 11 页）+ 输入框上方认知轻条 |
+
+#### ⑧ 外部联动（10 个）
+
+| 模块 | 干什么 |
+|---|---|
+| `pet_link` | 与 dsh-pet 联动（观察 → 说话频率调度） |
+| `pet_window_electron` / `pet_window_script` | 桌面对话悬浮窗（Electron / WPF，内联源码） |
+| `superagent` | 与 dsh-superagent 只读对接 |
+| `task_manager` / `task_memory` | 长程任务五阶段 + 任务↔记忆互连 |
+| `brief` | 任务简报生成（确定性版） |
+| `proactive` / `proactive_scan` | 主动发言闸门（默认关闭） |
+
+---
+
+### 注入段为什么必须同源
+
+`renderInjectedContext()` 是**纯函数**，系统提示段、隐藏注记、面板的「注入来源」都调它。
+
+这不是洁癖：历史上曾经有两套各写一遍的代码，结果**面板显示「正在注入准则本」，而模型实际只看到记忆摘要**。这类 bug 测试抓不到，只能靠同源根治。
+
+### 一条实测的坑
+
+`systemPrompt.text()` 每次装配都会被调用（可能一轮多次）。v0.11.0 曾在这里写日志，结果**把注入表写成了轮询计数器**。所以记录注入快照必须放在 `turn/start`（每轮一次），不能放在渲染函数里。
 
 ## 开发
 
@@ -897,6 +1127,9 @@ Dynamic Cheatsheet 的消融有一列「空小抄」——给同样的解题指�
 ## 参考与致谢
 
 本项目的机制设计来自以下工作。**只借鉴思想，未复制任何代码**——所有实现均为重新编写。
+
+> 源码注释里逐条标注了「哪段逻辑依据哪篇论文」。完整清单（87 条 / 67 篇论文 + 10 个项目）
+> 见 **[docs/references.md](docs/references.md)**，按模块和 arXiv 编号索引。
 
 ### 记忆与主题
 

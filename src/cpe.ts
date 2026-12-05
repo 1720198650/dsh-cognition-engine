@@ -217,7 +217,7 @@ export class CpeStore {
     this.loaded = true;
     try {
       if (!existsSync(this.filePath)) return false;
-      const raw = JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<CpeDoc>;
+      const raw = JSON.parse(readFileSync(this.filePath, 'utf8').replace(/^\uFEFF/, '')) as Partial<CpeDoc>;
       if (raw === null || typeof raw !== 'object' || raw.schema !== 'cognition.cpe') return false;
       const cases = Array.isArray(raw.holdout?.cases)
         ? raw.holdout.cases.filter(

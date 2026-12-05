@@ -28,7 +28,7 @@ Get-Content report.md -Raw | node scripts/scan-sensitive.mjs -
 |---|---|---|
 | 变电站名 | 某岭变电站 | 换「某站」 |
 | 电压+站名 | 220kV 某岭 | 概括说 |
-| 工程期次 | 2026工作 / 11.04期 | 用「某期」 |
+| 工程期次 | 工作目录 / 11.04期 | 用「某期」 |
 | 手机号 | 138**** | 删 |
 | 身份证 | 18 位（带生日校验，避免误判 DOI） | 删 |
 | 邮箱 | a@b.com | 删/脱敏 |
@@ -48,7 +48,7 @@ Get-Content report.md -Raw | node scripts/scan-sensitive.mjs -
 
 | 位置 | 问题 | 处理 |
 |---|---|---|
-| `docs/bench-bm25/corpus.json` / `corpus_hard.json` 第 240 行 | 含本机绝对路径 `D:\minmaxgz` / `D:\dshgz` | 替换为 `D:\ws-old` / `D:\ws`；**重跑基准，结果与旧输出完全一致**（clean 与 hard 两套都是），说明脱敏没影响数值 |
+| `docs/bench-bm25/corpus.json` / `corpus_hard.json` 第 240 行 | 含本机绝对路径 `D:\minmaxgz` / `<workspace>` | 替换为 `D:\ws-old` / `D:\ws`；**重跑基准，结果与旧输出完全一致**（clean 与 hard 两套都是），说明脱敏没影响数值 |
 | `docs/research-persona-hci-philosophy-npc.md` | DOI `10.1518/001872097778543886` 被误判成身份证 | 修规则：身份证必须带合法生日，DOI 不再命中 |
 
 ## 六、验收

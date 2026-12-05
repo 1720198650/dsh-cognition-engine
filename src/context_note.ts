@@ -87,7 +87,7 @@ export class ContextNoteStore {
     this.loaded = true;
     try {
       if (!existsSync(this.filePath)) return;
-      const raw = JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<NotesFile>;
+      const raw = JSON.parse(readFileSync(this.filePath, 'utf8').replace(/^\uFEFF/, '')) as Partial<NotesFile>;
       const sessions: Record<string, ContextNote[]> = {};
       for (const [key, value] of Object.entries(raw.sessions ?? {})) {
         if (!Array.isArray(value)) continue;

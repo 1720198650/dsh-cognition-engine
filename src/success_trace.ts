@@ -187,8 +187,8 @@ export function extractSteps(text: string): string[] {
   while ((m = bareCmdRe.exec(clean)) !== null) push(m.index, m[1] ?? '');
 
   // 2) 文件路径：src/xxx.ts、D:\xxx、xxx.json
-  // ⚠️ 必须支持中文目录名——实测 `D:\dshgz\2026工作\...` 在「2026」处被截断，
-  //    因为 \w 不含中文。这是相片文档那种中文路径的常态。
+  // ⚠️ 必须支持中文目录名——实测 `<workspace>\<中文目录>\...` 在「2026」处被截断，
+  //    因为 \w 不含中文。这是照片文档那种中文路径的常态。
   const pathRe =
     /((?:[A-Za-z]:\\|\/)[\w\u4e00-\u9fa5.\\/-]{3,}|(?:src|docs|lib|test)\/[\w\u4e00-\u9fa5./-]+\.(?:ts|md|js|json))/g;
   while ((m = pathRe.exec(clean)) !== null) push(m.index, m[1] ?? '');
@@ -254,7 +254,7 @@ export class SuccessTraceStore {
     this.#loaded = true;
     try {
       if (!existsSync(this.#filePath)) return;
-      const parsed = JSON.parse(readFileSync(this.#filePath, 'utf8')) as Partial<TracesFile>;
+      const parsed = JSON.parse(readFileSync(this.#filePath, 'utf8').replace(/^\uFEFF/, '')) as Partial<TracesFile>;
       if (Array.isArray(parsed.traces)) {
         this.#data.traces = parsed.traces.filter(
           (t): t is SuccessTrace =>
@@ -289,6 +289,14 @@ export class SuccessTraceStore {
     ruleIds: readonly string[];
     /** 这条轨迹有多可信。不传按 strong 处理（老调用方语义不变）。 */
     strength?: SuccessStrength;
+    /**
+     * 本轮实际调用过的工具名，按顺序。
+     *
+     * **为什么需要它**（2026-12-06 实测）：原来 steps 只从 answer 文本里正则抽，
+     * 抽出的是 /result、/prefer/forbid 这种误匹配 —— 拿去固化技能就是废技能。
+     * 工具序列是「这类活怎么做的」最硬的证据，而且不依赖文本写法。
+     */
+    toolSequence?: readonly string[];
   }): SuccessTrace | undefined {
     this.loadSync();
     const task = (input.task ?? '').replace(/\s+/g, ' ').trim();
@@ -309,7 +317,10 @@ export class SuccessTraceStore {
       ruleIds: [...new Set(input.ruleIds)],
       // 缺省 strong：老调用方（只有 confirmation 那一条路径）语义不变
       strength: input.strength ?? 'strong',
-      steps: extractSteps(input.answer),
+      steps:
+      input.toolSequence !== undefined && input.toolSequence.length > 0
+        ? [...new Set(input.toolSequence.map((t) => 'tool:' + String(t).trim()).filter((t) => t.length > 5))].slice(0, MAX_STEPS)
+        : extractSteps(input.answer),
     };
 
     this.#data.traces.push(trace);

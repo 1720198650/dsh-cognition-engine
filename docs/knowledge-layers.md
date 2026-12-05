@@ -10,7 +10,7 @@
 | 层 | 存什么 | 例子 | 存在哪 |
 |---|---|---|---|
 | **轨迹**（episodic） | 一次具体经历 | 「这次整理 11.27 的照片，按水印排序→按部位配对→写标题」 | `cognition-success-traces.json` |
-| **技能**（procedural） | 多步骤流程 | 「相片文档整理」= 7 个步骤 | `cognition-skills.json` |
+| **技能**（procedural） | 多步骤流程 | 「照片文档整理」= 7 个步骤 | `cognition-skills.json` |
 | **准则**（semantic） | 一条判断约束 | 「发版前必须跑六步，不可跳步」 | `cognition-playbook.json` |
 
 ## 依据：MNEMA（Zenodo）

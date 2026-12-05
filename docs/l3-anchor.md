@@ -15,7 +15,7 @@
 
 ### 1.2 实测：单一相似度阈值在这里两头出错
 
-用本库 `textSimilarity`（[src/memory.ts:364](<D:/dshgz/cognition-engine/src/memory.ts>)）跑代表性对子（`_research/anchor-calib.mjs`）：
+用本库 `textSimilarity`（[src/memory.ts:364](<<workspace>/cognition-engine/src/memory.ts>)）跑代表性对子（`_research/anchor-calib.mjs`）：
 
 | 场景 | 实测 | 用 `DUP_THRESHOLD=0.9` 的后果 |
 |---|---|---|
@@ -57,7 +57,7 @@ decide(cand, facts):
 
 ## 二、锚校验规则
 
-锚形态：`sourceId#块序号` + 引文。代码现状：检索块已带 `[src-xx#n]` 标签（[src/index.ts:4271](<D:/dshgz/cognition-engine/src/index.ts>)），提示词已要求"引用时写 [src-xx#n]"（同文件 :4291）。
+锚形态：`sourceId#块序号` + 引文。代码现状：检索块已带 `[src-xx#n]` 标签（[src/index.ts:4271](<<workspace>/cognition-engine/src/index.ts>)），提示词已要求"引用时写 [src-xx#n]"（同文件 :4291）。
 
 ### 2.1 "引文可核对"在文献里
 
@@ -82,24 +82,24 @@ R4 实测（`_research/anchor-quote-calib.mjs`，同块五条引文）：逐字 
 
 ### 2.3 带 flags 的块能不能当锚
 
-能，但**不许单独当锚**。本插件已有此不变量：检索提示写死"带 flags 的块不能单独作为依据，必须再引一个没有 flags 的块"（[src/index.ts:4291](<D:/dshgz/cognition-engine/src/index.ts>)），渲染层用 `⟦D⟧` 数据标记防"总结稀释"（同文件 :4268、:4280）。理由：flags 命中说明该块含可疑句式（instruction-override、hidden-css、zero-width 等，见 [src/extract.ts:62](<D:/dshgz/cognition-engine/src/extract.ts>)），它当"某句话的出处"仍有效，当"唯一依据"就把注入面搬进了记忆。
+能，但**不许单独当锚**。本插件已有此不变量：检索提示写死"带 flags 的块不能单独作为依据，必须再引一个没有 flags 的块"（[src/index.ts:4291](<<workspace>/cognition-engine/src/index.ts>)），渲染层用 `⟦D⟧` 数据标记防"总结稀释"（同文件 :4268、:4280）。理由：flags 命中说明该块含可疑句式（instruction-override、hidden-css、zero-width 等，见 [src/extract.ts:62](<<workspace>/cognition-engine/src/extract.ts>)），它当"某句话的出处"仍有效，当"唯一依据"就把注入面搬进了记忆。
 **没有找到**量化"带注入标记的块用作长期记忆证据"风险的论文——这是工程不变量，别标引文。能引的只有 ALCE 那句"模型自引 50% 缺支持"。
 
 ### 2.4 锚解析不了怎么办（三级，不许静默丢也不许硬留）
 
 1. **ord 错、同 source 能命中** → 自动修正 ord，`verify=repaired` + `correctedFrom` 记原值；便宜且可审计。
 2. **转述/截断（cov 0.60–0.90）** → 候选**照进队列**，`verify=needs-quote` 标红，提示"模型给的是转述不是原文，请补一段原文"，点一下打开该块全文。人补一句原文，比重新找资料便宜。
-3. **块/来源已不存在，或跨 source 张冠李戴** → 出队（`status=orphan` 留 24h 供查，随后随来源删）。无锚候选没人能核对，留着只是噪声。与 playbook 的 `isSourceAlive` 语义一致（[src/playbook.ts:1177](<D:/dshgz/cognition-engine/src/playbook.ts>)）。
+3. **块/来源已不存在，或跨 source 张冠李戴** → 出队（`status=orphan` 留 24h 供查，随后随来源删）。无锚候选没人能核对，留着只是噪声。与 playbook 的 `isSourceAlive` 语义一致（[src/playbook.ts:1177](<<workspace>/cognition-engine/src/playbook.ts>)）。
 
 ## 三、世界知识 vs 用户口径的预分类
 
 ### 3.1 文献
 
-- **Memobase**：用户画像 = **固定 slot 白名单**（basic_info/preferences/work…），每次更新必须带 `profile_delta`（哪个槽、从什么到什么）；外部事件只进 summary/tags。([docs/research-memobase-profile-model.md](<D:/dshgz/cognition-engine/docs/research-memobase-profile-model.md>))
+- **Memobase**：用户画像 = **固定 slot 白名单**（basic_info/preferences/work…），每次更新必须带 `profile_delta`（哪个槽、从什么到什么）；外部事件只进 summary/tags。([docs/research-memobase-profile-model.md](<<workspace>/cognition-engine/docs/research-memobase-profile-model.md>))
 - **LaMP**（[2304.11406](https://arxiv.org/abs/2304.11406)）：个性化任务里 user profile 与通用知识分开喂。
 - **PrefEval**（[2502.09597](https://arxiv.org/abs/2502.09597)）：模型"推断+记住+遵循用户偏好"是**独立能力**且做得不好——资料里出现 must 不会自动变成这个用户的偏好。
-- **PersonaMem-v2/v3**（[2512.06688](https://arxiv.org/abs/2512.06688)、[2608.21381](https://arxiv.org/abs/2608.21381)）：前沿模型隐式个性化仅 37–48%（据 [docs/persona-audit-research.md:723](<D:/dshgz/cognition-engine/docs/persona-audit-research.md>)）；v3 明确测"该收着不个性化"和"该承认缺信息而不是编一个像样值"。
-- **本插件口径**（[src/source_note.ts:5](<D:/dshgz/cognition-engine/src/source_note.ts>)）："资料讲的是外部世界，不是关于用户为真的口径；分不清就会记忆洪泛。"**没找到**候选级"世界/用户"二分类的现成分类器或阈值——下面五条是本插件设计，思路取自上面几篇的槽位/画像。
+- **PersonaMem-v2/v3**（[2512.06688](https://arxiv.org/abs/2512.06688)、[2608.21381](https://arxiv.org/abs/2608.21381)）：前沿模型隐式个性化仅 37–48%（据 [docs/persona-audit-research.md:723](<<workspace>/cognition-engine/docs/persona-audit-research.md>)）；v3 明确测"该收着不个性化"和"该承认缺信息而不是编一个像样值"。
+- **本插件口径**（[src/source_note.ts:5](<<workspace>/cognition-engine/src/source_note.ts>)）："资料讲的是外部世界，不是关于用户为真的口径；分不清就会记忆洪泛。"**没找到**候选级"世界/用户"二分类的现成分类器或阈值——下面五条是本插件设计，思路取自上面几篇的槽位/画像。
 
 ### 3.2 判据（进队列前跑，只做预分类，人点头为准）
 
@@ -116,7 +116,7 @@ R4 实测（`_research/anchor-quote-calib.mjs`，同块五条引文）：逐字 
 
 ## 四、最小字段集
 
-在现有 `Candidate`（[src/inbox.ts:22](<D:/dshgz/cognition-engine/src/inbox.ts>)）上加 4 组字段，不新建存储：
+在现有 `Candidate`（[src/inbox.ts:22](<<workspace>/cognition-engine/src/inbox.ts>)）上加 4 组字段，不新建存储：
 
 ```json
 {

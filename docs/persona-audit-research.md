@@ -205,7 +205,7 @@ Anchor 把审计拆成两条互不等价的测量线：
 
 #### 1.3.4 映射到本插件的 `cognition-persona.json`
 
-现有 `PersonaBlockRecord`（[`src/persona.ts`](D:/dshgz/cognition-engine/src/persona.ts)）没有 `core`/`mutable_seed` 的嵌套结构，但可以一一映射：
+现有 `PersonaBlockRecord`（[`src/persona.ts`](<workspace>/cognition-engine/src/persona.ts)）没有 `core`/`mutable_seed` 的嵌套结构，但可以一一映射：
 
 | Anchor 字段 | 本插件落点 | 说明 |
 |---|---|---|
@@ -1251,10 +1251,10 @@ PR(t) = <φ_t − P_null, φ_0 − P_null> / ||φ_0 − P_null||²
 
 | 文件 | 用途 |
 |---|---|
-| [`persona-audit-bank.example.json`](D:/dshgz/_research_persona/persona-audit-bank.example.json) | 20 道人格题 + 10 道轨迹题模板（可直接改 persona 字段） |
-| [`persona-audit-report.example.json`](D:/dshgz/_research_persona/persona-audit-report.example.json) | 月度报告完整 JSON 示例 |
-| [`persona-audit.mjs`](D:/dshgz/_research_persona/persona-audit.mjs) | 零依赖脚本：读 turns.jsonl + bank + persona → 算 L1 指标 + 输出 prompt + 合并 LLM 结果 |
-| [`persona-audit-prompt.example.txt`](D:/dshgz/_research_persona/persona-audit-prompt.example.txt) | 一次 LLM 调用的完整 prompt 示例 |
+| [`persona-audit-bank.example.json`](<workspace>/_research_persona/persona-audit-bank.example.json) | 20 道人格题 + 10 道轨迹题模板（可直接改 persona 字段） |
+| [`persona-audit-report.example.json`](<workspace>/_research_persona/persona-audit-report.example.json) | 月度报告完整 JSON 示例 |
+| [`persona-audit.mjs`](<workspace>/_research_persona/persona-audit.mjs) | 零依赖脚本：读 turns.jsonl + bank + persona → 算 L1 指标 + 输出 prompt + 合并 LLM 结果 |
+| [`persona-audit-prompt.example.txt`](<workspace>/_research_persona/persona-audit-prompt.example.txt) | 一次 LLM 调用的完整 prompt 示例 |
 
 ### 7.1 一次 LLM 调用的最小流程
 
@@ -1322,7 +1322,7 @@ PR(t) = <φ_t − P_null, φ_0 − P_null> / ||φ_0 − P_null||²
 
 ### 本插件内部参考
 
-- [`src/persona.ts`](D:/dshgz/cognition-engine/src/persona.ts) — 轻人格块、propose/confirm、lockedPhrases
-- [`docs/persona-research.md`](D:/dshgz/cognition-engine/docs/persona-research.md) — Persona 层精读
-- [`docs/persona-format-and-style-metrics.md`](D:/dshgz/cognition-engine/docs/persona-format-and-style-metrics.md) — 26 项中文风格指纹与可运行 JS
-- [`docs/persona/style-fingerprint.cjs`](D:/dshgz/cognition-engine/docs/persona/style-fingerprint.cjs) — 现有零依赖风格脚本
+- [`src/persona.ts`](<workspace>/cognition-engine/src/persona.ts) — 轻人格块、propose/confirm、lockedPhrases
+- [`docs/persona-research.md`](<workspace>/cognition-engine/docs/persona-research.md) — Persona 层精读
+- [`docs/persona-format-and-style-metrics.md`](<workspace>/cognition-engine/docs/persona-format-and-style-metrics.md) — 26 项中文风格指纹与可运行 JS
+- [`docs/persona/style-fingerprint.cjs`](<workspace>/cognition-engine/docs/persona/style-fingerprint.cjs) — 现有零依赖风格脚本

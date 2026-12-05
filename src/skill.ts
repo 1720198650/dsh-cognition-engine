@@ -1,4 +1,4 @@
-﻿/**
+/**
  * src/skill.ts — 技能层（LRN-12a）
  *
  * ## 技能是什么（和记忆、准则、成功轨迹的区别）
@@ -172,7 +172,7 @@ export class SkillStore {
     this.#loaded = true;
     try {
       if (!existsSync(this.#filePath)) return;
-      const parsed = JSON.parse(readFileSync(this.#filePath, 'utf8')) as Partial<SkillsFile>;
+      const parsed = JSON.parse(readFileSync(this.#filePath, 'utf8').replace(/^\uFEFF/, '')) as Partial<SkillsFile>;
       if (Array.isArray(parsed.skills)) {
         this.#data.skills = parsed.skills.filter(
           (s): s is Skill =>
@@ -446,3 +446,93 @@ export function triggerKeywords(trigger: string): string[] {
   return [...tokenize(trigger).keys()].filter((t) => t.length >= 2);
 }
 
+
+/**
+ * 结构相似度（双编码的第二维）。
+ *
+ * ## 依据
+ *
+ * **[src-96] Cross-Domain Transfer of the Procedural Skill Cache（IEEE）**：
+ * ``naive cross-domain retrieval that ignores this structure risks **negative transfer**
+ * by applying an inappropriate skill without adaptation``，
+ * 解法是把技能「encodes ... both by **surface features** and by a
+ * **domain-invariant structural schema**」。
+ *
+ * 本插件的两维：
+ *   - **surface**   = trigger 关键词命中（现有 matchScore）
+ *   - **structure** = 技能 steps 里的动作/对象与当前任务的重合
+ *
+ * 为什么用 steps 而不是 trigger 算结构：trigger 写「什么时候用」（表层），
+ * steps 写「怎么做」（结构）——后者更接近论文说的 structural schema。
+ *
+ * 分母用 ``min(3, 词数)``：与 matchScore 完全一致 ——
+ * 试算时先是用了 min(5)，结果「照片文档整理」这种明确任务的结构分只有 0.20，
+ * 因为技能有 7 步、词汇量大，命中几个也被稀释。这正是 matchScore 当初踩过的坑，
+ * 注释里写着「比率算法把短任务稀释了」，我这里又踩了一次。
+ */
+export function structureScore(steps: readonly string[], taskTokens: Map<string, number>): number {
+  const stepText = steps.join(' ').trim();
+  if (stepText.length === 0) return 0;
+  const stepTokens = [...tokenize(stepText).keys()].filter((t) => t.length >= 2);
+  if (stepTokens.length === 0) return 0;
+  let hit = 0;
+  for (const t of stepTokens) if (taskTokens.has(t)) hit += 1;
+  if (hit === 0) return 0;
+  return Math.min(1, hit / Math.min(3, stepTokens.length));
+}
+
+/** 双编码匹配的一行结果。 */
+export interface DualMatch {
+  skill: Skill;
+  /** 表层：trigger 命中率（0..1）。 */
+  surface: number;
+  /** 结构：steps 与任务的重合率（0..1）。 */
+  structure: number;
+  /** 加权后的最终分（0..1）。 */
+  final: number;
+  /**
+   * 灰区：表层够、结构不够。
+   *
+   * [src-96] 的核心警告就是这种情形——关键词对上了但做法不适配，
+   * 直接把技能步骤注入会**负迁移**。所以这类结果只提示、不自动注入。
+   */
+  uncertain: boolean;
+}
+
+/** 表层权重（0.7）与结构权重（0.3）。 */
+export const DUAL_SURFACE_WEIGHT = 0.7;
+export const DUAL_STRUCTURE_WEIGHT = 0.3;
+/** 结构低于这个值就判为灰区（只在表层已达标时才看）。 */
+export const DUAL_STRUCTURE_FLOOR = 0.25;
+
+/**
+ * 双编码匹配：surface + structure，并标出灰区。
+ *
+ * 与 ``match`` 并存而不是替换：``match`` 是既有调用方（注入、面板）在用的，
+ * 改它会连带改变注入行为；``matchEx`` 先只给新调用方用，验证过再决定是否切换。
+ */
+export function dualMatch(
+  skills: ReadonlyArray<Skill>,
+  task: string,
+  options: { minSurface?: number } = {},
+): DualMatch[] {
+  const minSurface = options.minSurface ?? SKILL_MATCH_MIN_COVERAGE;
+  const text = (task ?? '').trim();
+  if (text.length === 0) return [];
+  const taskTokens = tokenize(text);
+  const out: DualMatch[] = [];
+  for (const skill of skills) {
+    const surface = matchScore(skill.trigger, taskTokens);
+    if (surface < minSurface) continue;
+    const structure = structureScore(skill.steps, taskTokens);
+    const final = DUAL_SURFACE_WEIGHT * surface + DUAL_STRUCTURE_WEIGHT * structure;
+    out.push({
+      skill,
+      surface,
+      structure,
+      final,
+      uncertain: structure < DUAL_STRUCTURE_FLOOR,
+    });
+  }
+  return out.sort((a, b) => b.final - a.final);
+}

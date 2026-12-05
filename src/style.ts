@@ -305,7 +305,7 @@ export class StyleStore {
     this.loaded = true;
     try {
       if (existsSync(this.baselinePath)) {
-        const raw = JSON.parse(readFileSync(this.baselinePath, 'utf8')) as unknown;
+        const raw = JSON.parse(readFileSync(this.baselinePath, 'utf8').replace(/^\uFEFF/, '')) as unknown;
         if (raw !== null && typeof raw === 'object' && 'buckets' in raw) {
           this.frozen = raw as typeof this.frozen;
         }

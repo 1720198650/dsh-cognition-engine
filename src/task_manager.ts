@@ -131,7 +131,11 @@ export class LongHorizonTaskManager {
     if (this.loaded) return this;
     try {
       const raw = await this.readImpl(this.filePath, 'utf8');
-      const parsed = JSON.parse(raw) as TaskFile;
+      // 去掉 UTF-8 BOM 再解析：Windows 侧若用 PowerShell / 记事本重写过 tasks.json，
+      // 文件头会留下 EF BB BF，直接 JSON.parse 抛 `Unexpected token '\\uFEFF'`，
+      // 而 load() 是 create/update/list/delete 的公共前置，于是 manage_long_task
+      // 的全部动作一起失效。本仓 inbox / settings / stance / learning 等模块早已统一这么写。
+      const parsed = JSON.parse(raw.replace(/^\uFEFF/, '')) as TaskFile;
       if (parsed !== null && typeof parsed === 'object' && Array.isArray(parsed.tasks)) {
         for (const task of parsed.tasks) {
           if (typeof task?.id !== 'string' || !isStatus(task.status)) continue;

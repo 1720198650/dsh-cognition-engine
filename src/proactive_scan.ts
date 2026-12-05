@@ -63,6 +63,27 @@ export const STAGE_TO_STATUS: Readonly<Record<TicketStage, 'PENDING' | 'IN_PROGR
   done: 'COMPLETED',
 });
 
+/**
+ * 投递决策（ProAct arXiv:2605.25971 式 3.4 的 d_z）。
+ *
+ * - push：值得现在打断（首次出现，或分数仍高）
+ * - queue：留着但先不打断（推过了、分数已降）——用户打开面板能看到，但不主动弹
+ *
+ * ProAct 原设计有第三档 store（静默入记忆不展示）；本插件里分数过低压根不会入库，
+ * 所以只需要两档。
+ */
+export type DeliveryDecision = 'push' | 'queue';
+
+/**
+ * 排队线：分数低于它就进 queue。
+ *
+ * 取值依据：实数据里 13 条提醒的分数区间是 0.340~0.483，全部无人采纳。
+ * 而 scoreItem 衰减后，扫描分 0.36 的条目推第 1 次就掉到 0.278——
+ * 用 0.5 做线，正好让「低价值 + 推过了」进队列，而「高价值（扫描分 ≥0.7）」
+ * 推第 1 次仍有 0.614 继续 push。
+ */
+export const QUEUE_BELOW_SCORE = 0.5;
+
 export interface WouldDo {
   id: string;
   /** 去重键：同一件事反复扫到只更新不新增。 */
@@ -74,8 +95,23 @@ export interface WouldDo {
   seen: number;
   /** 具体指哪一条（任务/缺口/准则 id）。 */
   targetId: string;
-  /** 触发时算出的分。 */
+  /** 触发时算出的分（v2 起是**这一条**的分，不再是扫描级总分）。 */
   score: number;
+  /** 打分算法版本。缺省 = v1（扫描级全局分，已废弃）。 */
+  scoreVersion?: number;
+  /**
+   * 投递决策（ProAct arXiv:2605.25971 式 3.4 的 d_z ∈ {push, queue, store}）。
+   *
+   * **跟 status 是两回事**：
+   *   - status 是生命周期（pending/adopted/dismissed/stale）；
+   *   - delivery 是「这一轮该不该打断用户」。
+   * 同一条 pending 的提醒可以是 push（立刻显示）或 queue（攒着，等分涨了再显示）。
+   *
+   * 缺省 = 'push'（老数据一律当 push，行为不变）。
+   */
+  delivery?: DeliveryDecision;
+  /** v2 的增量价值扣分（ProAct 的 v_z 项）：推过的次数越多扣得越多。 */
+  repeatPenalty?: number;
   /** 一句话：本来会提醒什么。 */
   action: string;
   /** 用户需要做什么。 */
@@ -123,6 +159,15 @@ export interface ProactiveStoreOptions {
   keep?: number;
 }
 
+/**
+ * 打分算法版本。
+ *
+ * v2（2026-12-01）：条目分数从「扫描级全局分」改成「每条独立分」，
+ * 并引入 ProAct 的增量价值项。旧数据的 score 是 v1 口径，不可比——
+ * 用户同意不留旧分数的兼容层，只在记录里标版本。
+ */
+export const SCORE_VERSION = 2;
+
 /** 各信号对 logit 的贡献（可手调；全部有界）。 */
 const WEIGHTS = {
   intercept: -1.2,
@@ -131,6 +176,18 @@ const WEIGHTS = {
   brokenEvidence: 1.2,
   expiredRules: 0.5,
   silence: 0.06,
+  /**
+   * 增量价值扣分（ProAct arXiv:2605.25971 式 3.2 的 v_z 项）。
+   *
+   * **为什么加**：实数据里 task-4 同一条待办被推了 10 次，
+   * 而 v1 的分数只由「扫描时有多少条逾期」决定，跟「这条推过没有」无关，
+   * 所以内容一字没变的提醒分数照样在 0.34~0.36 徘徊。
+   *
+   * ProAct 的 v_z 衡量「相对已有记忆的增量价值」——推到第 2 次之后，
+   * 用户已经知道了，增量接近 0。这里用「这条 key 被推过几次」实现，
+   * 对数增长（推 1 次全扣，2 次不再翻倍地扣），避免一次就永久压死。
+   */
+  repeatPenalty: 0.55,
 } as const;
 
 function sigmoid(x: number): number {
@@ -158,6 +215,36 @@ export function scoreScan(input: ScanInput): { score: number; logit: number; par
   };
   const logit = WEIGHTS.intercept + parts.pendingDue + parts.unresolvedGaps + parts.brokenEvidence + parts.expiredRules + parts.silence;
   return { score: Number(clamp01(sigmoid(logit)).toFixed(3)), logit: Number(logit.toFixed(3)), parts };
+}
+
+/**
+ * 单条建议的分数（v2）。
+ *
+ * 跟 scoreScan 的区别：scoreScan 是**扫描级**的（这次扫描该不该说话），
+ * 这里是**条目级**的（这一条值不值得给你看）。
+ *
+ * 依据：ProAct（arXiv:2605.25971）式 3.2
+ *   S(z) = w_r·r_z + w_g·g_z + w_v·v_z + w_τ·τ_z
+ * 其中 v_z 是「相对已有记忆的增量价值」。实数据暴露的问题正是缺了 v_z：
+ * 同一条待办推 10 次，内容和分数都不变。
+ *
+ * @param scanScore 扫描级分数（保留它作为基准分）
+ * @param pushedTimes 这条 key 之前被推过几次（0 = 首次）
+ */
+export function scoreItem(scanScore: number, pushedTimes: number): {
+  score: number;
+  repeatPenalty: number;
+  pushedTimes: number;
+} {
+  const times = Number.isFinite(pushedTimes) && pushedTimes > 0 ? Math.floor(pushedTimes) : 0;
+  // 对数增长：推 1 次扣满，2 次约 1.1 倍，10 次约 1.35 倍——不是线性压死
+  const penalty = times === 0 ? 0 : WEIGHTS.repeatPenalty * Math.log1p(times);
+  const logit = Math.log(scanScore / Math.max(1e-6, 1 - scanScore)) - penalty;
+  return {
+    score: Number(clamp01(sigmoid(logit)).toFixed(3)),
+    repeatPenalty: Number(penalty.toFixed(3)),
+    pushedTimes: times,
+  };
 }
 
 /** 供 scan 生成 wouldDo 的原始条目（由调用方从各存储里取）。 */
@@ -251,7 +338,7 @@ export class ProactiveStore {
     this.loaded = true;
     try {
       if (!existsSync(this.filePath)) return false;
-      const raw = JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<ProactiveDoc>;
+      const raw = JSON.parse(readFileSync(this.filePath, 'utf8').replace(/^\uFEFF/, '')) as Partial<ProactiveDoc>;
       if (raw === null || typeof raw !== 'object' || raw.schema !== 'cognition.proactive') return false;
       const phase: ProactivePhase = raw.phase === 'P2' || raw.phase === 'P3' ? raw.phase : 'P1';
       this.doc = {
@@ -354,8 +441,16 @@ export class ProactiveStore {
       const existing = this.doc.items.find((item) => item.key === draft.key && item.status === 'pending');
       if (existing !== undefined) {
         existing.lastSeenAt = this.clock();
+        // **先算旧分数，再自增**：seen 是「这次之前被推过几次」，
+        // 拿自增后的值去扣分会把首次也当成重复。
+        const scored = scoreItem(score, existing.seen - 1);
         existing.seen += 1;
-        existing.score = score;
+        existing.score = scored.score;
+        existing.scoreVersion = SCORE_VERSION;
+        existing.repeatPenalty = scored.repeatPenalty;
+        // 投递决策：推过了且分数掉到线下 → 进队列，不打断。
+        // **每轮重算**，所以分数涨回来（更逾期/缺口变多）会自动升回 push。
+        existing.delivery = scored.score < QUEUE_BELOW_SCORE ? 'queue' : 'push';
         touched.push(existing);
         continue;
       }
@@ -369,9 +464,15 @@ export class ProactiveStore {
         .filter((item) => item.key === draft.key && item.status === 'dismissed')
         .sort((a, b) => b.lastSeenAt - a.lastSeenAt)[0];
       if (dismissed !== undefined && this.clock() - dismissed.lastSeenAt < DISMISS_COOLDOWN_MS) continue;
+      const first = scoreItem(score, 0);
       const item: WouldDo = {
         id: `wd-${randomUUID().slice(0, 8)}`,
         ...draft,
+        score: first.score,
+        scoreVersion: SCORE_VERSION,
+        repeatPenalty: 0,
+        // 首次出现一律 push：还没打扰过，谈不上「重复」。
+        delivery: 'push',
         at: this.clock(),
         lastSeenAt: this.clock(),
         seen: 1,
@@ -453,10 +554,41 @@ export class ProactiveStore {
     return closed;
   }
 
-  /** 当前待处理的 wouldDo（新的在前）。 */
+  /**
+   * 当前该打断用户的 wouldDo（新的在前）。
+   *
+   * **不含 queued**：进了队列的提醒还在库里、面板上也能看到（用 queued()），
+   * 但不会主动弹出来。这是 ProAct 的 d_z=push 与 d_z=queue 的区别。
+   */
   pending(): WouldDo[] {
     this.loadSync();
-    return this.doc.items.filter((item) => item.status === 'pending').reverse();
+    return this.doc.items
+      .filter((item) => item.status === 'pending' && item.delivery !== 'queue')
+      .reverse();
+  }
+
+  /**
+   * 按 id 找一条还没处理的提醒（**不管 push 还是 queue**）。
+   *
+   * 为什么要单独这个方法：adopt/dismiss 这类动作必须先找到条目，
+   * 如果拿 pending() 去找，队列里的条目会查不到、用户点不动。
+   */
+  findPending(id: string): WouldDo | undefined {
+    this.loadSync();
+    return this.doc.items.find((item) => item.id === id && item.status === 'pending');
+  }
+
+  /**
+   * 进了队列的提醒（新的在前）。
+   *
+   * 它们**没有消失**，只是不再主动打断。分数涨回来（更逾期、缺口变大）时，
+   * 下一轮 recordScan 会把它升回 push。
+   */
+  queued(): WouldDo[] {
+    this.loadSync();
+    return this.doc.items
+      .filter((item) => item.status === 'pending' && item.delivery === 'queue')
+      .reverse();
   }
 
   /**

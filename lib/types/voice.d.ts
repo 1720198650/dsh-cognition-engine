@@ -14,6 +14,8 @@ export declare const VOICE_MIN_CHARS = 12;
 export declare const VOICE_MAX_CHARS = 100;
 /** 点赞门槛：0 赞的样本大概率是灌水。 */
 export declare const VOICE_MIN_LIKES = 20;
+/** 样本总数上限：调味料不是资料库，但也别只有几百条（2026-11-30 由 200 提到 600）。 */
+export declare const VOICE_SAMPLE_CAP = 600;
 /**
  * 收样前的质量筛。
  *

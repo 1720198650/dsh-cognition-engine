@@ -26,6 +26,14 @@ export interface SourceRecord {
   hash: string;
   /** 来源地址或本机路径（可空） */
   locator?: string;
+  /**
+   * 原始网页 URL（可空）。
+   *
+   * **刻意不进 hash payload**：现有 82 条记录建立时没有这个字段，
+   * 把它算进链上会让历史记录全部校验失败。url 只是「指针」不是内容，
+   * 内容完整性由 contentHash 保护，已足够。
+   */
+  url?: string;
 }
 
 const ZERO = '0'.repeat(64);
@@ -66,6 +74,7 @@ export class SourceStore {
     title: string;
     content: string;
     locator?: string;
+    url?: string;
   }): SourceRecord {
     const records = this.load();
     const prevHash = records.length === 0 ? ZERO : records[records.length - 1]!.hash;
@@ -79,6 +88,7 @@ export class SourceStore {
       contentHash,
       prevHash,
       ...(input.locator === undefined ? {} : { locator: input.locator }),
+      ...(input.url === undefined || input.url.trim().length === 0 ? {} : { url: input.url.trim() }),
     };
     const payload = [
       draft.id,

@@ -20,6 +20,13 @@
  * 存储：纯 TypeScript + Map，无任何外部数据库。
  */
 import type { AdmissionRules, WriteOrigin } from './admission.ts';
+/**
+ * 视角（StructMem, ACL 2026 §3.1）。
+ *
+ * 定义放这里而不是 import event_memory.ts，是为了避免 memory ← event_memory 反向依赖。
+ * 两边结构一致即可（event_memory.ts 有自己的同名字面量类型）。
+ */
+export type Perspective = 'fact' | 'relation';
 export type RecallMode = 'strict' | 'historical' | 'belief' | 'associative';
 /** 记忆作用域：全局共享 / 工作区共享 / 会话私有。 */
 export type MemoryScope = 'global' | 'workspace' | 'session';
@@ -169,6 +176,20 @@ export interface TemporalFact {
      * **可选**：抽不出来就是 undefined（D3 的抽取是正则粗抽，覆盖率有限）。
      */
     entityId?: string;
+    /**
+     * 视角（StructMem, ACL 2026 §3.1）。
+     *
+     * 依据 arXiv:2604.21748：记忆的基本单元不是孤立事实，而是
+     * `temporally grounded relational event`——同一条话语同时产出
+     * **事实视角**（Φ_i，发生了什么）和**关系视角**（Ψ_i，跟别的事怎么连）。
+     *
+     * - undefined / 'fact' = 事实（老数据全是这个，向后兼容）
+     * - 'relation'        = 关系（因果 / 时间 / 人际 / 依赖）
+     *
+     * **为什么不参与 hash**：视角是元数据，改视角不该改变记忆的身份。
+     * 也不进 strict 召回的事实排序——它跟事实同等参与，只是多一个标签。
+     */
+    perspective?: Perspective;
     /**
      * 谁断言的（UNIFY-01）。
      *
@@ -325,6 +346,8 @@ export interface IngestInput {
      * as the user's words`）。
      */
     rawId?: string;
+    /** 视角（StructMem §3.1）：不传 = 事实；'relation' = 关系条目。 */
+    perspective?: Perspective;
     /** 实体 id（UNIFY-01）。不传就自动抽（正则粗抽）。 */
     entityId?: string;
     /** 谁断言的（UNIFY-01）。不传就是 undefined。 */

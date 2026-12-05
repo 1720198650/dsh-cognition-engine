@@ -39,6 +39,14 @@
  * 所以没有理由把它写死在我的代码里。
  */
 export interface PetLinkConfig {
+    /** 观察源：session = 看 DSH 会话活动（默认）；window = 看活动窗口标题。 */
+    source?: 'session' | 'window';
+    /** 会话观察的触发阈值（可说度）。默认 0.4：单次失败/长任务就能开口。 */
+    sourceThreshold?: number;
+    /** 会话观察的最短间隔（毫秒）。默认 8 分钟。 */
+    sourceMinIntervalMs?: number;
+    /** 会话观察每小时最多说几句。默认 4。 */
+    sourceMaxPerHour?: number;
     /** 总开关。关掉 = 完全不碰桌面也不注册 provider。 */
     enabled?: boolean;
     /** 允许**主动**吐槽（`/broadcast`）。关掉后仍然能被动对话。 */
@@ -73,6 +81,21 @@ export interface PetLinkConfig {
 /** 配置解析后的形状（全部必填）。 */
 export interface ResolvedPetLinkConfig {
     enabled: boolean;
+    /**
+     * 观察源（2026-12-01 新增）。
+     *
+     * - `session`：看 DSH 会话活动（轮次时长、工具调用、失败）——**默认**。
+     *   这是真实工作内容，比窗口标题有信息量得多。
+     * - `window`：看活动窗口标题（旧行为）。只知道你在用哪个软件，
+     *   吐槽容易变成「你在弄 DSH 插件」这种废话。
+     */
+    source: 'session' | 'window';
+    /** 会话观察的触发阈值。 */
+    sourceThreshold: number;
+    /** 会话观察的最短间隔（毫秒）。 */
+    sourceMinIntervalMs: number;
+    /** 会话观察每小时最多说几句。 */
+    sourceMaxPerHour: number;
     broadcastEnabled: boolean;
     maxPerDay: number;
     minIdleMs: number;
@@ -95,6 +118,10 @@ export declare const PET_LINK_DEFAULTS: {
     readonly captureEnabled: true;
     readonly injectVoice: true;
     readonly petId: "main";
+    readonly source: "session" | "window";
+    readonly sourceThreshold: 0.4;
+    readonly sourceMinIntervalMs: number;
+    readonly sourceMaxPerHour: 4;
 };
 /** 把用户配置归一化成全部必填的形状。非法值回落默认。 */
 export declare function resolvePetLinkConfig(raw: PetLinkConfig | undefined): ResolvedPetLinkConfig;
@@ -152,7 +179,7 @@ export declare const WINDOW_TITLE_CAP = 80;
  * 4. 压空白、截断
  *
  * **第 1 步为什么是「留文件名」而不是「删整段」**（2026-11-29 实测踩的）：
- * 早期写法把 `C:\Users\tce\项目计划.xlsx` 整段删掉，剩下 ` - Excel`，
+ * 早期写法把 `<home>\项目计划.xlsx` 整段删掉，剩下 ` - Excel`，
  * 而后缀匹配要找 ` - `（带前导空格），`- Excel` 匹配不上，最后输出 `- Excel`。
  */
 export declare function cleanWindowTitle(raw: string): string;
@@ -191,6 +218,48 @@ export declare function buildChitchatPrompt(window: string, options?: {
     voice?: string;
 }): string;
 /**
+ * 把消息历史压成「用户：… / 你：…」的行（2026-12-01）。
+ *
+ * ## 为什么要有这个
+ *
+ * 用户指出「是不是没有上下文呀」——原来 petReply 只把当前这一句喂给模型，
+ * 前面聊过的全丢，所以它只能答「我哪知道你问啥」。
+ *
+ * ## 两个容易错的点
+ *
+ * 1. **必须丢掉最后一条**：调用前 petWindowOnce 已把本次用户消息写进历史，
+ *    不切掉就会和下面单独拼的「用户随口对你说」重复，模型会以为用户在自言自语。
+ * 2. **单条要截断**：历史是背景不是正文，一条几百字会把上下文吃光。
+ *
+ * @param messages 完整消息历史（按时间升序）
+ * @param currentText 本次要回复的用户消息
+ * @param maxEntries 最多取几条（默认 8 = 4 轮）
+ */
+export declare function buildHistoryLines(messages: ReadonlyArray<{
+    role: string;
+    text: string;
+}>, currentText: string, maxEntries?: number): string[];
+/**
+ * 生成「看着你干活」的吐槽提示词（2026-12-01，会话观察模式）。
+ *
+ * ## 与 buildChitchatPrompt 的区别
+ *
+ * 窗口模式只知道标题，所以提示词里反复强调「不确定就别猜」。
+ * 会话模式拿到的是**真实工作内容**：一轮跑了多久、调了什么工具、是不是挂了。
+ * 这时反而要它**具体说事**——不许再讲「你在弄 DSH 插件」那种废话。
+ *
+ * ## 为什么单独一个函数而不是加参数
+ *
+ * 两种模式的约束是相反的（一个要克制、一个要具体），塞进同一个函数
+ * 会让提示词变成一堆 if，模型也分不清当前该走哪套。
+ *
+ * @param context SessionWatcher 生成的现场摘要（多行）
+ */
+export declare function buildSessionCommentPrompt(context: string, options?: {
+    persona?: string;
+    voice?: string;
+}): string;
+/**
  * 判断生成的回复是不是「元话术」而不是真吐槽。
  *
  * **为什么要这层**（2026-11-29）：提示词里已经写了「只输出那句话、不要说好的」，
@@ -202,3 +271,14 @@ export declare function buildChitchatPrompt(window: string, options?: {
  * 这个判断是工程取舍（E3），不是论文结论。
  */
 export declare function looksLikeMeta(reply: string): boolean;
+/**
+ * 判断回复是不是在「报工具次数」而不是真吐槽（2026-12-04）。
+ *
+ * 为什么单列：用户明确说不要「19 次 run_code，这轮真能磨」这种机器日志。
+ * 提示词改了也可能漏，加一道确定性拦截兜底——命中即丢（不弹日志）。
+ *
+ * 只拦「工具/机制 + 次数」，不拦「用户行为 + 次数」：
+ *   「又改方案了，今天第三回了吧」是**好吐槽**（谈用户行为），必须放行；
+ *   「连调十次工具」才是要拦的。
+ */
+export declare function looksLikeActivityMetrics(reply: string): boolean;

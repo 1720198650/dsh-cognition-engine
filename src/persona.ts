@@ -77,7 +77,7 @@ export interface PersonaFact {
    *
    * 知识跟情境绑定，不能脱离场合单独成立。
    *
-   * 例：`变电站相片配对` / `批处理类脚本` / `闲聊`
+   * 例：`变电站照片配对` / `批处理类脚本` / `闲聊`
    */
   scene?: string;
   
@@ -284,7 +284,7 @@ export class PersonaStore {
     this.loaded = true;
     try {
       if (existsSync(this.proposalPath)) {
-        const raw = JSON.parse(readFileSync(this.proposalPath, 'utf8')) as unknown;
+        const raw = JSON.parse(readFileSync(this.proposalPath, 'utf8').replace(/^\uFEFF/, '')) as unknown;
         if (Array.isArray(raw)) {
           this.proposals = raw.filter((item): item is PersonaProposal => isRecord(item) && typeof item.id === 'string');
         }
@@ -294,7 +294,7 @@ export class PersonaStore {
     }
     try {
       if (!existsSync(this.filePath)) return false;
-      const raw = JSON.parse(readFileSync(this.filePath, 'utf8')) as unknown;
+      const raw = JSON.parse(readFileSync(this.filePath, 'utf8').replace(/^\uFEFF/, '')) as unknown;
       if (!isRecord(raw) || raw.schema !== 'cognition.persona' || !isRecord(raw.blocks)) return false;
       const blocks = raw.blocks as Record<string, unknown>;
       const persona = this.#readBlock(blocks.persona, 'persona');
@@ -833,7 +833,7 @@ export class PersonaStore {
   listSnapshots(): PersonaSnapshot[] {
     try {
       if (!existsSync(this.snapshotPath)) return [];
-      const raw = JSON.parse(readFileSync(this.snapshotPath, 'utf8')) as unknown;
+      const raw = JSON.parse(readFileSync(this.snapshotPath, 'utf8').replace(/^\uFEFF/, '')) as unknown;
       if (!isRecord(raw) || !Array.isArray((raw as { snapshots?: unknown }).snapshots)) return [];
       const out: PersonaSnapshot[] = [];
       for (const item of (raw as { snapshots: unknown[] }).snapshots) {

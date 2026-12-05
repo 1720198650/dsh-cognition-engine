@@ -1,4 +1,4 @@
-﻿/**
+/**
  * src/tools.ts — 七个工具的定义
  *
  * 从 index.ts 拆出来的原因：index.ts 只该负责「接线」（建实例、注册、路由、清理），
@@ -10,7 +10,9 @@
 import { TemporalMemoryStore } from './memory.ts';
 import type { TopicStore } from './topics.ts';
 import type { RecallMode } from './memory.ts';
+import { buildRecallGuidance } from './recall_guidance.ts';
 import { buildCoreDigest } from './views.ts';
+import { eventIdOf, eventSiblings } from './event_memory.ts';
 import type { DialecticalReflectionEngine } from './reflection.ts';
 import type { LongTaskStatus } from './task_manager.ts';
 import { ProactiveGate } from './proactive.ts';
@@ -386,6 +388,13 @@ export function createTools(deps: ToolDeps) {
       let related: string[] = [];
       // RET-10：沿 links 的一跳扩展（最多 2 条、≤60 字摘要、跳死链）。
       let oneHop: Array<{ id: string; subject: string; summary: string }> = [];
+      // StructMem：按共享时间锚重建的同一事件的其他条目（式4）。
+      let eventSiblingsOut: Array<{
+        id: string;
+        eventId: string;
+        summary: string;
+        perspective: 'fact' | 'relation';
+      }> = [];
       if ((input.expand === true || rawMode === 'associative') && hits.length > 0) {
         const topicIds = new Set(hits.flatMap((hit) => hit.fact.topicIds));
         const hitIds = new Set(hits.map((hit) => hit.fact.id));
@@ -407,19 +416,75 @@ export function createTools(deps: ToolDeps) {
         } catch {
           /* 扩展失败不影响召回主结果 */
         }
+
+        // StructMem（ACL 2026, arXiv:2604.21748）§3.2 式(4)：按共享时间锚重建事件。
+        //
+        // 与上面的 expandOneHop **互补，不是重复**：
+        //   - expandOneHop 走**写时建的显式链**（A-MEM 的 links）——「我知道这两条有关系」
+        //   - 这里走**读时按 τ 重建**——「这两条是同一轮里一起发生的」
+        //
+        // 论文的价值点正在这里：`This temporal coupling enables reconstruction of complete
+        // factual-relational events during retrieval.` 一条事实单独看可能没意义，
+        // 跟同一轮的另一条一起看才完整。
+        //
+        // 上限照 RET-10 的教训（CMI：扩太多反而降准确率），只带 3 条、只给摘要。
+        try {
+          const hitFacts = hits.map((hit) => hit.fact);
+          const seen = new Set(hitFacts.map((fact) => fact.id));
+          for (const fact of hitFacts) {
+            if (eventSiblingsOut.length >= 3) break;
+            const siblings = eventSiblings(fact, memory.all(), { limit: 3, exclude: seen });
+            for (const sibling of siblings) {
+              if (eventSiblingsOut.length >= 3) break;
+              seen.add(sibling.id);
+              eventSiblingsOut.push({
+                id: sibling.id,
+                eventId: eventIdOf(sibling),
+                summary: sibling.content.length > 60 ? `${sibling.content.slice(0, 57)}…` : sibling.content,
+                perspective: sibling.perspective === 'relation' ? 'relation' : 'fact',
+              });
+            }
+          }
+        } catch {
+          /* 事件扩展失败不影响召回主结果 */
+        }
       }
 
       // 召回会给命中项加激活量（"用进废退"的入口）。这些改动必须落盘，
       // 否则重启后 activation 回到旧值，"越常用越牢"只在内存里成立一次。
       if (hits.length > 0) touch();
 
+      // 解读层（HyperHarness 的 apply 段，arXiv:2611.29062 式 3）。
+      //
+      // 放在 hits **前面**：让模型先读到「这批证据该怎么看」，
+      // 再看具体内容。放在后面等于让它先形成印象再看到提醒，效果差。
+      //
+      // 只陈述数据事实（几条被取代、分数差多少、跨几个主题），
+      // 不猜用户意图、不替模型下结论。
+      const guidance = buildRecallGuidance(
+        hits.map((hit) => ({
+          id: hit.fact.id,
+          subject: hit.fact.subject,
+          score: hit.score,
+          confidence: memoryConfidence(hit.fact),
+          ...(hit.fact.validFrom === undefined ? {} : { validFrom: hit.fact.validFrom }),
+          ...(hit.fact.validTo === undefined ? {} : { validTo: hit.fact.validTo }),
+          ...(hit.fact.supersededBy === undefined ? {} : { supersededBy: hit.fact.supersededBy }),
+        })),
+      );
+
       return JSON.stringify(
         {
           mode: rawMode,
           count: hits.length,
+          guidance,
           ...(related.length === 0 ? {} : { related }),
           // RET-10：一跳扩展出来的邻居（只给 id + 标题 + 一行摘要，正文让它自己再取）
           ...(oneHop.length === 0 ? {} : { oneHop }),
+          // StructMem（ACL 2026）：同一事件（同一轮/同一次工具调用/同一时间桶）里的其他条目。
+          // 这是「按时间锚重建事件」，不是「按语义相似扩展」——所以给 eventId，
+          // 让模型看得出这几条是「一起发生的」，而不是「碰巧相关」。
+          ...(eventSiblingsOut.length === 0 ? {} : { sameEvent: eventSiblingsOut }),
           hits: hits.map((hit) => ({
             id: hit.fact.id,
             subject: hit.fact.subject,
@@ -893,7 +958,7 @@ export function createTools(deps: ToolDeps) {
   const skill = {
     name: 'cognition_skill',
     description:
-      '技能库：多步骤流程（比如「发版流程」「相片文档整理」）。' +
+      '技能库：多步骤流程（比如「发版流程」「照片文档整理」）。' +
       '动作：list 列全部 / match 按任务找相关的 / pick 用 Thompson 采样选一个 / ' +
       'record 记这次用得成功还是失败 / add 手工加 / propose 从成功轨迹提议。' +
       '**技能是自然语言步骤，不是可执行代码**——照着做，别指望它自己跑。' +

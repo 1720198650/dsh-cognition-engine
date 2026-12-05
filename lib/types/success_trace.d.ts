@@ -174,6 +174,14 @@ export declare class SuccessTraceStore {
         ruleIds: readonly string[];
         /** 这条轨迹有多可信。不传按 strong 处理（老调用方语义不变）。 */
         strength?: SuccessStrength;
+        /**
+         * 本轮实际调用过的工具名，按顺序。
+         *
+         * **为什么需要它**（2026-12-06 实测）：原来 steps 只从 answer 文本里正则抽，
+         * 抽出的是 /result、/prefer/forbid 这种误匹配 —— 拿去固化技能就是废技能。
+         * 工具序列是「这类活怎么做的」最硬的证据，而且不依赖文本写法。
+         */
+        toolSequence?: readonly string[];
     }): SuccessTrace | undefined;
     /** 最近的几条（新的在前）。 */
     recent(limit?: number): SuccessTrace[];

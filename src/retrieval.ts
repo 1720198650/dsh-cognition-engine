@@ -224,7 +224,7 @@ export class RetrievalEvalStore {
     this.loaded = true;
     try {
       if (!existsSync(this.filePath)) return false;
-      const raw = JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<RetrievalDoc>;
+      const raw = JSON.parse(readFileSync(this.filePath, 'utf8').replace(/^\uFEFF/, '')) as Partial<RetrievalDoc>;
       if (raw === null || typeof raw !== 'object' || raw.schema !== 'cognition.recall.eval') return false;
       this.doc = {
         schema: 'cognition.recall.eval',

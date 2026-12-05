@@ -9,6 +9,14 @@ export interface SourceRecord {
     hash: string;
     /** 来源地址或本机路径（可空） */
     locator?: string;
+    /**
+     * 原始网页 URL（可空）。
+     *
+     * **刻意不进 hash payload**：现有 82 条记录建立时没有这个字段，
+     * 把它算进链上会让历史记录全部校验失败。url 只是「指针」不是内容，
+     * 内容完整性由 contentHash 保护，已足够。
+     */
+    url?: string;
 }
 export declare class SourceStore {
     readonly filePath: string;
@@ -25,6 +33,7 @@ export declare class SourceStore {
         title: string;
         content: string;
         locator?: string;
+        url?: string;
     }): SourceRecord;
     get(id: string): SourceRecord | undefined;
     list(limit?: number): SourceRecord[];

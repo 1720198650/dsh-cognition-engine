@@ -30,8 +30,8 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -168,6 +168,34 @@ if (!CHECK_ONLY && !NO_INSTALL) {
   console.log(`[${step}/6] 删旧包 → pnpm install`);
   if (existsSync(INSTALLED)) {
     rmSync(INSTALLED, { recursive: true, force: true });
+  }
+
+  // 把 profile/package.json 里对 $PKG_NAME 的 file: 依赖改指向本次打出来的 tgz。
+  //
+  // 为什么必须有这一步（2026-12-04 踩到）：升版本号后旧 tgz 被清，但 profile 里
+  // 还写着 `file:.../dsh-cognition-engine-0.15.0.tgz`，pnpm install 直接 ENOENT，
+  // 整个部署卡在最后一步，而且报错只说「找不到文件」，不看脚本根本不知道是版本没跟着改。
+  // 这里统一改写，版本号就只维护 package.json 一处。
+  try {
+    const profilePkgPath = join(PROFILE, 'package.json');
+    if (existsSync(profilePkgPath) && tgzPath.length > 0) {
+      const profilePkg = JSON.parse(readFileSync(profilePkgPath, 'utf8'));
+      const deps = {
+        ...(profilePkg.dependencies ?? {}),
+      };
+      // 相对仓库根的正斜杠路径（pnpm 在 Windows 上认这个写法）
+      const repoRel = relative(PROFILE, tgzPath).split(sep).join('/');
+      const want = `file:${repoRel}`;
+      if (deps[PKG_NAME] !== want) {
+        deps[PKG_NAME] = want;
+        profilePkg.dependencies = deps;
+        writeFileSync(profilePkgPath, `${JSON.stringify(profilePkg, null, 2)}\n`, 'utf8');
+        ok(`profile 依赖已指向 ${want}`);
+      }
+    }
+  } catch (e) {
+    bad(`改 profile 依赖失败：${e instanceof Error ? e.message : String(e)}`);
+    fail('profile/package.json 改不动，pnpm install 会装到旧版本');
   }
 
   // 找 pnpm：DSH 自带一份，位置在 <resources>/runtime/primary-runtime/dependencies/pnpm/dist/pnpm.mjs

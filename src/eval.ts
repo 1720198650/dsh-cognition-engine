@@ -327,7 +327,7 @@ interface PackCheck {
 
 function checkPackaging(): PackCheck[] {
   const checks: PackCheck[] = [];
-  const manifest = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')) as {
+  const manifest = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8').replace(/^\uFEFF/, '')) as {
     name: string;
     exports?: Record<string, string>;
     dsh?: { bundle?: { patch?: string }; client?: unknown };
@@ -605,7 +605,7 @@ interface CaseSpec {
   expect: Params;
 }
 
-const spec = JSON.parse(readFileSync(CASES_FILE, 'utf8')) as { version: number; cases: CaseSpec[] };
+const spec = JSON.parse(readFileSync(CASES_FILE, 'utf8').replace(/^\uFEFF/, '')) as { version: number; cases: CaseSpec[] };
 const updateBaseline = process.argv.includes('--update');
 
 interface CaseResult {
@@ -659,7 +659,7 @@ interface Baseline {
 }
 
 const previous: Baseline | null = existsSync(BASELINE_FILE)
-  ? (JSON.parse(readFileSync(BASELINE_FILE, 'utf8')) as Baseline)
+  ? (JSON.parse(readFileSync(BASELINE_FILE, 'utf8').replace(/^\uFEFF/, '')) as Baseline)
   : null;
 
 const improved: string[] = [];

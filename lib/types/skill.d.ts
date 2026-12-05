@@ -243,3 +243,58 @@ export declare class SkillStore {
 export declare function matchScore(trigger: string, taskTokens: Map<string, number>): number;
 /** 关键词（给面板/调试看「这个技能的 trigger 有哪些词」）。 */
 export declare function triggerKeywords(trigger: string): string[];
+/**
+ * 结构相似度（双编码的第二维）。
+ *
+ * ## 依据
+ *
+ * **[src-96] Cross-Domain Transfer of the Procedural Skill Cache（IEEE）**：
+ * ``naive cross-domain retrieval that ignores this structure risks **negative transfer**
+ * by applying an inappropriate skill without adaptation``，
+ * 解法是把技能「encodes ... both by **surface features** and by a
+ * **domain-invariant structural schema**」。
+ *
+ * 本插件的两维：
+ *   - **surface**   = trigger 关键词命中（现有 matchScore）
+ *   - **structure** = 技能 steps 里的动作/对象与当前任务的重合
+ *
+ * 为什么用 steps 而不是 trigger 算结构：trigger 写「什么时候用」（表层），
+ * steps 写「怎么做」（结构）——后者更接近论文说的 structural schema。
+ *
+ * 分母用 ``min(3, 词数)``：与 matchScore 完全一致 ——
+ * 试算时先是用了 min(5)，结果「相片文档整理」这种明确任务的结构分只有 0.20，
+ * 因为技能有 7 步、词汇量大，命中几个也被稀释。这正是 matchScore 当初踩过的坑，
+ * 注释里写着「比率算法把短任务稀释了」，我这里又踩了一次。
+ */
+export declare function structureScore(steps: readonly string[], taskTokens: Map<string, number>): number;
+/** 双编码匹配的一行结果。 */
+export interface DualMatch {
+    skill: Skill;
+    /** 表层：trigger 命中率（0..1）。 */
+    surface: number;
+    /** 结构：steps 与任务的重合率（0..1）。 */
+    structure: number;
+    /** 加权后的最终分（0..1）。 */
+    final: number;
+    /**
+     * 灰区：表层够、结构不够。
+     *
+     * [src-96] 的核心警告就是这种情形——关键词对上了但做法不适配，
+     * 直接把技能步骤注入会**负迁移**。所以这类结果只提示、不自动注入。
+     */
+    uncertain: boolean;
+}
+/** 表层权重（0.7）与结构权重（0.3）。 */
+export declare const DUAL_SURFACE_WEIGHT = 0.7;
+export declare const DUAL_STRUCTURE_WEIGHT = 0.3;
+/** 结构低于这个值就判为灰区（只在表层已达标时才看）。 */
+export declare const DUAL_STRUCTURE_FLOOR = 0.25;
+/**
+ * 双编码匹配：surface + structure，并标出灰区。
+ *
+ * 与 ``match`` 并存而不是替换：``match`` 是既有调用方（注入、面板）在用的，
+ * 改它会连带改变注入行为；``matchEx`` 先只给新调用方用，验证过再决定是否切换。
+ */
+export declare function dualMatch(skills: ReadonlyArray<Skill>, task: string, options?: {
+    minSurface?: number;
+}): DualMatch[];

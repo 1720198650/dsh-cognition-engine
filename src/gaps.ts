@@ -60,7 +60,7 @@ export class GapStore {
   loadSync(): boolean {
     try {
       if (!existsSync(this.filePath)) return false;
-      const raw = JSON.parse(readFileSync(this.filePath, 'utf8')) as {
+      const raw = JSON.parse(readFileSync(this.filePath, 'utf8').replace(/^\uFEFF/, '')) as {
         gaps?: unknown;
         nextSeq?: unknown;
       };

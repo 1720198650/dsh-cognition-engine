@@ -1,4 +1,4 @@
-﻿/**
+/**
  * src/playbook.ts — 准则本（Playbook）
  *
  * 把记忆蒸馏成一份常驻上下文的「工作准则」。设计依据：
@@ -60,6 +60,30 @@ const RECENCY_LAMBDA = 0.4;
  */
 const RECENCY_BONUS_CAP = 4;
 export const PLAYBOOK_SECTIONS = ['约定', '坑', '状态', '未分类'] as const;
+
+/**
+ * tentative（弱准则）试运行的节奏（2026-12-02）。
+ *
+ * ## 为什么要有这个
+ *
+ * 原来 tentative 条目在 renderDetailed 里被**硬过滤**，永远不注入。
+ * 而「升正」的判断依据是 usage.implicitOk —— 需要它被注入过才有反馈。
+ * 于是形成死锁：不注入 → 没反馈 → 永远不升正 → 永远不注入。
+ *
+ * 这跟 MAGE-01 解决过的「从没注入→分数追不上→永远不注入」是同一类问题，
+ * 但 MAGE 的 recency bonus 只解决了分数，管不了 tentative 这个布尔硬过滤。
+ *
+ * ## 怎么破
+ *
+ * 每 TENTATIVE_TRIAL_EVERY 轮，挑 TENTATIVE_TRIAL_MAX 条**最久没注入的**
+ * tentative 条目混进注入（试运行）。拿到 implicitOk 后，
+ * promoteTentative() 按阈值自动升正。这样死锁被打通。
+ */
+export const TENTATIVE_TRIAL_EVERY = 8;
+/** 一次试运行最多带几条 tentative（别挤占正式条目的预算）。 */
+export const TENTATIVE_TRIAL_MAX = 1;
+/** 升正阈值：隐含应用这么多次且零纠正，就认为这条站得住。 */
+export const TENTATIVE_UPLIFT_IMPLICIT = 3;
 export type PlaybookSection = (typeof PLAYBOOK_SECTIONS)[number];
 
 export type PlaybookStatus = 'active' | 'pending' | 'retired' | 'expired' | 'rejected';
@@ -376,6 +400,13 @@ export interface PlaybookStats {
   audited: number;
   helpfulTotal: number;
   harmfulTotal: number;
+  /**
+   * 还挂着 tentative 的生效条数（2026-12-04）。
+   *
+   * 面板要显示「N 条待确认」并给一键升正按钮。
+   * 这些条目每 TENTATIVE_TRIAL_EVERY 轮才试运行一次，不点按钮就得等几十轮。
+   */
+  tentative: number;
 }
 
 /* ------------------------------------------------------------------ */
@@ -652,7 +683,7 @@ export class PlaybookStore {
   loadSync(): boolean {
     try {
       const raw = readFileSync(this.filePath, 'utf8');
-      this.restore(JSON.parse(raw) as PlaybookFile);
+      this.restore(JSON.parse(raw.replace(/^\uFEFF/, '')) as PlaybookFile);
       return true;
     } catch {
       this.data = emptyFile();
@@ -663,7 +694,7 @@ export class PlaybookStore {
   async load(): Promise<boolean> {
     try {
       const raw = await readFile(this.filePath, 'utf8');
-      this.restore(JSON.parse(raw) as PlaybookFile);
+      this.restore(JSON.parse(raw.replace(/^\uFEFF/, '')) as PlaybookFile);
       return true;
     } catch {
       this.data = emptyFile();
@@ -795,6 +826,7 @@ export class PlaybookStore {
       audited: active.filter((entry) => entry.audit).length,
       helpfulTotal: active.reduce((sum, entry) => sum + entry.helpful, 0),
       harmfulTotal: active.reduce((sum, entry) => sum + entry.harmful, 0),
+      tentative: active.filter((entry) => entry.tentative === true).length,
     };
   }
 
@@ -1364,6 +1396,87 @@ export class PlaybookStore {
   }
 
   /**
+   * 弱准则自动升正（2026-12-02）。
+   *
+   * 依据：tentative 条目现在会轮转试运行（见 renderDetailed 的 trial 逻辑）。
+   * 试运行攒到 implicitOk ≥ TENTATIVE_UPLIFT_IMPLICIT 且零纠正零差评，
+   * 说明这条在真实对话里站得住，升为正式准则（不再 tentative）。
+   *
+   * 为什么用 implicitOk 而不是 appliedGood 作升正依据：
+   *   implicitOk 是「跟着做了且没被反驳」的弱信号，数量多、能反映真实使用；
+   *   appliedGood 要用户明确确认，极其罕见，拿它当门槛等于永远不升。
+   * 所以用 implicitOk 升正、用 appliedBad/userCorrected 一票否决——保守组合。
+   */
+  promoteTentative(minImplicit: number = TENTATIVE_UPLIFT_IMPLICIT): { promoted: string[] } {
+    const promoted: string[] = [];
+    for (const entry of this.data.entries) {
+      if (entry.status !== 'active' || entry.tentative !== true) continue;
+      const u = entry.usage ?? EMPTY_USAGE;
+      if ((u.implicitOk ?? 0) < minImplicit) continue;
+      // 一票否决：被用户纠正过、或明确判过差评，就不升
+      if ((u.appliedBad ?? 0) > 0 || (u.userCorrected ?? 0) > 0) continue;
+      entry.tentative = undefined;
+      entry.note = `自动升正：试运行期间隐含应用 ${u.implicitOk} 次，无纠正无差评`;
+      entry.updatedAt = this.clock();
+      promoted.push(entry.id);
+    }
+    if (promoted.length > 0) {
+      this.renderCache.clear();
+      void this.flush();
+    }
+    return { promoted };
+  }
+
+  /**
+   * 手动强制升正单条弱准则（2026-12-04）。
+   *
+   * 为什么不复用 promoteTentative 的阈值：那条要攒够 implicitOk 才升，
+   * 而刚上线的弱准则 implicitOk=0，用户等不了几十轮。
+   * 用户看一眼内容觉得对，就该能立刻让它生效——判断权归用户，不归计数器。
+   *
+   * 只允许对 active + tentative 的条目操作：
+   *   - pending（没审过）不走这里，该走 accept()
+   *   - 已 retired / rejected 的不能靠这个复活，该走 revive()
+   */
+  forcePromote(id: string): boolean {
+    const entry = this.entryRef(id);
+    if (entry === undefined) return false;
+    if (entry.status !== 'active' || entry.tentative !== true) return false;
+    entry.tentative = undefined;
+    entry.note = '手动升正：用户确认后立即生效（未经试运行积累）';
+    entry.updatedAt = this.clock();
+    this.renderCache.clear();
+    void this.flush();
+    return true;
+  }
+
+  /** 一键升正全部弱准则（面板「全部升正」按钮用）。 */
+  forcePromoteAll(): { promoted: string[]; skipped: string[] } {
+    const promoted: string[] = [];
+    const skipped: string[] = [];
+    for (const entry of this.data.entries) {
+      if (entry.status !== 'active' || entry.tentative !== true) {
+        if (entry.tentative === true) skipped.push(entry.id);
+        continue;
+      }
+      entry.tentative = undefined;
+      entry.note = '手动升正：用户一键确认后立即生效';
+      entry.updatedAt = this.clock();
+      promoted.push(entry.id);
+    }
+    if (promoted.length > 0) {
+      this.renderCache.clear();
+      void this.flush();
+    }
+    return { promoted, skipped };
+  }
+
+  /** 当前还挂着 tentative 的条目（面板要显示「有几条待确认」）。 */
+  tentativeEntries(): PlaybookEntry[] {
+    return this.data.entries.filter((entry) => entry.tentative === true);
+  }
+
+  /**
    * 分项打标。
    *
    * 只有 appliedGood / appliedBad / userCorrected 会影响降级判断——
@@ -1600,11 +1713,35 @@ export class PlaybookStore {
     const maxChars = Math.max(120, Math.round(budget ?? this.maxChars));
     // 证据链断裂的条目不注入——但不是删除，前提恢复后它会自动回来
     // filter 用于主题隔离：只注入当前任务相关主题的条目（ACL 2026, 1770：窄示例会外溢）
-    const active = this.active(now)
+    const eligible = this.active(now)
       .filter((entry) => entry.evidence?.status !== 'orphaned')
-      // 弱准则不进每轮注入（用户 2026-11-19：一次纠正不等于永久规矩）
-      .filter((entry) => entry.tentative !== true)
       .filter((entry) => (filter === undefined ? true : filter(entry)));
+
+    // 正式条目：每轮都参与（弱准则除外）。
+    const firm = eligible.filter((entry) => entry.tentative !== true);
+
+    // 弱准则试运行（2026-12-02 修死锁）。
+    //
+    // 原来这里是一条 `.filter((entry) => entry.tentative !== true)`，把弱准则挡死，
+    // 依据是 2026-11-19「一次纠正不等于永久规矩」——那个意图是对的。
+    // 但硬过滤让它永远拿不到 implicitOk 反馈，而升正恰恰要看 implicitOk，
+    // 于是死锁：不注入 → 没反馈 → 永不升正 → 永不注入。
+    //
+    // 现在改成轮转：每 TENTATIVE_TRIAL_EVERY 轮，挑最久没注入的
+    // TENTATIVE_TRIAL_MAX 条试运行一次。拿到反馈后 promoteTentative() 自动升正。
+    // 不传 currentTurn 的调用方（面板预览等）保持旧行为——完全不试运行。
+    const tentativePool = eligible
+      .filter((entry) => entry.tentative === true)
+      .sort((a, b) => (a.lastInjectedTurn ?? 0) - (b.lastInjectedTurn ?? 0));
+    const trial =
+      currentTurn !== undefined &&
+      tentativePool.length > 0 &&
+      currentTurn > 0 &&
+      currentTurn % TENTATIVE_TRIAL_EVERY === 0
+        ? tentativePool.slice(0, TENTATIVE_TRIAL_MAX)
+        : [];
+
+    const active = [...firm, ...trial];
     if (active.length === 0) return { text: '', omitted: 0, ruleIds: [] };
 
     const score = (entry: PlaybookEntry): number => this.effectiveScore(entry);
