@@ -1240,23 +1240,101 @@ MIT
 
 ## English
 
-> **Written by an AI.** Everything in this repository — design, code, tests, research, bug fixes, docs and
-> release steps — was produced by **DeepSeek V4.1-Flash (1017)** in a "wishful programming" loop, one turn at
-> a time. The human's only job was to state the wish and to call out any claim that did not hold up.
+> **Written by an AI.** Everything in this repository — design, code, tests, research, docs and release
+> steps — was produced by **DeepSeek V4.1-Flash (1017)** in a "wishful programming" loop, one turn at a
+> time. The human's only job was to state the wish and to call out any claim that did not hold up.
 > "We" below means that collaboration, not someone typing at a keyboard.
 
-`dsh-cognition-engine` is a zero-runtime-dependency DeepSeek Harness plugin that gives an agent **bitemporal memory**, a **distilled playbook** of working rules, a **five-stage ticket ledger**, a **dimension-wise audit**, and a per-turn **work-vs-chitchat register**.
+`dsh-cognition-engine` is a DeepSeek Harness plugin with **zero runtime dependencies and no external
+database** — everything is plain JSON/JSONL on local disk. It gives an agent five things:
 
-Highlights:
+- 🧠 **Bitemporal memory** — keeps "true now" apart from "was true then"; four recall modes (current
+  truth / true at a time / what it knew then / associative).
+- 📌 **Playbook** — memories distilled into one page of rules **injected before every turn**, with
+  `helpful/harmful` counts and expiry dates. The agent does not have to remember to look it up.
+- 🗂 **Source library** — an append-only ledger with a sha256 hash chain; every conclusion can be traced
+  back to the original passage.
+- 🛠 **Skill library** — multi-step procedures distilled from successful traces; supports `SKILL.md`
+  import, `skills.sh` search, and **dual-encoding matching** (surface keywords + step structure).
+- 🗣 **Persona and stance** — a light persona plus goal / preference / prohibition criteria; on conflict
+  it states the disagreement first instead of quietly picking one side.
 
-- **Bitemporal memory** — `validFrom/validTo` plus `recordedAt/supersededAt`; four recall modes (current truth / true at a time / what it knew then / associative).
-- **Playbook** — memories distilled into one page of rules injected before every turn, with `helpful/harmful` counts and expiry dates.
-- **Tickets** — draft / open / doing / **review** / done, each with a deliverable, background and dependencies.
-- **Dimension-wise audit** — memory, style, capability and feedback, each labelled with **who evaluates it**; deliberately no single score.
-- **One sidebar panel**, six tabs, everything stored locally as plain JSON.
+### Scale
 
-Seven tools, zero runtime dependencies, no external requests by default. Install:
+| Item | Count |
+|---|---|
+| TypeScript modules | **95** (no runtime deps, no database) |
+| HTTP routes | **98** |
+| Panel pages | **10 groups / 11 pages** (single entry, master–detail) |
+| Built-in tools | **11** (memory / recall / reflection / skills / clarification …) |
+| Papers and projects cited | **67 papers + 10 projects** (see [docs/references.md](docs/references.md)) |
+
+### Architecture in one diagram
+
+```
+user input
+  │
+  ├─ user_text · session_watch · register · correction · ambiguity · assumptions · notlearn
+  ↓
+【assemble context】index.ts:renderInjectedContext()   ← the plugin's only "brain"
+  ├─ memory:  memory · retrieval · recall_guidance · context_note · segment
+  ├─ rules:   playbook · distill · events
+  ├─ persona: persona · persona_drift · bias_audit · style · voice · voice_source
+  ├─ stance:  stance · boundary
+  ├─ knowledge: topics · entity×3 · wiki×2 · episode_recall · skill · skill_index
+  │             event_memory · sediment×2 · conflict · contrast · verbatim · gaps
+  └─ budget:  round_budget · budget · effort   ← decides how much goes in
+  ↓
+model output
+  ↓
+【tool execution】tools · tool_when · tool_risk · tool_signals · auto-archive of fetched sources
+  ↓
+【turn end】injection_log · usage · audit · success_trace · episode · repeat_pattern
+             reflection · learning · candidate · admission · bandit · cpe · eval
+  ↓
+【offline】dreaming · distill · skill · wiki_incremental · purge · backup
+```
+
+Full per-module map (95 modules across 8 layers, each with the paper it rests on) is in the
+[架构](#架构) section — Chinese, but the tables are mostly identifiers and arXiv numbers.
+
+### Why this exists
+
+A conventional agent memory is a retrieval pipe: chunk → embed → take the nearest. It cannot answer
+five things:
+
+1. **True now vs. used to be true** — you said "use Python", later "use TypeScript"; both are stored,
+   it has no idea which one wins.
+2. **Where new information attaches** — is the 20th preference the same topic as the 3rd, or a new cluster?
+3. **What its stance is** — after being corrected repeatedly it answers in the exact same tone.
+4. **How a decision was reached** — conclusions only, no reasoning trail.
+5. **Experience does not accumulate** — figured out this session, starts from zero next session.
+
+The first four are answered by **bitemporal memory + topics + a reflection engine**; the fifth by the
+**playbook**; all of them are auditable because every write goes through the append-only ledger.
+
+### Install
 
 ```sh
 dsh plugin --profile desktop add dsh-cognition-engine
 ```
+
+Requires DeepSeek Harness, Node.js ≥ 22, Git. Published on npm as
+[`dsh-cognition-engine`](https://www.npmjs.com/package/dsh-cognition-engine). Restart once; the sidebar
+gains a single "认知引擎" (cognition engine) entry.
+
+### Honest limits
+
+- **Skills store natural-language steps, not executable code.** Voyager's skill library is runnable JS;
+  ours can only be injected as instructions. There is no "execution error" signal to learn from.
+- **Retrieval is lexical, not vector.** It cannot recall paraphrases, and it is a linear scan with no
+  inverted index — it degrades past a few thousand blocks.
+- **Learning is off by default.** `reflection`, `learning`, `autolearn`, `proactive` and `dreaming` are
+  opt-in; the plugin does not silently change its own behaviour.
+- **External skills are never auto-trusted.** Anything imported lands in `pending` and needs a human
+  review pass.
+- **Zero external database is a hard constraint**, not an optimisation — it is why everything is JSON.
+
+### License
+
+MIT.
