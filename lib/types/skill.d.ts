@@ -262,7 +262,7 @@ export declare function triggerKeywords(trigger: string): string[];
  * steps 写「怎么做」（结构）——后者更接近论文说的 structural schema。
  *
  * 分母用 ``min(3, 词数)``：与 matchScore 完全一致 ——
- * 试算时先是用了 min(5)，结果「相片文档整理」这种明确任务的结构分只有 0.20，
+ * 试算时先是用了 min(5)，结果「照片文档整理」这种明确任务的结构分只有 0.20，
  * 因为技能有 7 步、词汇量大，命中几个也被稀释。这正是 matchScore 当初踩过的坑，
  * 注释里写着「比率算法把短任务稀释了」，我这里又踩了一次。
  */

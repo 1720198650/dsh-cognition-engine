@@ -1,5 +1,49 @@
 # 更新报告
 
+## v0.16.64（2026-12-06）— 清理旧面板死代码：client.js 5889 → 1157 行（-80%）
+
+### 做法（不靠肉眼，靠编译器）
+用 **TypeScript AST** 做两件事：
+1. 找出每个声明及其精确行范围；
+2. 从真实入口（`ctx.slots.register` 里传进去的组件）出发做**可达性分析**，
+   迭代到收敛（每轮删完重扫，直到零死代码）。
+
+### 删了什么
+| 符号 | 行数 | 原用途 |
+|---|---|---|
+| `createDock` | 2604 | 旧面板主体（浮层 + 侧栏两形态共用） |
+| `createLearningPage` | 493 | 旧学习页 |
+| `createPersonaPage` | 317 | 旧人格页 |
+| `DICT` | 277 | 旧面板 zh/en 文案表 |
+| `createSuperagentPane` | 254 | 旧超级代理页 |
+| `S` | 200 | 旧面板样式表 |
+| `LEARN_TEXT` | 140 | 旧学习页文案 |
+| `PS` / `PERSONA_TEXT` | 176 | 旧人格页样式与文案 |
+| `SA_TEXT` / `LS` | 109 | 旧超级代理/学习样式 |
+| 其余小项 | ~130 | ago / Bar / pickDict / 缓存变量等 |
+
+### 顺带修了两个问题
+1. **无障碍焦点环失效**（真 bug）：新面板用了 `className: 'cog-ui'` / `cog-row`，
+   但 `ensurePluginStyles()` 只被旧面板调用 —— 删掉旧面板后焦点环和
+   `prefers-reduced-motion` 样式就没注入了。已在 `createNextPanel` 开头补回。
+2. **派单功能回归**（测试抓到的）：`createSuperagentPane` 里的「最小编辑约束」
+   （依据 arXiv:2604.05963，过度编辑是修复的主要失败模式）随旧面板一起被删，
+   而服务端 `/superagent/overview` 一直返回 `repo` 字段（注释写着「派活用」）。
+   已在新面板「超级代理」页接回：输入任务描述 → 生成带约束的 GitHub issue 链接。
+
+### 验证（不只 node --check）
+- `node --check` 语法通过
+- **vm 沙箱真实加载**：factory 执行成功、导出 `{inject:['slots'], apply}`
+- **apply() 无异常**：注册 3 个组件（dock / main / panellist）
+- **13 个页签逐个渲染**：全部通过，0 error 日志
+- 确认 observe 页含派单卡片（`dispatch-draft` textarea + 约束文案）
+- `tsc --noEmit` 0 error / `npm test` 771 passed
+
+### 边界
+- 旧代码可从 git 历史或 `_backup/client.js.before-deadcode` 找回。
+- 今日已发过 0.16.63，按「每天最多发一次」本次不发布 npm，仅本地部署 + 提交。
+
+---
 ## v0.16.63（2026-12-06）— 发版：npm 首发 0.16.63（0.16.62 被 npm 状态 bug 卡住）
 
 ### 为什么跳号
