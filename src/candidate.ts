@@ -306,3 +306,42 @@ export function kindLabel(kind: CandidateKind): string {
       return '未知';
   }
 }
+
+/* ------------------------------------------------------------------ *
+ * LINK-08b：查询意图路由（先路由再融合，不是无脑三路都查）
+ * ------------------------------------------------------------------ *
+ *
+ * 依据（三处一致）：
+ * - **Azure AI Search 动态知识源路由**（微软官方文档）："并非每个查询都需要搜索每个知识库……
+ *   搜索所有索引会浪费计算资源，并有可能从无关来源发现不太相关的内容。基于意图的路由
+ *   通过在执行任何搜索之前对查询所寻求的内容进行分类……分类器输出三个二进制决策。"
+ * - **ORDER**（EMNLP 2026 findings 2026）："heterogeneous queries require different
+ *   source-selection strategies"，一套固定配置不适合所有 query。
+ * - **Learning to Route**（WWW 2026）：**规则驱动**的路由框架（正合我们零依赖、不调 LLM）。
+ *
+ * 所以 fuse 不做"三路都查"，而是先判该查哪几路；一个都没命中时默认记忆路（最常用）。
+ * 这是规则的、可解释的、50ms 级（纯字符串匹配，比 Azure 的 50-200ms 还快）。
+ */
+
+export interface QueryRoute {
+  memory: boolean;
+  source: boolean;
+  rule: boolean;
+}
+
+const SOURCE_HINTS = ['论文', '文档', '资料', '链接', '网页', 'arxiv', 'pdf', 'http', '原文', '出处', '引用', '截图', '报告'];
+const RULE_HINTS = ['准则', '规矩', '规范', '流程', '发版', '不能', '必须', '禁止', '约定', '标准', '规矩', '做法'];
+const MEMORY_HINTS = ['你说过', '我说过', '之前', '上次', '偏好', '喜欢', '讨厌', '习惯', '记得', '忘', '记忆', '事实'];
+
+/**
+ * 按 query 里的显式线索决定查哪几路。
+ * 记忆是默认路：既没提资料也没提准则时，查记忆（不改现有最常用场景的行为）。
+ */
+export function routeQuery(query: string): QueryRoute {
+  const q = String(query).toLowerCase();
+  const hit = (words: readonly string[]): boolean => words.some((w) => q.includes(w.toLowerCase()));
+  const source = hit(SOURCE_HINTS);
+  const rule = hit(RULE_HINTS);
+  const memory = hit(MEMORY_HINTS) || (!source && !rule);
+  return { memory, source, rule };
+}

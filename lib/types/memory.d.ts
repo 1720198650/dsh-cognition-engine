@@ -776,6 +776,12 @@ export declare class TemporalMemoryStore {
     removeBySource(source: string): number;
     /** 按主题批量删除，返回删除条数。 */
     removeBySubject(subject: string): number;
+    /** 按来源批量软删除（可恢复），返回条数。S2b：cognition_forget 默认走这条路。 */
+    softDeleteBySource(source: string): number;
+    /** 按主题批量软删除（可恢复），返回条数。S2b。 */
+    softDeleteBySubject(subject: string): number;
+    /** 已软删除（回收站）里的事实，供面板/恢复用。 */
+    listDeleted(): readonly TemporalFact[];
     /**
      * 用新事实取代旧事实：给旧事实闭合 validTo 与 supersededAt，并记下 supersededBy。
      * id / hash 不变——被取代的版本仍然可以被「历史召回」找回。

@@ -53,6 +53,9 @@ import { isRealUserText } from './user_text.ts';
 import { buildContrast, CONTRAST_MAX_TURN_GAP } from './contrast.ts';
 import type { ContrastEvidence } from './contrast.ts';
 import { shouldExposeClarify } from './tool_when.ts';
+// TOOLS-02：shouldExposeClarify 暂时不用于注册（0.3.0 移除了 { when } 条件注册），
+// 但判据模块与单测保留，避免 dead-code 清理误删；此处显式 void 引用保持 import 有效。
+void shouldExposeClarify;
 import { decideLookupRoute } from './lookup_route.ts';
 import { VoiceStore } from './voice.ts';
 import { fetchComments, resolveAid } from './voice_source.ts';
@@ -96,7 +99,7 @@ import {
   CONSOLIDATION_SEED_K,
   CONSOLIDATION_MAX_BUFFER,
 } from './event_memory.ts';
-import { DialecticalReflectionEngine, MockDialecticalLLM, ReflectionWorker } from './reflection.ts';
+import { DialecticalReflectionEngine, MockDialecticalLLM, ReflectionWorker, tryParseJson } from './reflection.ts';
 import { assertObjectSchema, asRecord, bodyString, dataDir, decodeTextBuffer, expandHome, messageOf, migrateLegacyData, parseMoment, readBodyJson, requireString, textOutput } from './util.ts';import { createTools } from './tools.ts';
 import { ProactiveGate } from './proactive.ts';
 import { ProactiveStore, scoreScan } from './proactive_scan.ts';
@@ -113,7 +116,7 @@ import { createBackup, listBackups, pruneBackups, restoreBackup } from './backup
 import { VerbatimStore, renderVerbatimCitation } from './verbatim.ts';
 import { backupFileBeside, purgeJsonlBySession, redactJsonlFile, validateSessionId, verifyNoSecrets, verifySessionGone } from './purge.ts';
 import { LOG_SECRET_PATTERNS } from './purge.ts';
-import { buildSegmentPrompt, parseSegmentDigest, renderSegment } from './segment.ts';
+import { buildSegmentPrompt, isTaskBoundary, parseSegmentDigest, renderSegment } from './segment.ts';
 import { pickEffort } from './effort.ts';
 import { READ_FAILURE_OP, UNAVAILABLE_MARK, unavailableLine } from './read_failure.ts';
 import { classifyToolCall, denialReason, isChatText, shouldBlock } from './tool_risk.ts';
@@ -164,18 +167,16 @@ import {
 
 interface ToolHost {
   /**
-   * 宿主 tools.register。
+   * 宿主 tools.register（DSH 0.3.0+）。
    *
-   * TOOLS-01：第二个参数 `options.when` 是宿主 `ToolRegistrationOptions` 的条件注册契约
-   * （已用 cordis_inspect_query 查证：`register(definition, options = {})`，
-   * `ToolRegistrationOptions { when?: (context: ToolActivationContext) => boolean | Promise<boolean> }`，
-   * `ToolActivationContext { agent, modelSelection, signal }`）。
-   * 这里只声明我们用到的最小形状，避免引入宿主类型依赖。
+   * TOOLS-02：0.3.0 移除了第二个参数 `options.when`（条件注册），工具执行器改为
+   * 根 tool registry（升级指南 v0.2.3-alpha.2 `tool-registry-roots`）。单参数的
+   * `ctx.tools.register(definition)` 仍然可用（官方 Cordis 教程 07）。
+   *
+   * 但宿主 `assertToolDefinition` 现在强制每个工具声明 `output: { schema, render }`，
+   * 缺了直接 throw TypeError。我们的 execute 一律返回 string，故注册时统一补 output。
    */
-  register(
-    definition: unknown,
-    options?: { when?: (context: { agent: { id: string } }) => boolean | Promise<boolean> },
-  ): () => void;
+  register(definition: unknown): () => void;
 }
 
 /** 宿主 HTTP 载体：只用到 register(route)，避免引入 node:http 类型依赖。 */
@@ -1198,7 +1199,46 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
    * 并接上 repeat_pattern（找重复任务）/ bandit（选最该固化）/ admission（脱敏）。
    * 用户 2026-12-06：「不能有全手动的死模块」。
    */
-  const autoScheduler = new AutoScheduler({ traces: successTraces, skills, now: () => Date.now() });
+  const autoScheduler = new AutoScheduler({
+    traces: successTraces,
+    skills,
+    now: () => Date.now(),
+    // 模型版 Reflector（Trace2Skill arXiv:2603.25158 / Zep Agent Skills arXiv:2611.01386）：
+    // 把同一簇的多条成功轨迹「归纳」成一个技能，而不是复述单条或拼接工具名。
+    // 走宿主 LLM；失败/超时/解析不了都返回 null，调度器自动回退规则版。
+    semanticize: async (input) => {
+      const prompt = [
+        '你在把多条「成功的任务轨迹」归纳成一个可复用技能。归纳，不要复述单条；看不清就别编。',
+        '',
+        '用户的任务（原话）：',
+        ...input.tasks.slice(0, 5).map((x, i) => i + 1 + '. ' + String(x).slice(0, 120)),
+        '',
+        '每次做了什么（模型回复节选）：',
+        ...input.answers.slice(0, 5).map((x, i) => i + 1 + '. ' + String(x).slice(0, 400)),
+        '',
+        '用过的工具序列：' + (input.toolSequence.length > 0 ? input.toolSequence.join(' → ') : '(未知)'),
+        '',
+        '规则版草稿（可参考，也可改写）：',
+        '  名字：' + input.fallback.name,
+        '  步骤：' + input.fallback.steps.join(' / '),
+        '',
+        '只输出严格 JSON，不要 Markdown 代码块：',
+        '{"name":"这个技能做什么，动词开头，≤20字","steps":["第1步做什么","第2步做什么"],"doneWhen":"做到什么算完成，必须可判定（具体产物或检查项）"}',
+        '要求：steps 写「做什么」不要只写工具名；doneWhen 不要写「可固化成技能」这类生成理由。',
+      ].join('\n');
+      const raw = await callRealModel(prompt, 1200, 'extract');
+      const obj = tryParseJson(raw) as { name?: unknown; steps?: unknown; doneWhen?: unknown } | null;
+      if (obj === null || typeof obj !== 'object') return null;
+      const steps = Array.isArray(obj.steps)
+        ? obj.steps.map((s) => String(s)).filter((s) => s.trim().length > 0)
+        : undefined;
+      return {
+        ...(typeof obj.name === 'string' ? { name: obj.name } : {}),
+        ...(steps === undefined ? {} : { steps }),
+        ...(typeof obj.doneWhen === 'string' ? { doneWhen: obj.doneWhen } : {}),
+      };
+    },
+  });
   // PER-19：种子只种一次（修「删光后重启又长回来」的 bug）。
   //
   // **原来的逻辑**：`if (stance.list().length === 0) { 种五条 }`。
@@ -4265,11 +4305,17 @@ const cacheFile = join(dataDir(), 'cognition-cache.jsonl');
   //
   // 所以不是「压缩后补摘要」（那时内容已没了），是**段落结束时就摘要**。
   //
-  // 段落边界（**E3，我的工程判断，没有论文支撑**）：
-  //   话题切换 或 累计 20 轮，取先到者。
+  // 段落边界（S4，依据 Context-Folding arXiv:2510.11967 / ICML 2026）：
+  //   论文批评『在任意点丢细节』的摘要，主张把摘要**对齐到子任务边界**——
+  //   『reasoning is preserved during execution and only compacted once its utility is realized』。
+  //   所以除『话题切换 / 累计 20 轮』外，再加『任务边界』：活跃任务切换、或状态推进
+  //   （PENDING→IN_PROGRESS→COMPLETED）时就是一次天然段落结束。轮数留作兜底，防某阶段过长。
   interface SegmentCell {
     turnFrom: number;
     topic?: string;
+    /** 起段时活跃任务的 id / 状态，用于判『任务边界』。 */
+    taskId?: string;
+    taskStatus?: string;
     texts: Array<{ turn: number; text: string }>;
   }
   const segmentCells = new Map<string, SegmentCell>();
@@ -4384,19 +4430,34 @@ const cacheFile = join(dataDir(), 'cognition-cache.jsonl');
     }
   };
 
+  /** S4：当前活跃任务（未完成、最近更新的那条），用于判段落边界。 */
+  const currentActiveTask = (): { id: string; status: string } | undefined => {
+    try {
+      const open = taskManager.all().filter((tk) => tk.status !== 'COMPLETED');
+      const tk = open.sort((a, b) => b.lastUpdatedAt - a.lastUpdatedAt)[0];
+      return tk === undefined ? undefined : { id: tk.id, status: tk.status };
+    } catch {
+      return undefined;
+    }
+  };
+
   const trackSegment = (sessionId: string, text: string): void => {
     const turn = registerTurns.get(sessionId) ?? 0;
     const topic = topics.match(text, 1)[0]?.topic.name;
+    const taskNow = currentActiveTask();
+    const taskMark = taskNow === undefined ? {} : { taskId: taskNow.id, taskStatus: taskNow.status };
     let cell = segmentCells.get(sessionId);
     if (cell === undefined) {
-      segmentCells.set(sessionId, { turnFrom: turn, ...(topic === undefined ? {} : { topic }), texts: [] });
+      segmentCells.set(sessionId, { turnFrom: turn, ...(topic === undefined ? {} : { topic }), ...taskMark, texts: [] });
       cell = segmentCells.get(sessionId)!;
     }
     const topicChanged = cell.topic !== undefined && topic !== undefined && topic !== cell.topic;
     const tooManyTurns = turn - cell.turnFrom >= SEGMENT_MAX_TURNS;
-    if (cell.texts.length > 0 && (topicChanged || tooManyTurns)) {
+    // S4：任务边界（任务切换或状态推进）也是段落结束点。
+    const taskBoundary = isTaskBoundary({ id: cell.taskId, status: cell.taskStatus }, taskNow);
+    if (cell.texts.length > 0 && (topicChanged || tooManyTurns || taskBoundary)) {
       const closing = cell;
-      segmentCells.set(sessionId, { turnFrom: turn, ...(topic === undefined ? {} : { topic }), texts: [] });
+      segmentCells.set(sessionId, { turnFrom: turn, ...(topic === undefined ? {} : { topic }), ...taskMark, texts: [] });
       // 一次只跑一个摘要，避免并发调用模型把预算打满
       if (!segmentBusy) {
         segmentBusy = true;
@@ -4460,6 +4521,10 @@ let currentTurnForInject = 0;
  * 等 Map 就绪后再赋值——这样注册循环（在前）也能安全引用，不踩 TDZ。
  */
 let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefined;
+// TOOLS-02：0.3.0 移除条件注册后，clarify 暂时始终可见，此 accessor 暂无读取点。
+// 保留声明与赋值（在 turn 事件里更新），显式 void 引用避免 noUnusedLocals 误报，
+// 等用 0.3.0 的 AgentToolRegistry 恢复按 agent 条件可见时直接复用。
+void lastUserTextAccessor;
   /** 纠正链入口（在 setupRoutes 里赋值；这里只留引用，避开作用域问题） */
   let correctionChainRef: ((text: string) => Promise<unknown>) | undefined;
   /** 学习流水线入口：提完摘要后自动生成候选 + 自动采用（在 setupRoutes 里赋值） */
@@ -4813,12 +4878,18 @@ let lastUserTextAccessor: (agentId: string) => string | undefined = () => undefi
           // 但 proposeFromTraces 只**提议**，要人点接受——于是 5 条技能全是手写的、
           // sourceTraceIds 全空。这里补的正是「提议 → 自动落库」这一段。
           try {
-            const distilled = autoScheduler.maybeDistill();
-            if (distilled.created !== undefined) {
-              ctx.logger?.info?.(
-                'cognition-engine: 自动蒸馏技能「' + distilled.created + '」— ' + distilled.reason,
-              );
-            }
+            void autoScheduler
+              .maybeDistill()
+              .then((distilled) => {
+                if (distilled.created !== undefined) {
+                  ctx.logger?.info?.(
+                    'cognition-engine: 自动蒸馏技能「' + distilled.created + '」— ' + distilled.reason,
+                  );
+                }
+              })
+              .catch(() => {
+                /* 自动调度失败绝不影响会话 */
+              });
           } catch {
             /* 自动调度失败绝不影响会话 */
           }
@@ -10485,6 +10556,15 @@ route(
     tasksReady,
     config,
     refreshEvidence,
+    // LINK-08b：给 cognition_recall 的 fuse 路提供资料/准则检索
+    searchSources: (q, limit) => library.search(q, { k: limit }).map((h) => ({ id: h.id, score: h.score, text: h.text })),
+    searchPlaybook: (q, limit) =>
+      playbook
+        .all()
+        .filter((e) => e.status === 'active')
+        .map((e) => ({ id: e.id, score: textSimilarity(q, e.content), text: e.content }))
+        .sort((a, b) => b.score - a.score)
+        .slice(0, limit),
     sedimentObserve: (oldId, newId, reason) => observeSupersedeRef?.(oldId, newId, reason),
     // MEM-19：封存原文，返回 rawId。
     //
@@ -10675,27 +10755,24 @@ route(
     },
   };
 
-  // TOOLS-01：按工具名给条件注册。目前只对 cognition_clarify 生效。
-  //
-  // 依据 Anthropic《Manage tool context》/《Too Many Tools Break Mid-Size Models》：
-  // 工具越多，选择准确率越低（30-50+ 才明显；我们 7 个，主要是省一次废调用）。
-  // 判据保守：拿不到消息 / 太短 / 有歧义信号 → 保留可见（见 src/tool_when.ts）。
-  const whenByTool: Record<string, (ctx: { agent: { id: string } }) => boolean> =
-    config.conditionalTools
-      ? { cognition_clarify: (ctx: { agent: { id: string } }): boolean => {
-          // 判据抛错绝不能让「工具消失」——出错就保留可见（安全侧）
-          try {
-            return shouldExposeClarify(lastUserTextAccessor(String(ctx.agent.id)));
-          } catch {
-            return true;
-          }
-        } }
-        : {};
+  // TOOLS-02：DSH 0.3.0 起不再支持 register(definition, { when }) 的条件注册
+  // （升级指南 v0.2.3-alpha.2 tool-registry-roots 移除了第二参数），且宿主
+  // assertToolDefinition 强制每个工具声明 output { schema, render }，缺了就 throw。
+  // 我们的 execute 一律返回 string，所以注册时统一补 output。
+  // clarify 原先「消息清楚完整就隐藏」的条件暂时退化为始终可见（损失仅是省一次
+  // 废调用，判据仍保留在 src/tool_when.ts，等 0.3.0 的 AgentToolRegistry 方案再恢复）。
   for (const definition of [remember, recall, forget, reflect, state, cognitionContext, manageLongTask, clarify, sourceTool, webTool]) {
     try {
       assertObjectSchema(definition.name, definition.parameters);
-      const when = whenByTool[definition.name];
-      disposers.push(tools.register(definition, when === undefined ? {} : { when }));
+      const withOutput = Object.assign({}, definition, {
+        output: (definition as { output?: unknown }).output ?? {
+          schema: { type: 'string' },
+          render: (_args: unknown, value: unknown): Array<{ type: string; text: string }> => [
+            { type: 'text', text: String(value) },
+          ],
+        },
+      });
+      disposers.push(tools.register(withOutput));
     } catch (error) {
       // 与其他插件重名、或宿主改了 schema 约定：只跳过这一个工具，其余照常注册
       ctx.logger?.warn?.(
@@ -10830,6 +10907,33 @@ route(
             ctx.logger?.warn?.(`cognition-engine: wiki 增量失败 ${messageOf(error)}`);
           }
         }
+      }
+
+      // patrol 自动跑 dreaming（离线整合）：只写一份报告、不改任何数据。
+      // 原来 runDream 只在 HTTP 路由里，等于「有功能但要人点」——用户要求不能有不自动模块，挂进这个后台节拍。
+      try {
+        const dreamReport = runDreaming({
+          facts: memory.all().map((fact) => ({
+            id: fact.id,
+            subject: fact.subject,
+            content: fact.content,
+            supersededAt: fact.supersededAt,
+            deletedAt: fact.deletedAt,
+            archived: fact.archived,
+          })),
+          rules: playbook.all().map((entry) => ({
+            id: entry.id,
+            section: entry.section,
+            content: entry.content,
+            status: entry.status,
+            topicIds: entry.topicIds,
+            evidenceStatus: entry.evidence?.status,
+          })),
+          topicCount: topics.all().length,
+        });
+        writeFileSync(join(dataDir(), 'cognition-dream.json'), JSON.stringify(dreamReport, null, 2) + '\n', 'utf8');
+      } catch (error) {
+        ctx.logger?.warn?.(`cognition-engine: 离线整合失败 ${messageOf(error)}`);
       }
 
       const due = taskManager.check_due_tasks();

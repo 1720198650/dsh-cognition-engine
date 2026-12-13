@@ -66,3 +66,17 @@ export declare function buildSegmentPrompt(input: SegmentPromptInput): string;
 export declare function parseSegmentDigest(raw: string): SegmentDigest | null;
 /** 把摘要渲染成给人看的一段文本（存记忆时用 content）。 */
 export declare function renderSegment(digest: SegmentDigest, turnFrom: number, turnTo: number): string;
+/** 任务标记：用于判断段落边界是否落在任务切换/推进处。 */
+export interface TaskMark {
+    id?: string;
+    status?: string;
+}
+/**
+ * S4：是否是「任务边界」——活跃任务换了，或状态推进了（PENDING→IN_PROGRESS→COMPLETED）。
+ *
+ * 依据 Context-Folding（arXiv:2510.11967 / ICML 2026）：摘要应对齐子任务边界，
+ * 而不是在任意点丢细节（"reasoning is preserved during execution and only compacted
+ * once its utility is realized"）。任务切换/完成就是天然的边界。
+ * 任一 id 缺失时返回 false（判不了就不触发，宁可按轮数兜底）。
+ */
+export declare function isTaskBoundary(prev: TaskMark, now: TaskMark | undefined): boolean;

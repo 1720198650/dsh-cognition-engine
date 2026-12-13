@@ -37,6 +37,18 @@ export interface ToolDeps {
     };
     /** 分项打标。 */
     playbookRate?: (id: string, kind: 'applied', trace?: string) => boolean;
+    /** LINK-08b：资料库检索（fuse 路）。不传 = 这条路不查。 */
+    searchSources?: (query: string, limit: number) => Array<{
+        id: string;
+        score: number;
+        text: string;
+    }>;
+    /** LINK-08b：准则检索（fuse 路）。不传 = 这条路不查。 */
+    searchPlaybook?: (query: string, limit: number) => Array<{
+        id: string;
+        score: number;
+        text: string;
+    }>;
     /** 主题注册表：用于按主题分组展示矛盾。 */
     topics: TopicStore;
     taskManager: LongHorizonTaskManager;
@@ -309,6 +321,10 @@ export declare function createTools(deps: ToolDeps): readonly [{
                 type: string;
                 description: string;
             };
+            fuse: {
+                type: string;
+                description: string;
+            };
             scope: {
                 type: string;
                 enum: string[];
@@ -343,6 +359,14 @@ export declare function createTools(deps: ToolDeps): readonly [{
                 description: string;
             };
             subject: {
+                type: string;
+                description: string;
+            };
+            restore: {
+                type: string;
+                description: string;
+            };
+            purge: {
                 type: string;
                 description: string;
             };

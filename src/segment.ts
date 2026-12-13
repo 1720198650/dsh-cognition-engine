@@ -145,3 +145,22 @@ export function renderSegment(digest: SegmentDigest, turnFrom: number, turnTo: n
   if (digest.unresolved.length > 0) parts.push(`未决：${digest.unresolved.join('；')}`);
   return parts.join(' ｜ ');
 }
+
+/** 任务标记：用于判断段落边界是否落在任务切换/推进处。 */
+export interface TaskMark {
+  id?: string;
+  status?: string;
+}
+
+/**
+ * S4：是否是「任务边界」——活跃任务换了，或状态推进了（PENDING→IN_PROGRESS→COMPLETED）。
+ *
+ * 依据 Context-Folding（arXiv:2510.11967 / ICML 2026）：摘要应对齐子任务边界，
+ * 而不是在任意点丢细节（"reasoning is preserved during execution and only compacted
+ * once its utility is realized"）。任务切换/完成就是天然的边界。
+ * 任一 id 缺失时返回 false（判不了就不触发，宁可按轮数兜底）。
+ */
+export function isTaskBoundary(prev: TaskMark, now: TaskMark | undefined): boolean {
+  if (prev.id === undefined || now === undefined || now.id === undefined) return false;
+  return now.id !== prev.id || now.status !== prev.status;
+}

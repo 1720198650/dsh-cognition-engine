@@ -15,21 +15,16 @@ import type { TemporalFact } from './memory.ts';
 import { type PetLinkConfig } from './pet_link.ts';
 interface ToolHost {
     /**
-     * 宿主 tools.register。
+     * 宿主 tools.register（DSH 0.3.0+）。
      *
-     * TOOLS-01：第二个参数 `options.when` 是宿主 `ToolRegistrationOptions` 的条件注册契约
-     * （已用 cordis_inspect_query 查证：`register(definition, options = {})`，
-     * `ToolRegistrationOptions { when?: (context: ToolActivationContext) => boolean | Promise<boolean> }`，
-     * `ToolActivationContext { agent, modelSelection, signal }`）。
-     * 这里只声明我们用到的最小形状，避免引入宿主类型依赖。
+     * TOOLS-02：0.3.0 移除了第二个参数 `options.when`（条件注册），工具执行器改为
+     * 根 tool registry（升级指南 v0.2.3-alpha.2 `tool-registry-roots`）。单参数的
+     * `ctx.tools.register(definition)` 仍然可用（官方 Cordis 教程 07）。
+     *
+     * 但宿主 `assertToolDefinition` 现在强制每个工具声明 `output: { schema, render }`，
+     * 缺了直接 throw TypeError。我们的 execute 一律返回 string，故注册时统一补 output。
      */
-    register(definition: unknown, options?: {
-        when?: (context: {
-            agent: {
-                id: string;
-            };
-        }) => boolean | Promise<boolean>;
-    }): () => void;
+    register(definition: unknown): () => void;
 }
 /** 落盘的整体状态。 */
 /** 反思引擎模式：关闭 / 本地占位 / 真实模型。 */

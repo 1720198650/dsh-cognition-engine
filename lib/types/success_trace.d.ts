@@ -107,6 +107,8 @@ export interface SuccessTrace {
      * 所以「没被纠正」这种信号**只能当弱证据**，绝不能让它驱动准则评分。
      */
     strength: SuccessStrength;
+    /** 本轮实际调用过的工具名（按顺序）。聚类依据；老数据没有此字段。 */
+    toolSequence?: string[];
     id: string;
     at: number;
     sessionId: string;

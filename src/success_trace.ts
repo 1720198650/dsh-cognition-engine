@@ -113,6 +113,8 @@ export interface SuccessTrace {
    * 所以「没被纠正」这种信号**只能当弱证据**，绝不能让它驱动准则评分。
    */
   strength: SuccessStrength;
+  /** 本轮实际调用过的工具名（按顺序）。聚类依据；老数据没有此字段。 */
+  toolSequence?: string[];
   id: string;
   at: number;
   sessionId: string;
@@ -317,6 +319,9 @@ export class SuccessTraceStore {
       ruleIds: [...new Set(input.ruleIds)],
       // 缺省 strong：老调用方（只有 confirmation 那一条路径）语义不变
       strength: input.strength ?? 'strong',
+      ...(input.toolSequence !== undefined && input.toolSequence.length > 0
+        ? { toolSequence: [...new Set(input.toolSequence.map((t) => String(t).trim()).filter((t) => t.length > 0))] }
+        : {}),
       steps:
       input.toolSequence !== undefined && input.toolSequence.length > 0
         ? [...new Set(input.toolSequence.map((t) => 'tool:' + String(t).trim()).filter((t) => t.length > 5))].slice(0, MAX_STEPS)

@@ -30,10 +30,10 @@
 
 | 项 | 数量 |
 |---|---|
-| TypeScript 模块 | **95 个**（零运行时依赖、零数据库） |
+| TypeScript 模块 | **97 个**（零运行时依赖、零数据库） |
 | HTTP 路由 | **98 个** |
 | 面板页 | **10 组 / 11 页**（单入口主从布局） |
-| 内置工具 | **11 个**（记忆 / 召回 / 反思 / 技能 / 澄清…） |
+| 内置工具 | **10 个**（记忆 / 召回 / 反思 / 技能 / 澄清…） |
 | 引用的论文与项目 | **67 篇论文 + 10 个项目**（见 [docs/references.md](docs/references.md)） |
 
 ---
@@ -45,7 +45,7 @@
 - [为什么做](#为什么做)
 - [特性](#特性)
 - [界面](#界面)
-- [工具](#十一个工具)
+- [工具](#十个工具)
 - [配置](#配置)
 - [数据与隐私](#数据与隐私)
 - [兼容性](#兼容性)
@@ -181,6 +181,10 @@ dsh plugin --profile desktop add .
 | **重复工作检测** | 3 次以上同类任务 → 候选清单，告诉你「这件事你在反复做」。**只记录不执行** |
 | **上下文注记** | 模型可以给自己写「这段该保留 / 这段可以丢」，走隐藏注记不进 system prompt（不毁前缀缓存） |
 | **预算可测量化** | 记录每次调用的实际输出与是否撞上限，`/usage/budget` 给判定。**不盲目加预算**——超过阈值反而退化 |
+| **技能验证闸门** | 自动蒸馏的技能先过 5 类缺陷检查（名字模糊 / 缺语义 / 上下文不完整 / 冗余 / 结果错位）才入库，不再零验证 |
+| **蒸馏语义化** | 从轨迹归纳「做什么」（名字 / 步骤 / 完成标志），不再是把工具名串起来；有模型时用 Reflector 归纳，无模型回退规则 |
+| **可逆删除** | `cognition_forget` 默认**软删除可恢复**，`purge:true` 才彻底删（依据：agent 系统普遍缺 rollback handle） |
+| **三路融合召回** | `cognition_recall(fuse:true)` 按意图**路由**（记忆 / 资料 / 准则），多路才 RRF 融合并判「够不够」，不无脑查所有源 |
 
 ### 学习：从纠正和成功里都学，但只记录不改行为
 
@@ -529,7 +533,7 @@ You are a coding agent powered by the workbuddy/deepseek-v4.1-flash model.
 
 ---
 
-## 十一个工具
+## 十个工具
 
 | 工具 | 作用 |
 |---|---|
@@ -735,18 +739,19 @@ plugin_manager remove_bundle target=dsh-cognition-engine
 模型输出
   ↓
 【工具执行】
-  ├─ tools(11 个) · tool_when(条件注册) · cards
+  ├─ tools(10 个) · tool_when(条件注册) · cards
   ├─ tool_risk         调用前风险分级 → 高风险走 requireAuth
   ├─ tool_signals      tools/result → 环境信号（成功/失败/路径）
-  └─ 自动落库           web_fetch 正文 → sources 账本 → 切块 → 异步提炼
+  ├─ 自动落库           web_fetch 正文 → sources 账本 → 切块 → 异步提炼
+  └─ 技能蒸馏闸门       轨迹→技能前先过 5 类缺陷检查（S2a），蒸馏出「做什么」而非工具名拼接（S2a-6）
   ↓
 【轮末结算 turn/end】
   ├─ 证据：injection_log · usage · budget · audit · read_failure
   ├─ 沉淀：episode · episode_store · success_trace · repeat_pattern · self_check
-  └─ 学习：reflection · learning · candidate · admission · bandit
+  └─ 学习：reflection · learning · candidate(三路融合→recall) · admission · bandit · intent_entropy(意图稳定度熵)
            autorevise · conflict · cpe · eval · probes · shadow · ab_test
   ↓
-【离线整合】dreaming · distill · skill(轨迹→技能) · wiki_incremental · purge · backup
+【离线整合·patrol 自动跑】dreaming · distill · skill(轨迹→技能,过验证闸门) · wiki_incremental · purge · backup
 ```
 
 **存储、面板、外部联动是三条旁路**，不属于主链：
@@ -754,14 +759,14 @@ plugin_manager remove_bundle target=dsh-cognition-engine
 ```
 存储（所有层都写）  persist · memory · sources · source_library · source_note
                     extract · verbatim · audit · events · sediment
-面板 / API          views + 98 个 HTTP 路由 + client.js（单入口主从布局）
+面板 / API          views + 99 个 HTTP 路由 + client.js（单入口主从布局）
 外部联动            pet_link · pet_window_* · superagent · task_manager
                     task_memory · brief · agents_file · proactive*
 ```
 
 ---
 
-### 95 个模块分别在干什么
+### 97 个模块分别在干什么
 
 按数据流分层。每层给出**模块 → 职责 → 它依据什么**。完整引用见 [docs/references.md](docs/references.md)。
 
@@ -839,7 +844,7 @@ plugin_manager remove_bundle target=dsh-cognition-engine
 
 | 模块 | 干什么 | 依据 |
 |---|---|---|
-| `tools` | 11 个工具的参数表与执行体（状态靠依赖注入） | — |
+| `tools` | 10 个工具的参数表与执行体（状态靠依赖注入） | — |
 | `tool_when` | 条件注册判据：什么时候才挂这个工具 | TOOLS-01 |
 | `tool_risk` | 调用前风险分级（destructive / write / read） | GUARD-03 |
 | `tool_signals` | 工具结果 → 环境信号（环形缓冲，按会话） | E2 |
@@ -901,7 +906,7 @@ plugin_manager remove_bundle target=dsh-cognition-engine
 |---|---|
 | `views` | 从插件入口拆出的纯展示逻辑（状态 → 页面 JSON） |
 | `settings` | 少量运行时可改设置 |
-| `index` | 装配：建实例、注册工具、98 个路由、生命周期 |
+| `index` | 装配：建实例、注册工具、99 个路由、生命周期 |
 | `client.js` | 单入口主从面板（10 组 / 11 页）+ 输入框上方认知轻条 |
 
 #### ⑧ 外部联动（10 个）

@@ -1,3 +1,4 @@
+import { timeOffsetEntropy } from './intent_entropy.ts';
 /**
  * src/repeat_pattern.ts — 重复工作模式检测（LRN-18）
  *
@@ -60,6 +61,8 @@ export interface RepeatedPattern {
   suggestion: string;
   /** 共同关键词（判据，让人能核对「凭什么说这是同一件事」）。 */
   sharedKeywords: string[];
+  /** 时间偏移熵 0..1（越低越像例行）——S3，来自 intent_entropy。 */
+  timeEntropy?: number;
 }
 
 export interface RepeatDetectOptions {
@@ -173,6 +176,7 @@ export function detectRepeatedPatterns(
         '可以考虑固化成技能（cognition_skill add）或一条准则。' +
         '**这只是建议，我没有自动做任何事。**',
       sharedKeywords: shared,
+      timeEntropy: timeOffsetEntropy(cluster.items.map((i) => i.at)),
     });
   }
 

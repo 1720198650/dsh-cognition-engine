@@ -148,3 +148,13 @@ export declare function judgeSufficiency(query: string, hits: ReadonlyArray<{
 }): SufficiencyVerdict;
 /** 给日志/面板用的候选来源中文名。 */
 export declare function kindLabel(kind: CandidateKind): string;
+export interface QueryRoute {
+    memory: boolean;
+    source: boolean;
+    rule: boolean;
+}
+/**
+ * 按 query 里的显式线索决定查哪几路。
+ * 记忆是默认路：既没提资料也没提准则时，查记忆（不改现有最常用场景的行为）。
+ */
+export declare function routeQuery(query: string): QueryRoute;

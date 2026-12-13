@@ -93,6 +93,29 @@ E409 Conflict — Cannot publish over previously staged version "0.16.62"
 - 旧面板代码未删（死代码）。
 - 发布六步未做。
 
+
+## v0.16.66（2026-12-13）—— DSH 0.3 兼容 + 六项升级（S0–S4 + LINK-08b）
+
+### 兼容（S0）
+- **DSH 0.3.0-rc.1 适配**：工具注册从 `register(tool,{when})` 改单参数 + 统一补 `output{schema,render}`（0.3.0 的 assertToolDefinition 强制要求）；`engines.dsh` 改 `<0.4.0-0`。
+- 实测：10 个工具全注册、面板 slot active、99 条路由在。
+
+### 升级（论文驱动）
+- **S1 评分函数 s**：照 RevisionDistance（ACL 2024）建 `_work/score.js`，用「用户改稿行数」当质量反向指标；11.16 实测 s=0.5 与人记录的 4 处改动逐条吻合。
+- **S2a 技能验证闸门 + 5 类缺陷**：照 SwarmAgentic（arXiv:2506.15672）Flaw Identification，拒绝理由归为 名字模糊/缺语义/上下文不完整/冗余/结果错位；不合格技能不进库。
+- **S2a-6 蒸馏语义化**：照 Trace2Skill（arXiv:2603.25158），从轨迹的 task/answer 归纳「做什么」，不再拼工具名；有模型时用 Reflector，无模型回退规则。
+- **S2b 数据可逆**：`cognition_forget` 默认软删除可恢复（`purge:true` 才彻底删）；依据 Always-On Agents 综述（arXiv:2606.30306）的 rollback handle 缺口。
+- **S3 意图稳定度熵**：照 HIM-Agent（arXiv:2601.09636）`proactive confidence = 时间/场景熵`，新增 `intent_entropy.ts`；真实 50 条轨迹熵 0.821（散，说明当前无 routine）。
+- **S4 段落边界对齐任务**：照 Context-Folding（arXiv:2510.11967 / ICML 2026），`segment` 触发从「话题切换或 20 轮」加「任务切换/状态推进」。
+- **LINK-08b 三路融合召回**：把死模块 `candidate.ts` 接进 `cognition_recall(fuse:true)`——照 Azure 动态知识源路由，**先按意图路由只查相关路**（记忆/资料/准则），多路才 RRF 融合并判「够不够」。
+- **dreaming 自动跑**：从「只能手动点路由」挂进 `patrol` 定时节拍。
+
+### 规模
+- 模块 **97 个**（新增 `intent_entropy.ts`）、工具 **10 个**、路由 **99 条**。
+- 审计：0 死模块（candidate.ts 已接入）、无「不自动」模块（dreaming 已修）。
+- 测试 **798 全过**，deploy 哈希自检 99 文件全一致。
+
+
 ---
 
 ## v0.16.61（2026-12-06）— S3：双编码匹配（surface + structure，灰区不注入步骤）

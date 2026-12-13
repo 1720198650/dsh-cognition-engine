@@ -1,4 +1,4 @@
-﻿/**
+/**
  * src/memory.ts — TemporalMemoryStore
  *
  * 双时态记忆存储，工程机制对齐 LongMemory（CaviraOSS/LongMemory）的
@@ -1325,6 +1325,29 @@ export class TemporalMemoryStore {
     const ids = [...(this.bySubject.get(subject) ?? [])];
     for (const id of ids) this.remove(id);
     return ids.length;
+  }
+
+  /** 按来源批量软删除（可恢复），返回条数。S2b：cognition_forget 默认走这条路。 */
+  softDeleteBySource(source: string): number {
+    const targets = [...this.facts.values()].filter(
+      (fact) => fact.source === source && fact.deletedAt === undefined,
+    );
+    for (const fact of targets) this.softDelete(fact.id);
+    return targets.length;
+  }
+
+  /** 按主题批量软删除（可恢复），返回条数。S2b。 */
+  softDeleteBySubject(subject: string): number {
+    const ids = [...(this.bySubject.get(subject) ?? [])].filter(
+      (id) => this.facts.get(id)?.deletedAt === undefined,
+    );
+    for (const id of ids) this.softDelete(id);
+    return ids.length;
+  }
+
+  /** 已软删除（回收站）里的事实，供面板/恢复用。 */
+  listDeleted(): readonly TemporalFact[] {
+    return [...this.facts.values()].filter((fact) => fact.deletedAt !== undefined);
   }
 
   /**
