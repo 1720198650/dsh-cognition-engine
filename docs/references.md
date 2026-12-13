@@ -1,7 +1,7 @@
 # 引用文献与项目清单
 
 > 本文件收录插件源码注释中引用的全部论文与项目，按 arXiv 编号排序。
-> 共 `87` 条（按「论文 × 模块」计）。
+> 共 `115` 条（按「论文 × 模块」计）。
 
 | arXiv / DOI | 名称 | 用在哪个模块 | 它支撑了什么 |
 |---|---|---|---|
@@ -111,3 +111,33 @@
 | tufte-viz | 数据墨水比、去 chartjunk |
 | GitHub Primer | 产品级高密度信息设计 |
 | W3C Design Tokens | 三层 token 结构 |
+
+<!-- v0.16.66 新增引用（本次升级批次 S0–S4 + LINK-08b） -->
+| `2510.11967` | Context-Folding | `segment.ts` | 摘要对齐子任务边界、效用实现后再压缩（ICML 2026） |
+| `2506.15672` | SwarmAgentic | `auto_scheduler.ts` | 缺陷分类学（Flaw Identification）：名字模糊/缺语义/上下文不完整/冗余/结果错位 |
+| `2603.25158` | Trace2Skill | `auto_scheduler.ts` | 多条轨迹「归纳」成声明式技能，不是复述单条（ACL 2026 EMNLP） |
+| `2601.09636` | PersonalAlign / HIM-Agent | `intent_entropy.ts` | 分层意图 moment/preference/routine；proactive confidence = 时间/场景熵，边界 0.6（ACL 2026） |
+| `2604.10923` | Mem²Evolve | `auto_scheduler.ts` | 资产必须过 Self-Correction Loop 才入库；消融：去 Tool Creation −10.28（ACL 2026） |
+| `2512.18746` | MemEvolve | `skill.ts` | 记忆架构四组件 Encode/Store/Retrieve/Manage；现有记忆系统不能稳定交付收益 |
+| `2606.04465` | SePO | `_work/score.js` | Task=数据集+确定性评分函数 s；TextGrad/MetaSPO 都低于手写 Manual-CoT |
+| `2608.25512` | A Programming Paradigm for Spatiotemporal Composability（Cordis） | `persist.ts` | 时间可组合性：组件移除完整撤销副作用（北大+DeepSeek-AI） |
+| `2611.01386` | Zep Agent Skills | `auto_scheduler.ts` | Reflector+Curator 两角色，只用已验证轨迹，准入闸门 |
+| `2611.40028` | Certifying That an Agent Skill Helps | `auto_scheduler.ts` | 技能准入用「有/无技能」配对 + 统计检验 |
+| `2612.13801` | MiniMax Code: Harness Engineering for Agent Efficiency | `client.js` | 三层效率 Token/Attention/Leverage；少 57% token 达同等质量 |
+| `2607.02577` | Benchmarking the Benchmarks (Validity Audit) | `_work/score.js` | 确定性评分 brittle state matching，18.5% 评估器与人类不一致 |
+| `2606.30306` | Always-On Agents 综述 | `memory.ts` | agent 系统普遍缺 rollback handle，删除类副作用无法追溯修复 |
+| `2604.07911` | DACS（Dynamic Attentional Context Scoping） | `segment.ts` | Registry/Focus 双模式上下文隔离 |
+| `2508.01600` | CLASS (Contrastive Learning via Action Sequence Supervision) | `skill.ts` | 用 DTW 识别相似动作序列作弱监督 |
+| —（ACL 2024 Findings） | RevisionDistance | `_work/score.js` | 用户编辑距离 = 文本质量的反向指标 |
+| —（SIGIR 2009, pp.758-759） | Reciprocal Rank Fusion（Cormack/Clarke/Buettcher） | `candidate.ts` | 多路排名融合，rank-only，robust across incompatible score scales |
+| —（微软官方文档） | Azure 动态知识源路由 | `candidate.ts` | 先分类意图只查相关源，避免浪费算力 + 无关噪声 |
+| —（EMNLP 2026 findings 2026） | ORDER: Task-Conditioned Routing for RAG | `candidate.ts` | 异构 query 需不同 source-selection strategies |
+| —（WWW 2026） | Learning to Route: Rule-Driven Hybrid-Source RAG | `candidate.ts` | 规则驱动的多源路由框架 |
+| —（Zenodo 18557554） | Cross-Source Fusion for Heterogeneous AI Memory | `candidate.ts` | Mem0/MemGPT/Zep 要么让 LLM 选源、要么返回未排序拼接 |
+| —（EMNLP 2026 findings 343） | HALT: Verification-Aware Stopping for RAG | `candidate.ts` | 停止按「证据覆盖」而非生成器置信度 |
+| —（Zenodo 23437805） | When Is Enough Evidence Enough? | `candidate.ts` | 充分性判断 + 停止规则的实证（500 HotpotQA + 500 MuSiQue） |
+| —（NeurIPS 2025 DL4C） | shed / Lindenbauer et al. | `segment.ts` | 工具输出占上下文增长 84%，却是价值最低的 token |
+| —（ACL 2026 long.1252） | PACE | `segment.ts` | 压力自适应压缩，按需优于固定轮次 |
+| —（EMNLP 2026 findings 1331） | SSF: Structured Strategy Folding | `segment.ts` | 折叠成可执行符号状态而非自然语言摘要 |
+| —（专利 CN120630745A） | 智能家居习惯建模 | `intent_entropy.ts` | habit strength = frequency × (1-熵) × 时长比（独立印证稳定度=1-熵） |
+| —（专利 CN115488881A） | 人机共享自治遥操作 | `skill.ts` | DTW 解决「轨迹速度/点数不同无法逐点比」 |

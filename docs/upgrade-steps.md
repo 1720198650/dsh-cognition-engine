@@ -250,3 +250,24 @@ KV-cache 回滚在宿主模型层，**我们拿不到** → 只有「上下文�
 - S0 的「客户端大概率没事」是**读代码推断**（只用了 `React.createElement`），不是实测结论。
 - S1 的「相片文档改动行数能当 `s`」**未验证**——这是 S1-3 那一关要回答的问题。
 - S2/S3/S4 的工作量估算（半天/1 天/2–3 天）是**粗略判断**，没有历史工时依据。
+
+---
+
+## 11. 实施状态（v0.16.66，2026-12-13，已发版）
+
+> 本次升级批次已发布：npm `dsh-cognition-engine@0.16.66`、commit `cfa5437`。
+> 逐项对照上面的 checklist，**做了就说做了，没做/做不到也写清**。
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| **S0** DSH 0.3 兼容 | ✅ 完成 | 工具注册改单参数 + 统一补 `output{schema,render}`；`engines.dsh <0.4.0-0`；10 工具 / 99 路由 / 面板实测通过 |
+| **S1** 评分函数 s | ✅ 完成（部分） | `_work/score.js` 建好；11.16 实测 s=0.5 与人记录 4 处改动逐条吻合。**S1-5 评测集只有 1 期（未达标，需累积用户定稿）** |
+| **S2a** 验证闸门 + 5 类缺陷 | ✅ 完成 | `validateSkillCandidate` 输出 classified defects；6 条技能回测 5 过 1 拒零误判 |
+| **S2a-6** 蒸馏语义化 | ✅ 完成 | `deriveSkillName/Steps/DoneWhen` + 可选模型 Reflector（`semanticize` 注入） |
+| **S2b** 数据可逆 | ✅ 完成（方案调整） | **未新写 `withUndo`**——改用已有的 `softDelete`/`restoreDeleted`，接进 `cognition_forget` 默认软删、`purge` 才物理删 |
+| **S3** 意图稳定度熵 | ✅ 完成（S3-1 + S3-2 判据） | 新增 `intent_entropy.ts`。**S3-2 自动 intentKind / S3-3 去重双路 / S3-4 DTW / S3-5 全局最优 未做**——真实数据无 routine 可判，做了空转 |
+| **S4** 段落边界 | ✅ 完成（S4-1） | `segment` 触发加「任务切换/状态推进」。**S4-2 branch/return、S4-3 分支 token 插件做不到**（折叠需回滚宿主上下文+KV-cache，在宿主层） |
+| **LINK-08b** 三路融合召回 | ✅ 完成 | `candidate.ts` 接进 `cognition_recall(fuse)`，路由优先；端到端已实测（资料路/准则路/软删恢复） |
+
+**审计结论**：97 模块、0 死模块、无「不自动」模块。测试 798 全过。
+**未做完的都在上表写明**，不假装全部完成。
