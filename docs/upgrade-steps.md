@@ -271,3 +271,26 @@ KV-cache 回滚在宿主模型层，**我们拿不到** → 只有「上下文�
 
 **审计结论**：97 模块、0 死模块、无「不自动」模块。测试 798 全过。
 **未做完的都在上表写明**，不假装全部完成。
+
+---
+
+## 12. 2026-12-14 评测缺陷修复（main 未发版）
+
+第三方评测（`_work/plugin-review/cognition-engine-review.md`，4.6/10）指出的 P0/P1/P2
+已在本轮修复，逐项根因、改动、测试与真实宿主证据见
+[review-fixes-2026-12-14.md](review-fixes-2026-12-14.md)。当前状态：
+
+- P0：动态段改走 `systemPrompt.context`（宿主物化 runtime-context 快照）；
+  `renderInjectedContext()` 纯读，pre-step 只在 enter 后提交注入记账。
+- P1：工具 11 个（clarify 真注册）；autoArchive/episodesEnabled 监听解耦 petLink；
+  191 路由无重复、默认拒绝鉴权（仅 `/state` 公开）；删除 vision-probe；
+  SSRF 逐跳 + DNS 校验；eval 退出 0（schema 3015→1334，预算仍 1400）；
+  lockfile 重生成，npm ci 通过；测试 810 passed、4 个真实用户目录读取改合成 fixture。
+- P2：README 数字/锁描述/注入机制说明更新；locale/package 描述去掉已删的
+  图式网络/心情状态机；permissions 补 network/llm/child_process/powershell；
+  去掉个人盘符 Electron fallback。
+- 真实 DSH 0.3.0-rc.2 headless（一次性 profile + 临时 dataDir + 本机 mock 模型）已跑通
+  一轮：请求里 35 工具含 11 个插件工具（含 `cognition_clarify`）；3 条消息 id 唯一；
+  runtime-context 的 sections 含 `cognition-engine-context`，正文含准则索引与 ctxt-00001。
+- **未发版、未 push**；未在真实 Web GUI / desktop profile 做安装后点击验收；
+  评测修复提示词的 #10（POST 参数统一）与 #16（大拆分）未做。

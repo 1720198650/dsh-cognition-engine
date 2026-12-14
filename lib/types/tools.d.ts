@@ -174,460 +174,411 @@ export interface ToolDeps {
         quote: string;
     }) => 'ok' | 'gone' | 'unverified';
 }
-export declare function createTools(deps: ToolDeps): readonly [{
-    name: string;
-    description: string;
-    parameters: {
-        type: string;
-        additionalProperties: boolean;
-        required: string[];
-        properties: {
-            text: {
-                type: string;
-                description: string;
-            };
-            subject: {
-                type: string;
-                description: string;
-            };
-            tags: {
-                type: string;
-                items: {
+export declare function createTools(deps: ToolDeps): {
+    readonly remember: {
+        name: string;
+        description: string;
+        parameters: {
+            type: string;
+            required: string[];
+            properties: {
+                text: {
                     type: string;
                 };
-                description: string;
-            };
-            importance: {
-                type: string;
-                description: string;
-            };
-            validFrom: {
-                type: string;
-                description: string;
-            };
-            supersedes: {
-                type: string;
-                description: string;
-            };
-            supersedeReason: {
-                type: string;
-                description: string;
-            };
-            source: {
-                type: string;
-                description: string;
-            };
-            kind: {
-                type: string;
-                enum: string[];
-                description: string;
-            };
-            scope: {
-                type: string;
-                enum: string[];
-                description: string;
-            };
-            scene: {
-                type: string;
-                items: {
+                subject: {
                     type: string;
                 };
-                description: string;
-            };
-            decay: {
-                type: string;
-                description: string;
-            };
-            verbatim: {
-                type: string;
-                description: string;
-            };
-            derivedFrom: {
-                type: string;
-                description: string;
-                properties: {
-                    observationIds: {
+                tags: {
+                    type: string;
+                    items: {
                         type: string;
-                        items: {
-                            type: string;
-                        };
                     };
                 };
-                required: string[];
-                additionalProperties: boolean;
-            };
-        };
-    };
-    output: {
-        schema: {
-            type: "string";
-        };
-        render: (_args: unknown, value: unknown) => Array<{
-            type: "text";
-            text: string;
-        }>;
-        presentationMeta: (_args: unknown, value: unknown) => Record<string, unknown>;
-    };
-    execute(args: unknown, exec?: unknown): Promise<string>;
-}, {
-    name: string;
-    description: string;
-    parameters: {
-        type: string;
-        additionalProperties: boolean;
-        required: string[];
-        properties: {
-            query: {
-                type: string;
-                description: string;
-            };
-            mode: {
-                type: string;
-                enum: string[];
-                description: string;
-            };
-            validTime: {
-                type: string[];
-                description: string;
-            };
-            recordedTime: {
-                type: string[];
-                description: string;
-            };
-            limit: {
-                type: string;
-                description: string;
-            };
-            subject: {
-                type: string;
-                description: string;
-            };
-            tags: {
-                type: string;
-                items: {
+                importance: {
                     type: string;
                 };
-                description: string;
-            };
-            render: {
-                type: string;
-                description: string;
-            };
-            inlineChars: {
-                type: string;
-                description: string;
-            };
-            expand: {
-                type: string;
-                description: string;
-            };
-            fuse: {
-                type: string;
-                description: string;
-            };
-            scope: {
-                type: string;
-                enum: string[];
-                description: string;
-            };
-        };
-    };
-    output: {
-        schema: {
-            type: "string";
-        };
-        render: (_args: unknown, value: unknown) => Array<{
-            type: "text";
-            text: string;
-        }>;
-        presentationMeta: (_args: unknown, value: unknown) => Record<string, unknown>;
-    };
-    execute(args: unknown, exec?: unknown): Promise<string>;
-}, {
-    name: string;
-    description: string;
-    parameters: {
-        type: string;
-        additionalProperties: boolean;
-        properties: {
-            id: {
-                type: string;
-                description: string;
-            };
-            source: {
-                type: string;
-                description: string;
-            };
-            subject: {
-                type: string;
-                description: string;
-            };
-            restore: {
-                type: string;
-                description: string;
-            };
-            purge: {
-                type: string;
-                description: string;
-            };
-        };
-    };
-    output: {
-        schema: {
-            type: "string";
-        };
-        render: (_args: unknown, value: unknown) => Array<{
-            type: "text";
-            text: string;
-        }>;
-        presentationMeta: (_args: unknown, value: unknown) => Record<string, unknown>;
-    };
-    execute(args: unknown): Promise<string>;
-}, {
-    name: string;
-    description: string;
-    parameters: {
-        type: string;
-        additionalProperties: boolean;
-        required: string[];
-        properties: {
-            query: {
-                type: string;
-                description: string;
-            };
-            ruleId: {
-                type: string;
-                description: string;
-            };
-            usageKind: {
-                type: string;
-                description: string;
-            };
-            evidence: {
-                type: string;
-                description: string;
-            };
-            action: {
-                type: string;
-                enum: string[];
-                description: string;
-            };
-            draft: {
-                type: string;
-                description: string;
-            };
-            save: {
-                type: string;
-                description: string;
-            };
-        };
-    };
-    output: {
-        schema: {
-            type: "string";
-        };
-        render: (_args: unknown, value: unknown) => Array<{
-            type: "text";
-            text: string;
-        }>;
-        presentationMeta: (_args: unknown, value: unknown) => Record<string, unknown>;
-    };
-    execute(args: unknown): Promise<string>;
-}, {
-    name: string;
-    description: string;
-    parameters: {
-        type: string;
-        additionalProperties: boolean;
-        properties: {};
-    };
-    output: {
-        schema: {
-            type: "string";
-        };
-        render: (_args: unknown, value: unknown) => Array<{
-            type: "text";
-            text: string;
-        }>;
-        presentationMeta: (_args: unknown, value: unknown) => Record<string, unknown>;
-    };
-    execute(): Promise<string>;
-}, {
-    name: string;
-    description: string;
-    parameters: {
-        type: string;
-        additionalProperties: boolean;
-        properties: {
-            action: {
-                type: string;
-                enum: string[];
-                description: string;
-            };
-            note: {
-                type: string;
-                description: string;
-            };
-        };
-    };
-    output: {
-        schema: {
-            type: "string";
-        };
-        render: (_args: unknown, value: unknown) => Array<{
-            type: "text";
-            text: string;
-        }>;
-        presentationMeta: (_args: unknown, value: unknown) => Record<string, unknown>;
-    };
-    execute(args?: {
-        action?: string;
-        note?: string;
-    }): Promise<string>;
-}, {
-    name: string;
-    description: string;
-    parameters: {
-        type: string;
-        additionalProperties: boolean;
-        required: string[];
-        properties: {
-            action: {
-                type: string;
-                enum: string[];
-                description: string;
-            };
-            description: {
-                type: string;
-                description: string;
-            };
-            id: {
-                type: string;
-                description: string;
-            };
-            status: {
-                type: string;
-                enum: string[];
-                description: string;
-            };
-            context: {
-                type: string;
-                description: string;
-            };
-            evidence: {
-                type: string;
-                description: string;
-            };
-            startAt: {
-                type: string;
-                description: string;
-            };
-            order: {
-                type: string;
-                description: string;
-            };
-            parallel: {
-                type: string;
-                description: string;
-            };
-            expiresAt: {
-                type: string;
-                description: string;
-            };
-        };
-    };
-    output: {
-        schema: {
-            type: "string";
-        };
-        render: (_args: unknown, value: unknown) => Array<{
-            type: "text";
-            text: string;
-        }>;
-        presentationMeta: (_args: unknown, value: unknown) => Record<string, unknown>;
-    };
-    execute(args: unknown): Promise<string>;
-}, {
-    name: string;
-    description: string;
-    parameters: {
-        type: string;
-        additionalProperties: boolean;
-        required: string[];
-        properties: {
-            action: {
-                type: string;
-                enum: string[];
-                description: string;
-            };
-            task: {
-                type: string;
-                description: string;
-            };
-            id: {
-                type: string;
-                description: string;
-            };
-            outcome: {
-                type: string;
-                enum: string[];
-                description: string;
-            };
-            name: {
-                type: string;
-                description: string;
-            };
-            trigger: {
-                type: string;
-                description: string;
-            };
-            steps: {
-                type: string;
-                items: {
+                validFrom: {
                     type: string;
                 };
-                description: string;
+                supersedes: {
+                    type: string;
+                    description: string;
+                };
+                supersedeReason: {
+                    type: string;
+                };
+                source: {
+                    type: string;
+                };
+                kind: {
+                    type: string;
+                    enum: string[];
+                    description: string;
+                };
+                scope: {
+                    type: string;
+                    enum: string[];
+                };
+                scene: {
+                    type: string;
+                    items: {
+                        type: string;
+                    };
+                    description: string;
+                };
+                decay: {
+                    type: string;
+                };
+                verbatim: {
+                    type: string;
+                };
+                derivedFrom: {
+                    type: string;
+                    description: string;
+                    properties: {
+                        observationIds: {
+                            type: string;
+                            items: {
+                                type: string;
+                            };
+                        };
+                    };
+                    required: string[];
+                };
             };
-            doneWhen: {
-                type: string;
-                description: string;
+        };
+        output: {
+            schema: {
+                type: "string";
+            };
+            render: (_args: unknown, value: unknown) => Array<{
+                type: "text";
+                text: string;
+            }>;
+            presentationMeta: (_args: unknown, value: unknown) => Record<string, unknown>;
+        };
+        execute(args: unknown, exec?: unknown): Promise<string>;
+    };
+    readonly recall: {
+        name: string;
+        description: string;
+        parameters: {
+            type: string;
+            required: string[];
+            properties: {
+                query: {
+                    type: string;
+                };
+                mode: {
+                    type: string;
+                    enum: string[];
+                };
+                validTime: {
+                    type: string[];
+                    description: string;
+                };
+                recordedTime: {
+                    type: string[];
+                };
+                limit: {
+                    type: string;
+                };
+                subject: {
+                    type: string;
+                };
+                tags: {
+                    type: string;
+                    items: {
+                        type: string;
+                    };
+                };
+                render: {
+                    type: string;
+                };
+                inlineChars: {
+                    type: string;
+                };
+                expand: {
+                    type: string;
+                };
+                fuse: {
+                    type: string;
+                    description: string;
+                };
+                scope: {
+                    type: string;
+                    enum: string[];
+                };
             };
         };
-    };
-    output: {
-        schema: {
-            type: "string";
+        output: {
+            schema: {
+                type: "string";
+            };
+            render: (_args: unknown, value: unknown) => Array<{
+                type: "text";
+                text: string;
+            }>;
+            presentationMeta: (_args: unknown, value: unknown) => Record<string, unknown>;
         };
-        render: (_args: unknown, value: unknown) => Array<{
-            type: "text";
-            text: string;
-        }>;
-        presentationMeta: (_args: unknown, value: unknown) => Record<string, unknown>;
+        execute(args: unknown, exec?: unknown): Promise<string>;
     };
-    execute(args: unknown): Promise<string>;
-}, {
-    name: string;
-    description: string;
-    parameters: {
-        type: string;
-        additionalProperties: boolean;
-        required: string[];
-        properties: {
-            text: {
-                type: string;
-                description: string;
+    readonly forget: {
+        name: string;
+        description: string;
+        parameters: {
+            type: string;
+            properties: {
+                id: {
+                    type: string;
+                };
+                source: {
+                    type: string;
+                };
+                subject: {
+                    type: string;
+                };
+                restore: {
+                    type: string;
+                };
+                purge: {
+                    type: string;
+                };
             };
         };
-    };
-    output: {
-        schema: {
-            type: "string";
+        output: {
+            schema: {
+                type: "string";
+            };
+            render: (_args: unknown, value: unknown) => Array<{
+                type: "text";
+                text: string;
+            }>;
+            presentationMeta: (_args: unknown, value: unknown) => Record<string, unknown>;
         };
-        render: (_args: unknown, value: unknown) => Array<{
-            type: "text";
-            text: string;
-        }>;
-        presentationMeta: (_args: unknown, value: unknown) => Record<string, unknown>;
+        execute(args: unknown): Promise<string>;
     };
-    execute(args: unknown): Promise<string>;
-}];
+    readonly reflect: {
+        name: string;
+        description: string;
+        parameters: {
+            type: string;
+            required: string[];
+            properties: {
+                query: {
+                    type: string;
+                };
+                ruleId: {
+                    type: string;
+                };
+                usageKind: {
+                    type: string;
+                };
+                evidence: {
+                    type: string;
+                };
+                action: {
+                    type: string;
+                    enum: string[];
+                    description: string;
+                };
+                draft: {
+                    type: string;
+                };
+                save: {
+                    type: string;
+                };
+            };
+        };
+        output: {
+            schema: {
+                type: "string";
+            };
+            render: (_args: unknown, value: unknown) => Array<{
+                type: "text";
+                text: string;
+            }>;
+            presentationMeta: (_args: unknown, value: unknown) => Record<string, unknown>;
+        };
+        execute(args: unknown): Promise<string>;
+    };
+    readonly state: {
+        name: string;
+        description: string;
+        parameters: {
+            type: string;
+            properties: {};
+        };
+        output: {
+            schema: {
+                type: "string";
+            };
+            render: (_args: unknown, value: unknown) => Array<{
+                type: "text";
+                text: string;
+            }>;
+            presentationMeta: (_args: unknown, value: unknown) => Record<string, unknown>;
+        };
+        execute(): Promise<string>;
+    };
+    readonly cognitionContext: {
+        name: string;
+        description: string;
+        parameters: {
+            type: string;
+            properties: {
+                action: {
+                    type: string;
+                    enum: string[];
+                };
+                note: {
+                    type: string;
+                    description: string;
+                };
+            };
+        };
+        output: {
+            schema: {
+                type: "string";
+            };
+            render: (_args: unknown, value: unknown) => Array<{
+                type: "text";
+                text: string;
+            }>;
+            presentationMeta: (_args: unknown, value: unknown) => Record<string, unknown>;
+        };
+        execute(args?: {
+            action?: string;
+            note?: string;
+        }): Promise<string>;
+    };
+    readonly manageLongTask: {
+        name: string;
+        description: string;
+        parameters: {
+            type: string;
+            required: string[];
+            properties: {
+                action: {
+                    type: string;
+                    enum: string[];
+                };
+                description: {
+                    type: string;
+                };
+                id: {
+                    type: string;
+                };
+                status: {
+                    type: string;
+                    enum: string[];
+                };
+                context: {
+                    type: string;
+                    description: string;
+                };
+                evidence: {
+                    type: string;
+                    description: string;
+                };
+                startAt: {
+                    type: string;
+                };
+                order: {
+                    type: string;
+                };
+                parallel: {
+                    type: string;
+                };
+                expiresAt: {
+                    type: string;
+                };
+            };
+        };
+        output: {
+            schema: {
+                type: "string";
+            };
+            render: (_args: unknown, value: unknown) => Array<{
+                type: "text";
+                text: string;
+            }>;
+            presentationMeta: (_args: unknown, value: unknown) => Record<string, unknown>;
+        };
+        execute(args: unknown): Promise<string>;
+    };
+    readonly skill: {
+        name: string;
+        description: string;
+        parameters: {
+            type: string;
+            required: string[];
+            properties: {
+                action: {
+                    type: string;
+                    enum: string[];
+                };
+                task: {
+                    type: string;
+                };
+                id: {
+                    type: string;
+                };
+                outcome: {
+                    type: string;
+                    enum: string[];
+                };
+                name: {
+                    type: string;
+                };
+                trigger: {
+                    type: string;
+                };
+                steps: {
+                    type: string;
+                    items: {
+                        type: string;
+                    };
+                };
+                doneWhen: {
+                    type: string;
+                };
+            };
+        };
+        output: {
+            schema: {
+                type: "string";
+            };
+            render: (_args: unknown, value: unknown) => Array<{
+                type: "text";
+                text: string;
+            }>;
+            presentationMeta: (_args: unknown, value: unknown) => Record<string, unknown>;
+        };
+        execute(args: unknown): Promise<string>;
+    };
+    readonly clarify: {
+        name: string;
+        description: string;
+        parameters: {
+            type: string;
+            required: string[];
+            properties: {
+                text: {
+                    type: string;
+                };
+            };
+        };
+        output: {
+            schema: {
+                type: "string";
+            };
+            render: (_args: unknown, value: unknown) => Array<{
+                type: "text";
+                text: string;
+            }>;
+            presentationMeta: (_args: unknown, value: unknown) => Record<string, unknown>;
+        };
+        execute(args: unknown): Promise<string>;
+    };
+};

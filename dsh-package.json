@@ -27,10 +27,17 @@
     "learning.auto",
     "stance.criteria",
     "voice.style",
-    "research.multisource"
+    "research.multisource",
+    "source.ledger",
+    "skill.library",
+    "reflection.dialectical"
   ],
   "permissions": [
-    "filesystem"
+    "filesystem",
+    "network",
+    "llm",
+    "child_process",
+    "powershell"
   ],
   "dependencies": [],
   "compatibility": {

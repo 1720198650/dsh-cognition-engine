@@ -30,10 +30,10 @@
 
 | 项 | 数量 |
 |---|---|
-| TypeScript 模块 | **97 个**（零运行时依赖、零数据库） |
-| HTTP 路由 | **98 个** |
+| TypeScript 模块 | **97 个**（95 个运行时 + test.ts/eval.ts；零运行时依赖、零数据库） |
+| HTTP 路由 | **191 个**（2026-12-14 实测注册成功数） |
 | 面板页 | **10 组 / 11 页**（单入口主从布局） |
-| 内置工具 | **10 个**（记忆 / 召回 / 反思 / 技能 / 澄清…） |
+| 内置工具 | **11 个**（记忆 / 召回 / 反思 / 技能 / 澄清 / 资料 / 网页…） |
 | 引用的论文与项目 | **67 篇论文 + 10 个项目**（见 [docs/references.md](docs/references.md)） |
 
 ---
@@ -179,7 +179,7 @@ dsh plugin --profile desktop add .
 | **成功也沉淀** | 用户明确认可时记一条成功轨迹（任务 + 那次输出 + 生效准则 + 动作线索），`/success-traces` 可查 |
 | **技能库** | 多步骤流程固化成技能，用 **Thompson 采样**选（不是按成功率拍脑袋，避免锁死在早期运气好的那个） |
 | **重复工作检测** | 3 次以上同类任务 → 候选清单，告诉你「这件事你在反复做」。**只记录不执行** |
-| **上下文注记** | 模型可以给自己写「这段该保留 / 这段可以丢」，走隐藏注记不进 system prompt（不毁前缀缓存） |
+| **上下文注记** | 模型可以给自己写「这段该保留 / 这段可以丢」，走 runtime-context 动态段不进 system prompt（不毁前缀缓存） |
 | **预算可测量化** | 记录每次调用的实际输出与是否撞上限，`/usage/budget` 给判定。**不盲目加预算**——超过阈值反而退化 |
 | **技能验证闸门** | 自动蒸馏的技能先过 5 类缺陷检查（名字模糊 / 缺语义 / 上下文不完整 / 冗余 / 结果错位）才入库，不再零验证 |
 | **蒸馏语义化** | 从轨迹归纳「做什么」（名字 / 步骤 / 完成标志），不再是把工具名串起来；有模型时用 Reflector 归纳，无模型回退规则 |
@@ -574,7 +574,7 @@ You are a coding agent powered by the workbuddy/deepseek-v4.1-flash model.
         injectMaxInstances: 8          # 每轮注入的实例数软上限，超出的准则折叠成一行（ACL2026: 实例数比字数更伤）
         injectBoundaryNotice: true     # 注入末尾加一句「只是本任务约定，不改变身份与安全边界」
         injectTopicScoped: true       # 按当前任务主题隔离注入：只给相关主题 + 未归类的准则
-        injectIndexOnly: false        # 注入只给索引（id+标题），正文靠 recall 取；默认关，实测后再定
+        injectIndexOnly: true         # 默认 true：注入只给索引（id+标题），正文靠 recall 取；false 才注入全文
         # ---- 0.14.0 新增 ----
         # 下面这些数值都是**经验值、未经标定**，可用配置覆盖：
         # anchorStrictCoverage: 0.9     # 锚校验：覆盖率到这条线算逐字引文
@@ -623,7 +623,7 @@ You are a coding agent powered by the workbuddy/deepseek-v4.1-flash model.
 | 落盘文件 | `cognition-state.json`（记忆）、`tasks.json`（待办）、`cognition-playbook.json`（准则）、`cognition-topics.json`（主题）、`cognition-persona.json`（人格）、`cognition-audit.jsonl`（审计）、`cognition-injection.jsonl`（注入快照）、`cognition-style.jsonl`（风格统计量，**不存原文**）、`cognition-register.jsonl`（场合判定，**只存前 40 字摘要**）、`cognition-cpe.json` / `cognition-shadow.json` / `cognition-budget.json` / `cognition-gaps.json` / `cognition-recall.jsonl`、`.snapshots/`（快照） |
 | 0.14.0 新增落盘 | `cognition-stance.json`（立场：目标与判据）、`cognition-voice.json`（语感样本 + 出处）、`cognition-settings.json`（开关）、`cognition-learning.json`（学习候选）、`cognition-revisions.jsonl`（自动修订存档，**改前先写**）、`cognition-corrections.jsonl`（纠正审计）、`cognition-autolearn.jsonl`（联网学习记录）、`cognition-research.jsonl`（深研记录）、`cognition-sources.jsonl` + `cognition-source-blocks.jsonl` + `cognition-source-notes.json`（资料层） |
 | HTTP | 读：`/cognition-engine/{state,detail,injected,stance/list,voice/list,learn/list,autolearn/status,correction/list,research/list,sources/list,sediment/log,playbook,persona,style,cpe,budget,shadow,retrieval,gaps,events,tickets,register,usage,audit/dimensions}`；写：`POST /cognition-engine/{clear,model,lock,autolearn/toggle,learn/*,stance/*,voice/*,research/run,corrections/*,sources/*,playbook/*,persona/*,task/*,proactive/*,tickets/*,cpe/*,retrieval/*,register/label,snapshot/*,memory/repair}` |
-| 记忆读取锁 | 开启后 `detail` 与全部 `POST` 都要求 `x-cognition-token`；`state` 始终公开（只有计数） |
+| 记忆读取锁 | 开启后**除 `state` 外**的所有路由都要求 `x-cognition-token`（默认拒绝；`/state` 是唯一公开只读计数端点）。未开锁时行为不变 |
 | 外部请求 | **默认零外部请求**。只有这三种情况会出网：① 打开「联网学习」（快学 / 深研）——走宿主检索服务，费用见面板；② 语感取样——只访问 `api.bilibili.com` 公开接口，**只读**，不登录；③ 资料库手动抓取——只抓白名单里的域名，遵守 robots。三者都关着时，插件不发任何外部请求 |
 
 > ⚠️ 不设 `lockToken` 且未上锁时，本机任意进程都能读取记忆正文。多人或多程序共用一台机器时请先上锁。
@@ -644,7 +644,7 @@ You are a coding agent powered by the workbuddy/deepseek-v4.1-flash model.
 
 **刻意不做的事**（避免和其他插件打架）：不修改全局 patch、不覆写系统提示、不接管 `tools/post-execute`、不声明 `peerDependencies`（避免 pnpm 的 `ERESOLVE`）。
 
-**已验证环境**：DSH **0.2.1-rc.5**（desktop profile 与 superagent profile）+ Node **22.20 / 22.23** + Windows 与 Linux（Ubuntu 22.04 / WSL2）。160 条测试在两个平台都全绿。
+**已验证环境**：DSH **0.3.0-rc.2**（desktop profile）+ Node **22.23.2** + Windows（2026-12-14 修复批）。`npm test` **810** 条通过、`tsc --noEmit`、`npm run eval`、`npm ci --ignore-scripts` 均通过。Linux/macOS 与旧宿主本轮**未验证**。
 
 **运行时依赖：0。** `lib/*.js` 的 import 全部是 `node:*`（path / fs / crypto / os / url）。
 
@@ -661,8 +661,8 @@ You are a coding agent powered by the workbuddy/deepseek-v4.1-flash model.
 | **语义损坏检测不到** | 校验和能发现字节级损坏，但文件被写成合法 JSON 却语义错误（例如被清空）只能靠快照回滚。 | 建议定期导出备份 |
 | **上锁是共享口令** | 不是账号体系；口令泄露即失效。 | 不要把口令发给别人 |
 | **场合判定只记录** | 0.12.0 只攒样本，不改注入行为；阈值抄自 Rasa（英文意图分类），中文分布未验证。 | 人机味还在，等样本够了再调 |
-| **插件路由不走口令门禁** | `lockToken` 只保护带 `x-cognition-token` 校验的那批接口；`state` 等公开接口本机任意进程可读。 | 共机时注意 |
-| **`index.ts` 偏大** | 单文件 5300+ 行，路由与装配混在一起。 | 维护成本，计划在后续版本拆分 |
+| **上锁不是加密** | `lockToken` 只是 HTTP 层的共享口令（`x-cognition-token`）；本地数据是明文，能读同一文件的同机进程仍可读。 | 不要把上锁当数据加密 |
+| **`index.ts` 偏大** | 单文件 11,395 行（2026-12-14），路由与装配混在一起。 | 维护成本，后续小步拆 |
 | **语感只能读 B 站** | 知乎/贴吧对匿名访问返回 403，**不做绕过**（2026-11-19 实测）。 | 语感样本来源单一 |
 | **语感样本少了没用** | 5 条样本被「同视频去重 + 长度 + 脏话」筛到只剩 1 条可注入；一句样本、120 字预算，对说话方式影响很小。 | 要真起作用得从多个不同类型的视频取样 |
 | **沉积层默认关** | 四维（retention/caution/openness/attachment）与五分类是自造概念，检索不到同构工作（`docs/audit-evidence.md` 判为弱支撑）。 | 关掉只停写新事件，已有哈希链不删 |
@@ -679,7 +679,7 @@ You are a coding agent powered by the workbuddy/deepseek-v4.1-flash model.
 
 ## 卸载
 
-插件**运行时注册的东西**（7 个工具、全部 HTTP 路由、后台巡视定时器、侧边栏图标与面板）会在卸载时自动撤销。
+插件**运行时注册的东西**（11 个工具、全部 191 条 HTTP 路由、后台巡视定时器、侧边栏图标与面板）会在卸载时自动撤销。
 
 但磁盘上的数据不会自动消失，需要显式清理：
 
@@ -735,13 +735,13 @@ plugin_manager remove_bundle target=dsh-cognition-engine
   │        event_memory · sediment×2 · conflict · contrast · verbatim · gaps
   └─ 预算：round_budget · budget · effort   ← 决定「放多少进去」
   ↓
-  注入两处：系统提示段（低频/稳定）+ 隐藏注记（高频/动态）
+  注入两处：系统提示段（低频/稳定）+ systemPrompt.context 动态段（宿主物化为 runtime-context 快照）
   ⚠️ 必须是同一个纯函数算出来的，否则「面板显示」与「实际注入」会不一致
   ↓
 模型输出
   ↓
 【工具执行】
-  ├─ tools(10 个) · tool_when(条件注册) · cards
+  ├─ tools(11 个) · tool_when(条件注册) · cards
   ├─ tool_risk         调用前风险分级 → 高风险走 requireAuth
   ├─ tool_signals      tools/result → 环境信号（成功/失败/路径）
   ├─ 自动落库           web_fetch 正文 → sources 账本 → 切块 → 异步提炼
@@ -761,7 +761,7 @@ plugin_manager remove_bundle target=dsh-cognition-engine
 ```
 存储（所有层都写）  persist · memory · sources · source_library · source_note
                     extract · verbatim · audit · events · sediment
-面板 / API          views + 99 个 HTTP 路由 + client.js（单入口主从布局）
+面板 / API          views + 191 个 HTTP 路由 + client.js（单入口主从布局）
 外部联动            pet_link · pet_window_* · superagent · task_manager
                     task_memory · brief · agents_file · proactive*
 ```
@@ -846,7 +846,7 @@ plugin_manager remove_bundle target=dsh-cognition-engine
 
 | 模块 | 干什么 | 依据 |
 |---|---|---|
-| `tools` | 10 个工具的参数表与执行体（状态靠依赖注入） | — |
+| `tools` | 11 个工具的参数表与执行体（状态靠依赖注入；具名对象返回） | — |
 | `tool_when` | 条件注册判据：什么时候才挂这个工具 | TOOLS-01 |
 | `tool_risk` | 调用前风险分级（destructive / write / read） | GUARD-03 |
 | `tool_signals` | 工具结果 → 环境信号（环形缓冲，按会话） | E2 |
@@ -908,7 +908,7 @@ plugin_manager remove_bundle target=dsh-cognition-engine
 |---|---|
 | `views` | 从插件入口拆出的纯展示逻辑（状态 → 页面 JSON） |
 | `settings` | 少量运行时可改设置 |
-| `index` | 装配：建实例、注册工具、99 个路由、生命周期 |
+| `index` | 装配：建实例、注册工具、191 个路由、生命周期 |
 | `client.js` | 单入口主从面板（10 组 / 11 页）+ 输入框上方认知轻条 |
 
 #### ⑧ 外部联动（10 个）
@@ -926,20 +926,20 @@ plugin_manager remove_bundle target=dsh-cognition-engine
 
 ### 注入段为什么必须同源
 
-`renderInjectedContext()` 是**纯函数**，系统提示段、隐藏注记、面板的「注入来源」都调它。
+`renderInjectedContext()` 是**纯函数**，系统提示段、`systemPrompt.context` 动态段、面板的「注入来源」都调它。
 
 这不是洁癖：历史上曾经有两套各写一遍的代码，结果**面板显示「正在注入准则本」，而模型实际只看到记忆摘要**。这类 bug 测试抓不到，只能靠同源根治。
 
 ### 一条实测的坑
 
-`systemPrompt.text()` 每次装配都会被调用（可能一轮多次）。v0.11.0 曾在这里写日志，结果**把注入表写成了轮询计数器**。所以记录注入快照必须放在 `turn/start`（每轮一次），不能放在渲染函数里。
+`systemPrompt.text()` / `context.text()` 每次装配都会被调用（可能一轮多次）。v0.11.0 曾在这里写日志，结果**把注入表写成了轮询计数器**。所以渲染必须纯读；注入记账只在 pre-step 收到宿主 enter 之后的显式提交点写（`commitInjectedStep`），带上当轮 `payload.turn`。
 
 ## 开发
 
 ```sh
 npm install
 npm run build      # tsc → lib/
-npm test           # 160 项单元测试
+npm test           # 810 项单元测试
 npm run eval       # 评测用例 + token 预算门禁
 ```
 
@@ -947,7 +947,7 @@ npm run eval       # 评测用例 + token 预算门禁
 
 ### 质量门禁
 
-- 单元测试 **160 / 160**
+- 单元测试 **810 / 810**（含宿主契约、路由鉴权、SSRF、事件接线）
 - TypeScript 全严格模式：`strict` + `noUncheckedIndexedAccess` + `noUnusedLocals` + `noUnusedParameters` + `verbatimModuleSyntax` + `erasableSyntaxOnly`
 - 工具 schema 固定开销与单次调用输出上限在 `npm run eval` 里卡
 

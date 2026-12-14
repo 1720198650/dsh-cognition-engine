@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Cognition Engine",
-    "description": "Bitemporal memory, constructivist schema graph, mood state machine and dialectical reflection tools for this agent."
+    "description": "Bitemporal memory, a reviewed playbook, a source ledger and dialectical reflection for this agent. Memory is injected via host runtime context and retrieved on demand."
   }
 }

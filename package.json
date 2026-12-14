@@ -2,7 +2,7 @@
   "name": "dsh-cognition-engine",
   "version": "0.16.66",
   "type": "module",
-  "description": "DSH cognition engine: bitemporal memory, constructivist schema graph, mood state machine, dialectical reflection, long-horizon tasks",
+  "description": "DSH cognition engine: bitemporal memory, reviewed playbook, source ledger, dialectical reflection and long-horizon tasks",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -16,7 +16,8 @@
     "bitemporal",
     "rag",
     "reflection",
-    "mood"
+    "playbook",
+    "context-injection"
   ],
   "engines": {
     "node": ">=22",

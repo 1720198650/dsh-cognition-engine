@@ -2787,11 +2787,18 @@ installToolGate();
     }
   };
 
-  /** 找 electron.exe：先用 dsh-pet 装的那份，再用 D 盘兜底。 */
+  /**
+   * 找 electron 可执行文件：环境变量 DSH_ELECTRON_EXE 可显式指定；
+   * 否则看 ~/.dsh/electron/electron.exe；当前进程本身若是 Electron 宿主可作最后兜底。
+   * 找不到就明确告警并降级（桌面对话窗不启动）——不再写死某台机器的盘符路径。
+   */
   const findElectronExe = (): string | undefined => {
+    const fromEnv = process.env['DSH_ELECTRON_EXE'];
+    const execPath = (process as { execPath?: unknown }).execPath;
     const candidates = [
+      ...(typeof fromEnv === 'string' && fromEnv.trim().length > 0 ? [fromEnv] : []),
       join(homedir(), '.dsh', 'electron', 'electron.exe'),
-      join('D:', 'dshgz', '.electron', 'electron.exe'),
+      ...(typeof execPath === 'string' && /electron(\.exe)?$/i.test(execPath) ? [execPath] : []),
     ];
     for (const candidate of candidates) {
       if (existsSync(candidate)) return candidate;
@@ -2871,7 +2878,7 @@ installToolGate();
       const exe = findElectronExe();
       if (exe === undefined) {
         ctx.logger?.warn?.(
-          'cognition-engine: 找不到 electron.exe（试过 ~/.dsh/electron 和 D:\\dshgz\\.electron），桌面对话窗未启动',
+          'cognition-engine: 找不到 electron.exe（可设 DSH_ELECTRON_EXE，或放到 ~/.dsh/electron/electron.exe），桌面对话窗未启动',
         );
         return;
       }
@@ -11382,7 +11389,6 @@ route(
 
   return disposeAll;
 }
-
 
 
 

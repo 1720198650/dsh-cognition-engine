@@ -296,6 +296,12 @@ export declare class TurnFeedbackTracker {
     beginTurn(sessionId: string, turn: number): void;
     /** 这一轮里用户说了一句话（可能被拆成多个事件）。 */
     appendUserText(sessionId: string, text: string): void;
+    /**
+     * pre-step 的显式提交点拿到**本轮真实注入快照**后，用它修正当前轮槽。
+     * beginTurn 时还没有当轮用户消息，`injection()` 钩子只能给近似值；
+     * 不修正的话，本轮落盘的 ruleIds 会是上一轮文本算出来的那批。
+     */
+    setCurrentInjection(sessionId: string, turn: number, ruleIds: string[], chars: number): boolean;
     /** 宿主结束一轮：给上一轮打分，并把这一轮落盘等下一轮打。 */
     endTurn(sessionId: string): void;
     /** 会话销毁时清掉内存槽，避免长跑进程里越积越多。 */

@@ -12730,6 +12730,18 @@ await test('recallEpisodesForWork：空查询 → 空；预算与条数上限', 
     }
   });
 
+  await test('README 规模数字与实测一致（防再漂移）', () => {
+    const readme = readFileSync('README.md', 'utf8');
+    const tsModules = readdirSync('src').filter((name) => name.endsWith('.ts')).length;
+    const indexLines = readFileSync('src/index.ts', 'utf8').split('\n').length;
+    assert.equal(tsModules, 97);
+    assert.ok(readme.includes('**97 个**'), '模块数');
+    assert.ok(readme.includes('**191 个**'), '路由数');
+    assert.ok(readme.includes('**11 个**'), '工具数');
+    assert.ok(readme.includes('**810**'), '测试数');
+    assert.ok(readme.includes(indexLines.toLocaleString('en-US')), 'index.ts 行数：' + indexLines);
+  });
+
   await test('鉴权：锁开启后除 /state 外全部路由无 token 返回 401；错 token 401、对 token 放行', async () => {
     const h = buildHostContractHarness({
       name: 'auth',

@@ -17,6 +17,12 @@ export interface FetchPolicy {
     allowLoopback?: boolean;
 }
 export declare const DEFAULT_POLICY: Omit<FetchPolicy, 'hosts'>;
+/**
+ * 地址是否属于内网/本机/保留段。覆盖 IPv4 私网 + link-local + 云元数据，
+ * IPv6 的 ::1/::、ULA fc00::/7、link-local fe80::/10、多播、文档段，以及
+ * IPv4-mapped ::ffff:127.0.0.1、IPv4-compatible、NAT64、6to4 等绕过写法。
+ */
+export declare function isPrivateAddress(raw: string): boolean;
 export interface UrlCheck {
     ok: boolean;
     url?: URL;
@@ -56,8 +62,27 @@ export interface FetchResult {
     bytes: number;
     reason?: string;
 }
-/** 抓一个页面（不含 robots 检查与限速，那些由调用方先做）。 */
-export declare function fetchOnce(url: string, policy: FetchPolicy): Promise<FetchResult>;
+/** 测试可注入的依赖：DNS 解析与 fetch（不在测试里碰真网络）。 */
+export interface FetchDeps {
+    lookup?: (hostname: string) => Promise<Array<{
+        address: string;
+        family?: number;
+    }>>;
+    fetch?: typeof fetch;
+}
+/**
+ * 解析后的地址校验：DNS 可能把白名单域名解析到 127.0.0.1 / 10.x / ::ffff:169.254.169.254，
+ * 只查 URL 字面量挡不住这个（DNS rebinding / 内网域名）。每一跳都要查。
+ */
+export declare function resolutionReason(url: URL, policy: FetchPolicy, deps?: FetchDeps): Promise<string | undefined>;
+/**
+ * 抓一个页面（不含 robots 检查与限速，那些由调用方先做）。
+ *
+ * 重定向不再交给 fetch `redirect:'follow'`：手动逐跳（最多 policy.maxRedirects），
+ * 每一跳都重跑 checkUrl（协议/白名单/私网字面量）+ resolutionReason（DNS 落点）。
+ * 302 → localhost / 私网 / 云元数据 / 映射 IPv6 一律拒绝。
+ */
+export declare function fetchOnce(url: string, policy: FetchPolicy, deps?: FetchDeps): Promise<FetchResult>;
 /** 白名单持久化：域名数组，落一个 JSON 文件。 */
 export declare class WhitelistStore {
     readonly filePath: string;
