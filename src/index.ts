@@ -226,15 +226,30 @@ interface DefaultModelHost {
   currentSelection?(): ModelSelectionLike;
 }
 
-/** 宿主 systemPrompt 服务的最小可用面（只用到 section）。 */
+/** 宿主 systemPrompt 服务的最小可用面（section + DSH 0.3 的 context）。 */
 interface PromptSectionLike {
   name: string;
   order: number;
   text: string | ((context: unknown) => string);
 }
 
+/**
+ * DSH 0.3 的 systemPrompt.context 注册项：动态模型上下文，由宿主物化成带
+ * source.kind='runtime-context' 的持久 user 消息快照（见 dsh-system-prompt
+ * src/index.ts PromptContext、dsh-agent-loop/src/runtime-context.ts）。
+ */
+interface PromptContextLike {
+  name: string;
+  order: number;
+  text: string | ((context: unknown) => string);
+  interpolate?: boolean;
+  required?: boolean;
+}
+
 interface SystemPromptHost {
   section(section: PromptSectionLike): () => void;
+  /** DSH 0.3+ 才有；旧宿主没有时动态段退化为不注入（系统提示稳定段仍保留）。 */
+  context?(context: PromptContextLike): () => void;
 }
 
 /** 落盘的整体状态。 */
@@ -1462,6 +1477,19 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
    * 订阅在后面。踩过一次：`Cannot find name 'lastHardViolations'`。
    */
   let lastHardViolations: Violation[] = [];
+  /**
+   * CTX-08 的「上次的项目认知索引」：只在 startsRequestSeries 的第一步临时挂进
+   * 动态段，下一次 pre-step 开头清空。它走 systemPrompt.context，不再自己造消息。
+   */
+  let pendingSegmentIndexText = '';
+  /**
+   * 本步的「冻结动态段」：pre-step 提交时把宿主随后 refreshContext 会读到的文本
+   * 固定为**提交前那一次渲染**的结果（含即将被消费的自查提醒、含提交前的
+   * ruleIds）。不然提交把提醒清掉之后，宿主 refreshContext 再调 provider
+   * 就看不到提醒了——「注入一次」变成「一次都不注入」。
+   * 每次 pre-step 开头清空，回到实时渲染。
+   */
+  let stagedDynamicContext: string | null = null;
 
   
   const memory = new TemporalMemoryStore({
@@ -3725,9 +3753,39 @@ installToolGate();
     ruleIds: string[];
     /** 本轮注入的总字符数（含缺口段）。 */
     chars: number;
+    /**
+     * 本轮动态段里**读到**的自查提醒所对应的违规快照。渲染不清空它——
+     * 由 pre-step 的 submit 点在真正接受本轮之后消费（见 commitInjectedStep）。
+     */
+    noticeViolations: Violation[];
   } => {
     // 面板可把注入关掉：此时什么都不塞（缺口/假设也不塞，避免"关了还有东西"）
-    if (injectMode === 'off') return { text: '', dynamicText: '', source: 'none', ruleIds: [], chars: 0 };
+    // 未注册注入时也不能在 /state、/injected 里显示「已注入」。
+    if (!config.injectMemory || injectMode === 'off') {
+      return { text: '', dynamicText: '', source: 'none', ruleIds: [], chars: 0, noticeViolations: [] };
+    }
+
+    /** 把 CTX-08 的临时索引并进动态段（与旧 parts.join('\n\n') 的次序一致）。 */
+    const finish = (partial: {
+      text: string;
+      dynamicText: string;
+      source: 'playbook' | 'digest' | 'none';
+      ruleIds: string[];
+      noticeViolations: Violation[];
+    }): {
+      text: string;
+      dynamicText: string;
+      source: 'playbook' | 'digest' | 'none';
+      ruleIds: string[];
+      chars: number;
+      noticeViolations: Violation[];
+    } => {
+      const dynamicText =
+        pendingSegmentIndexText.length === 0
+          ? partial.dynamicText
+          : [pendingSegmentIndexText, partial.dynamicText].filter((part) => part.length > 0).join('\n\n');
+      return { ...partial, dynamicText, chars: partial.text.length + dynamicText.length };
+    };
 
     // 待补缺口很短（通常 0~3 行），接在准则本后面——
     // 它提醒模型「这些是你还不知道的」，避免在同一个地方反复卡壳。
@@ -3866,26 +3924,8 @@ installToolGate();
     const section = renderedPlaybook.section;
     const ruleIds = renderedPlaybook.ruleIds;
 
-    // MAGE-01：把这批实际注入的准则记上轮次，供下一轮算新近度加成。
-    //
-    // 为什么放在这里而不是 render 里：render 要保持纯函数（面板轮询也会调它，
-    // 写盘会产生副作用）。markInjected 内部有「只前进不后退」保护，
-    // 重复调用（同一轮渲染多次）只会更新一次，changed=0 时不落盘。
-    //
-    // 当前状态说明：eligible 准则只有 4 条，而预算能装 4 条，所以这个加成
-    // **现在不改变任何输出**。它是为「准则增长到 5 条以上」准备的——
-    // 那时字符预算会开始截断，没有这个加成底部条目会被永久饿死。
-    playbook.markInjected(ruleIds, currentTurnForInject);
-
-      // 2026-12-02：弱准则自动升正。
-      // 试运行过的 tentative 条目攒够 implicitOk 且零纠正就升正——
-      // 不检查的话它们会永远卡在 tentative（renderDetailed 只让它们每 N 轮露一次脸）。
-      // 这里每轮检查一次，开销是遍历十几条 entries，可忽略。
-      try {
-        playbook.promoteTentative();
-      } catch {
-        /* 升正失败不影响注入 */
-      }
+    // 渲染是纯读取：markInjected / promoteTentative / 消费自查提醒都挪到
+    // pre-step 的显式提交点（commitInjectedStep），面板轮询与重复装配不会改状态。
 
     if (section.length > 0) {
       // 实例数上限（ACL 2026, 1470）：多实例输入在 20~100 条开始退化，之后崩塌，
@@ -4029,15 +4069,14 @@ installToolGate();
           // `**Known visibility**: the model is told what the evaluator can audit`
           // → 模型知道「什么会被查」就会少违规。**所以这不是泄题，是让检查生效的前提。**
           //
-          // **只提醒一次**：注入后立刻清空。否则一条假阳性会挂一整场对话
-          // （2026-11-29 踩过：run_code 里的 Array.push 被误判成 git push，
-          //  那条假提醒刷了好几十轮）。
+          // **读快照、不消费**：消费在 pre-step 提交点做，否则面板每 2 秒拉一次
+          // /state 就把一次性提醒吃掉了（2026-11-29 踩过：一条假阳性挂了一整场对话）。
+          let noticeViolations: Violation[] = [];
           if (lastHardViolations.length > 0) {
-            const pending = lastHardViolations;
-            lastHardViolations = [];
-            const notice = renderViolationNotice(pending, 200);
+            const notice = renderViolationNotice(lastHardViolations, 200);
             if (notice.length > 0) {
               entityBlock = entityBlock.length > 0 ? entityBlock + '\n' + notice : notice;
+              noticeViolations = [...lastHardViolations];
             }
           }
       
@@ -4069,31 +4108,74 @@ installToolGate();
       const playbookAndDynamic = withAssumptions(entityBlock + withWiki + sourceHint + pragmaticHint + skillHint + noteText + episodesHint);
       const stableOnly = withStance(withGaps(fallback));
       const emittedIds = [...ruleIds];
-      return {
+      return finish({
         text: stableOnly,
         dynamicText: playbookAndDynamic,
         source: 'playbook',
         ruleIds: emittedIds,
-        chars: playbookAndDynamic.length + stableOnly.length,
-      };
+        noticeViolations,
+      });
     }
 
     const digest = buildCoreDigest(memory);
     if (digest.length > 0) {
       const dynamic = withAssumptions(`${digest}\n（需要细节时调用 cognition_recall。）${sourceHint}`);
       const stable = withStance(withGaps(''));
-      return {
-        text: stable,
-        dynamicText: dynamic,
-        source: 'digest',
-        ruleIds: [],
-        chars: dynamic.length + stable.length,
-      };
+      return finish({ text: stable, dynamicText: dynamic, source: 'digest', ruleIds: [], noticeViolations: [] });
     }
     const onlyGaps = withStance(withAssumptions(gapText));
     if (onlyGaps.length > 0)
-      return { text: onlyGaps, dynamicText: '', source: 'playbook', ruleIds: [], chars: onlyGaps.length };
-    return { text: '', dynamicText: '', source: 'none', ruleIds: [], chars: 0 };
+      return finish({ text: onlyGaps, dynamicText: '', source: 'playbook', ruleIds: [], noticeViolations: [] });
+    return finish({ text: '', dynamicText: '', source: 'none', ruleIds: [], noticeViolations: [] });
+  };
+
+  /**
+   * 最近一次由 pre-step 显式提交的真实注入快照（按 agentId 存，turn 防止旧轮次串账）。
+   * `/state`、`/injected` 只读，不写这里；只有宿主接受了一个 enter 步骤才写。
+   */
+  const lastInjectedByAgent = new Map<string, { turn: number; ruleIds: string[]; chars: number }>();
+
+  /**
+   * pre-step 的显式提交点：宿主的 `next()` 返回 enter（这一步真的要进模型请求）之后调用。
+   *
+   * 做的事（全部是状态写，渲染函数本身保持纯读取）：
+   *   1. 取提交前那次渲染（含本轮要注入的自查提醒）冻成 stagedDynamicContext，
+   *      宿主随后 refreshContext 读 provider 时拿到的就是这份**实际注入文本**；
+   *   2. `markInjected(ruleIds, turn)` —— 记录本轮注入过的准则（只用于下一轮新近度加成）；
+   *   3. `promoteTentative()` —— 弱准则积累够隐含正信号后自动升正；
+   *   4. 消费本轮动态段里**确实写入**的自查提醒（渲染读快照，这里才清）；
+   *   5. 把这份冻结前的快照记为「本轮实际注入」（供 /injected 与 injectionLog 用）。
+   *
+   * 无效轮次（-1/0/NaN 等，例如没有轮次事件的探针）不记账。
+   */
+  const commitInjectedStep = (agentId: string, turn: number): void => {
+    if (!Number.isFinite(turn) || turn <= 0) return;
+    const before = renderInjectedContext();
+    stagedDynamicContext = before.dynamicText;
+    try {
+      playbook.markInjected(before.ruleIds, turn);
+    } catch {
+      /* 记账失败不影响本轮注入 */
+    }
+    try {
+      playbook.promoteTentative();
+    } catch {
+      /* 升正失败不影响本轮注入 */
+    }
+    if (before.noticeViolations.length > 0) {
+      const used = new Set(before.noticeViolations);
+      lastHardViolations = lastHardViolations.filter((violation) => !used.has(violation));
+    }
+    if (lastInjectedByAgent.size >= 64 && !lastInjectedByAgent.has(agentId)) {
+      const oldest = lastInjectedByAgent.keys().next().value;
+      if (typeof oldest === 'string') lastInjectedByAgent.delete(oldest);
+    }
+    lastInjectedByAgent.set(agentId, { turn, ruleIds: [...before.ruleIds], chars: before.chars });
+    try {
+      turnTracker.setCurrentInjection(agentId, turn, before.ruleIds, before.chars);
+    } catch {
+      /* 轮次跟踪器不在（探针）时忽略 */
+    }
   };
 
   /**
@@ -4834,10 +4916,19 @@ void lastUserTextAccessor;
            */
           try {
             if (typeof sessionId === 'string' && sessionId.length > 0) {
-              const endedTurn = cache?.turn;
-              const snapshot = renderInjectedContext();
-              if (typeof endedTurn === 'number' && Number.isFinite(endedTurn)) {
-                injectionLog.record(sessionId, endedTurn, snapshot.ruleIds, snapshot.chars);
+              const turnFromEvent = Number((data as { turn?: unknown } | null | undefined)?.turn);
+              const endedTurn =
+                Number.isFinite(turnFromEvent) && turnFromEvent > 0 ? turnFromEvent : cache?.turn;
+              // 只记 pre-step 提交过的**真实注入快照**——不再在 turn/end 重算一次渲染：
+              // 那一来是轮询式副作用的老病根，二来重算的结果未必等于本轮发给模型的文本。
+              const recordedInjection = lastInjectedByAgent.get(sessionId);
+              if (
+                typeof endedTurn === 'number' &&
+                Number.isFinite(endedTurn) &&
+                recordedInjection !== undefined &&
+                recordedInjection.turn === endedTurn
+              ) {
+                injectionLog.record(sessionId, endedTurn, recordedInjection.ruleIds, recordedInjection.chars);
               }
               if (lastUserText.trim().length > 0) {
               lastTurnUserText.set(sessionId, lastUserText);
@@ -10804,6 +10895,33 @@ route(
   }
 
   /**
+   * 动态段（准则本 / 资料摘要 / 资料提示 / 语用 / 技能 / 假设）走 DSH 0.3 的
+   * `systemPrompt.context`：宿主把它物化成带独立身份（createUserMessage 生成的新
+   * id，source.kind='runtime-context' + sections）的持久 user 快照，
+   * 同一份 sections 不重复追加（dsh-agent-loop/src/runtime-context.ts project()）。
+   *
+   * 这是受支持的公开注册点；不再在 pre-step 克隆消息、不再改消息 id/source。
+   * `required: true`：即使宿主关闭可选 runtime-context，插件的记忆注入仍在。
+   */
+  if (config.injectMemory && systemPrompt !== undefined && typeof systemPrompt.context === 'function') {
+    try {
+      disposers.push(
+        systemPrompt.context({
+          name: 'cognition-engine-context',
+          order: 900,
+          interpolate: false,
+          required: true,
+          text: () => stagedDynamicContext ?? renderInjectedContext().dynamicText,
+        }),
+      );
+    } catch (error) {
+      ctx.logger?.warn?.(`cognition-engine: 动态上下文注册失败: ${messageOf(error)}`);
+    }
+  } else if (config.injectMemory && systemPrompt !== undefined) {
+    ctx.logger?.warn?.('cognition-engine: 宿主没有 systemPrompt.context，动态段（准则本/记忆摘要）不会注入');
+  }
+
+  /**
    * 人格段挂在最前面（order 100，记忆段是 900）。
    *
    * 顺序有讲究：人格是「谁在说话」，记忆是「知道什么」。
@@ -11169,11 +11287,14 @@ route(
           agent?: { id?: unknown };
           messages?: unknown;
           turn?: unknown;
+          step?: unknown;
         };
         const next = args[1] as (() => Promise<unknown>) | undefined;
         try {
           const agentId = typeof payload.agent?.id === 'string' ? payload.agent.id : 'unknown';
           const turn = typeof payload.turn === 'number' ? payload.turn : -1;
+          pendingSegmentIndexText = '';
+          stagedDynamicContext = null;
           recordLastUser(agentId, payload.messages, turn);
           // CTX-10：只检测、只留痕。补偿（CTX-11）在这里触发。
           const compaction = detectCompaction(agentId, payload.messages, turn);
@@ -11226,62 +11347,44 @@ route(
         const decision = (await next()) as
           | { kind?: unknown; messages?: unknown; startsRequestSeries?: unknown }
           | undefined;
-        // ── CTX-02 + CTX-08 注入 ────────────────────────────────────
+        // ── CTX-02 + CTX-08 注入（2026-12-14 改走宿主受支持的 systemPrompt.context）──
         //
-        // CTX-02：每轮把**动态段**（准则本/资料提示/语用模式/假设台账）作为 hidden note
-        //         注入。支撑：Linger 原文 `hidden note on a message, never in the system
-        //         prompt, so a new memory does not invalidate the prompt cache`。
-        // CTX-08：只在**新请求序列第一次**额外带一段"上次的项目认知索引"。
+        // 旧做法是把最后一条消息整体克隆、改 role/content（保留原 id/source）再追加。
+        // DSH 0.3 的 agent.ts 只接纳第一条 source.kind==='runtime-context' 的消息
+        // （step() 里 contextAdmitted 只置一次），且克隆出来的 id 会重复 →
+        // 快照轮次里动态段被宿主静默丢弃、无快照轮次里消息 ID 冲突。
         //
-        // 两者合成一条消息，避免塞两条把对话结构搞乱。
-        // 条件严是因为改错了会让整轮对话崩：只在 kind === 'enter' 且有 messages 时动手。
+        // 现在动态段注册成 systemPrompt.context（宿主物化成独立的 runtime-context
+        // 快照，自带新 id/source，同一内容只物化一次）。pre-step 不再改 messages，
+        // 只在宿主接受 enter 之后提交本轮注入记账（commitInjectedStep）。
         const decisionKind = (decision as { kind?: unknown } | undefined)?.kind;
-        // ── 消息基底怎么取 ────────────────────────────────────────
-        //
-        // 实测（turn 735）：`decision.messages` 可能是**空数组**——
-        // next() 返回的 enter 不保证带满 messages。真正的「要进模型的消息」
-        // 在 `payload.messages` 里。所以优先用 decision.messages（宿主替换过的），
-        // 空就退回 payload.messages。
         const decisionMessages = (decision as { messages?: unknown } | undefined)?.messages;
-        const baseMessages: unknown[] =
-          Array.isArray(decisionMessages) && decisionMessages.length > 0
-            ? decisionMessages
-            : Array.isArray(payload.messages)
-              ? (payload.messages as unknown[])
-              : [];
-        const msgCount = baseMessages.length;
+        const msgCount = Array.isArray(decisionMessages) ? decisionMessages.length : 0;
         let injectError = '';
         try {
           const agentId = typeof payload.agent?.id === 'string' ? payload.agent.id : 'unknown';
-          if (decision !== undefined && decision.kind === 'enter' && baseMessages.length > 0) {
-            const parts: string[] = [];
-            // CTX-08：新会话第一条带项目认知索引（只一次）
+          const turn = typeof payload.turn === 'number' ? payload.turn : -1;
+          const stepNumber = typeof payload.step === 'number' ? payload.step : 1;
+          // 宿主对「第一步且没有任何消息」的 enter 不发起模型调用（agent.ts turn()），
+          // 这种空轮不能记成「已注入」。
+          const willCallModel = !(stepNumber === 1 && msgCount === 0);
+          if (decision !== undefined && decision.kind === 'enter' && willCallModel) {
+            // CTX-08：新会话第一条带项目认知索引（只一次）——并进 context provider 的动态段。
             if (decision.startsRequestSeries === true && !segmentIndexInjected.has(agentId)) {
-              const index = renderSegmentIndex();
-              if (index.length > 0) {
-                parts.push(index);
-                segmentIndexInjected.add(agentId);
+              try {
+                const index = renderSegmentIndex();
+                if (index.length > 0) {
+                  pendingSegmentIndexText = index;
+                  segmentIndexInjected.add(agentId);
+                }
+              } catch (error) {
+                injectError = `index:${messageOf(error)}`;
               }
             }
-            // CTX-02：每轮带动态段
             try {
-              const dynamic = renderInjectedContext().dynamicText;
-              if (dynamic.length > 0) parts.push(dynamic);
+              commitInjectedStep(agentId, turn);
             } catch (error) {
-              injectError = `dynamic:${messageOf(error)}`;
-            }
-            if (parts.length > 0) {
-              // 克隆最后一条的 shape 来造 note：UserMessage 的内部字段我们不能瞎编
-              const template = baseMessages[baseMessages.length - 1] as Record<string, unknown>;
-              const noteMessage: Record<string, unknown> = {
-                ...template,
-                role: 'user',
-                content: [{ type: 'text', text: parts.join('\n\n') }],
-              };
-              return {
-                ...decision,
-                messages: [...baseMessages, noteMessage],
-              };
+              injectError = injectError.length > 0 ? injectError : `commit:${messageOf(error)}`;
             }
           }
         } catch (error) {
@@ -11354,15 +11457,6 @@ route(
   );
   return disposeAll;
 }
-
-
-
-
-
-
-
-
-
 
 
 

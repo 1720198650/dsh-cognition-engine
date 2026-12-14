@@ -10685,13 +10685,7 @@ await test('recordScan：同一条反复扫到时分数真的降下来（实数�
     }
   });
 
-  await test('[回归] 硬违规提醒只注入一次，不会刷屏', () => {
-    // 注入代码里拿到 lastHardViolations 后必须立刻清空，否则一条假阳性
-    // 会挂一整场对话。
-    const src = readFileSync('src/index.ts', 'utf8');
-    assert.ok(src.includes('const pending = lastHardViolations;'), '要先取快照');
-    assert.ok(src.includes('lastHardViolations = [];'), '然后立刻清空');
-  });
+  // 硬违规提醒的回归测试改成行为测试，放在 [150] P0 契约仿真里（需要 harness 定义）。
   /* ---------------------------------------------------------------- */
   section('[141] LINK-PET：桌面观察 + 门控 + 语料');
 
@@ -12037,13 +12031,501 @@ await test('recallEpisodesForWork：空查询 → 空；预算与条数上限', 
   assert.ok(r.text.length <= 260, '预算要收住，实际 ' + r.text.length);
 });
 
-await test('recallEpisodesForWork：scope 跨主题降权（不排除但排后）', () => {
-  const same = mkEp({ problem: '发版前跑完整测试', createdAt: now149, scope: { topicIds: ['deploy'] } });
-  const other = mkEp({ problem: '发版前跑完整测试', createdAt: now149, scope: { topicIds: ['photo'] } });
-  // 两条内容相同，唯一差别是 scope；要求同主题的排前面
-  const r = recallEpisodesForWork({ episodes: [other, same], query: '发版前跑完整测试', now: now149, scope: { topicIds: ['deploy'] } });
-  assert.equal(r.refs[0], same.id, '同主题的应排前面');
-});
+  await test('recallEpisodesForWork：scope 跨主题降权（不排除但排后）', () => {
+    const same = mkEp({ problem: '发版前跑完整测试', createdAt: now149, scope: { topicIds: ['deploy'] } });
+    const other = mkEp({ problem: '发版前跑完整测试', createdAt: now149, scope: { topicIds: ['photo'] } });
+    // 两条内容相同，唯一差别是 scope；要求同主题的排前面
+    const r = recallEpisodesForWork({ episodes: [other, same], query: '发版前跑完整测试', now: now149, scope: { topicIds: ['deploy'] } });
+    assert.equal(r.refs[0], same.id, '同主题的应排前面');
+  });
+
+  /* ================================================================== */
+  /* [150] P0 注入主链路：DSH 0.3 宿主契约仿真（systemPrompt.context）       */
+  /* ================================================================== */
+  section('[150] P0 注入主链路（systemPrompt.context → runtime-context 快照）');
+
+  interface ContractMsg {
+    id: string;
+    role: string;
+    content: Array<{ type: string; text?: string }>;
+    source: { kind: string; sections?: Array<{ name: string; text: string }> } & Record<string, unknown>;
+  }
+  const contractMessageText = (m: ContractMsg): string =>
+    m.content.map((b) => b.text ?? '').join('\n');
+  const countOccurrences = (haystack: string, needle: string): number => haystack.split(needle).length - 1;
+  const settleAsyncWrites = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 80));
+
+  /**
+   * 按 DSH 0.3.0-rc.2 的真实实现写的最小契约仿真：
+   *   - dsh-agent-loop/src/agent.ts preStep(): assemble() 先于 pre-step 派发；
+   *   - 默认 next(): renderContextSections(assembly) → RuntimeContextProjection.project()；
+   *   - step(): refreshContext(assembly) → 再 render → 再 project；
+   *   - 接纳 decision.messages 时，source.kind === 'runtime-context' 的候选**只认第一条**：
+   *     有宿主当前 projection 时 append 它，否则跳过（旧插件克隆出来的 runtime-context
+   *     就是这样被吞掉的；而没有快照时克隆消息会共用原消息 id → 重复 MessageId）。
+   *
+   * 数据目录是 TEST_TMP 下的独立临时目录（DSH_COGNITION_DATA_DIR 临时覆盖），
+   * 不触碰真实 ~/.dsh/cognition-engine。
+   */
+  const buildHostContractHarness = (options: {
+    name: string;
+    playbookEntries?: unknown[];
+    config?: Record<string, unknown>;
+  }) => {
+    const dir = join(TEST_TMP, 'p0-contract-' + options.name);
+    mkdirSync(dir, { recursive: true });
+    const playbookFile = join(dir, 'cognition-playbook.json');
+    if (options.playbookEntries !== undefined) {
+      writeFileSync(playbookFile, JSON.stringify({ version: 1, revision: 1, updatedAt: 1, entries: options.playbookEntries }));
+    }
+    const previousDataDir = process.env.DSH_COGNITION_DATA_DIR;
+    process.env.DSH_COGNITION_DATA_DIR = dir;
+
+    let uid = 0;
+    const nextId = (prefix: string): string => `${prefix}-${++uid}`;
+    type SectionDef = { name: string; order: number; text: unknown };
+    type ContextDef = SectionDef & { required?: boolean };
+    const sectionDefs: SectionDef[] = [];
+    const contextDefs: ContextDef[] = [];
+    const listeners = new Map<string, Array<(...args: any[]) => unknown>>();
+    const routes: Array<{ path: string; handler: (request: any, response: any) => unknown }> = [];
+    const logs: string[] = [];
+    const evaluate = (def: { text: unknown }): string =>
+      typeof def.text === 'function' ? String((def.text as () => string)()) : String(def.text ?? '');
+    const sortedSections = () =>
+      [...sectionDefs]
+        .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
+        .map((s) => ({ name: s.name, order: s.order, text: evaluate(s) }));
+    const sortedContexts = () =>
+      [...contextDefs].sort((a, b) => a.order - b.order).map((c) => ({ name: c.name, text: evaluate(c) }));
+    const assemble = () => ({
+      sections: sortedSections(),
+      contexts: sortedContexts(),
+      variables: {} as Record<string, string>,
+      tools: [] as unknown[],
+      systemUpdates: () => [],
+    });
+    const refresh = (assembly: ReturnType<typeof assemble>) => ({ ...assembly, contexts: sortedContexts() });
+    const renderSections = (assembly: ReturnType<typeof assemble>) =>
+      assembly.contexts.filter((c) => c.text.length > 0).map((c) => ({ name: c.name, text: c.text }));
+
+    const systemPrompt = {
+      section(def: SectionDef): () => void {
+        sectionDefs.push(def);
+        return () => {
+          const i = sectionDefs.indexOf(def);
+          if (i >= 0) sectionDefs.splice(i, 1);
+        };
+      },
+      context(def: ContextDef): () => void {
+        contextDefs.push(def);
+        return () => {
+          const i = contextDefs.indexOf(def);
+          if (i >= 0) contextDefs.splice(i, 1);
+        };
+      },
+    };
+    const ctx = {
+      get(key: string): unknown {
+        if (key === 'systemPrompt') return systemPrompt;
+        if (key === 'tools') return { register: () => () => {} };
+        if (key === 'webServer') {
+          return {
+            register: (definition: { path: string; handler: (request: any, response: any) => unknown }) => {
+              routes.push(definition);
+              return () => {};
+            },
+          };
+        }
+        return undefined;
+      },
+      on(event: string, listener: (...args: any[]) => unknown): () => void {
+        const arr = listeners.get(event) ?? [];
+        arr.push(listener);
+        listeners.set(event, arr);
+        return () => {
+          const i = arr.indexOf(listener);
+          if (i >= 0) arr.splice(i, 1);
+        };
+      },
+      logger: {
+        info: (message: string) => logs.push('info ' + message),
+        warn: (message: string) => logs.push('warn ' + message),
+      },
+    };
+
+    const dispose: unknown = apply(ctx as never, {
+      playbookFile,
+      tasksFile: join(dir, 'tasks.json'),
+      stateFile: join(dir, 'cognition-state.json'),
+      personaEnabled: false,
+      styleEnabled: false,
+      autoFeedback: false,
+      injectIndexOnly: false,
+      ...options.config,
+    });
+
+    interface SessionState {
+      retained: undefined | null | { sections: Array<{ name: string; text: string }> };
+      messages: ContractMsg[];
+    }
+    const sessionState = new Map<string, SessionState>();
+    const stateOf = (sessionId: string): SessionState => {
+      let st = sessionState.get(sessionId);
+      if (st === undefined) {
+        st = { retained: undefined, messages: [] };
+        sessionState.set(sessionId, st);
+      }
+      return st;
+    };
+    const project = (
+      st: SessionState,
+      secs: Array<{ name: string; text: string }>,
+    ): ContractMsg | undefined => {
+      const previous = st.retained === undefined || st.retained === null ? undefined : st.retained.sections;
+      if (st.retained === undefined && secs.length === 0) return undefined;
+      if (previous !== undefined && JSON.stringify(previous) === JSON.stringify(secs)) return undefined;
+      return {
+        id: nextId('rc'),
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: `<system-reminder>\nThe following information describes your current session:\n\n${secs
+              .map((s) => s.text)
+              .join('\n\n')}\n</system-reminder>`,
+          },
+        ],
+        source: { kind: 'runtime-context', form: 'snapshot', sections: secs },
+      };
+    };
+    const append = (sessionId: string, message: ContractMsg): void => {
+      const st = stateOf(sessionId);
+      if (st.messages.some((m) => m.id === message.id)) throw new Error('duplicate MessageId: ' + message.id);
+      st.messages.push(message);
+      if (message.source.kind === 'runtime-context' && message.source.sections !== undefined) {
+        st.retained = { sections: message.source.sections };
+      }
+    };
+    const userMessage = (text: string): ContractMsg => ({
+      id: nextId('u'),
+      role: 'user',
+      content: [{ type: 'text', text }],
+      source: { kind: 'user' },
+    });
+
+    const runStep = async (
+      sessionId: string,
+      turn: number,
+      step: number,
+      claimed: ContractMsg[],
+      startsRequestSeries = false,
+    ) => {
+      const assembly = assemble();
+      const payload = { agent: { id: sessionId }, messages: claimed, turn, step };
+      let decision: any;
+      const next = async () => {
+        const secs = renderSections(assembly);
+        const contextMessage = project(stateOf(sessionId), secs);
+        decision = {
+          kind: 'enter',
+          messages: contextMessage === undefined ? claimed : [...claimed, contextMessage],
+          ...(startsRequestSeries ? { startsRequestSeries: true } : {}),
+        };
+        return decision;
+      };
+      for (const listener of listeners.get('agent/pre-step') ?? []) {
+        const out = await listener(payload, next);
+        if (out !== undefined) decision = out;
+      }
+      if (decision === undefined) decision = await next();
+      const refreshed = refresh(assembly);
+      const secs = renderSections(refreshed);
+      const contextMessage = project(stateOf(sessionId), secs);
+      let contextAdmitted = false;
+      for (const message of decision.messages as ContractMsg[]) {
+        if (message.source?.kind === 'runtime-context') {
+          if (contextMessage !== undefined && !contextAdmitted) {
+            append(sessionId, contextMessage);
+            contextAdmitted = true;
+          }
+        } else {
+          append(sessionId, message);
+        }
+      }
+      if (contextMessage !== undefined && !contextAdmitted) append(sessionId, contextMessage);
+      return { decision, assembly, refreshed, secs };
+    };
+
+    /** 另一个宿主动态上下文（比如工作目录）——用来触发真正的 runtime-context 快照轮次。 */
+    const addExternalContext = (textRef: { text: string }, name = 'probe-cwd', order = 50): (() => void) => {
+      const def: ContextDef = { name, order, text: () => textRef.text };
+      contextDefs.push(def);
+      return () => {
+        const i = contextDefs.indexOf(def);
+        if (i >= 0) contextDefs.splice(i, 1);
+      };
+    };
+
+    const callRoute = async (
+      path: string,
+      options: { method?: string; url?: string; headers?: Record<string, string>; body?: string } = {},
+    ): Promise<{ status: number; body: string; json: any }> => {
+      const route = routes.find((item) => item.path === path);
+      if (route === undefined) throw new Error('route not registered: ' + path);
+      const request = {
+        method: options.method ?? 'GET',
+        url: options.url ?? path,
+        headers: options.headers ?? {},
+        async *[Symbol.asyncIterator]() {
+          if (options.body !== undefined) yield Buffer.from(options.body, 'utf8');
+        },
+      };
+      let status = 0;
+      let body = '';
+      const response = {
+        writeHead: (code: number) => {
+          status = code;
+        },
+        end: (chunk?: unknown) => {
+          body = chunk === undefined ? '' : String(chunk);
+        },
+      };
+      await route.handler(request, response);
+      let json: unknown;
+      try {
+        json = JSON.parse(body);
+      } catch {
+        json = undefined;
+      }
+      return { status, body, json };
+    };
+
+    const emit = (event: string, ...args: unknown[]): void => {
+      for (const listener of listeners.get(event) ?? []) listener(...args);
+    };
+    const contextText = (): string => sortedContexts().map((c) => c.text).join('\n\n');
+    const sectionText = (): string => sortedSections().map((s) => s.text).join('\n\n');
+
+    const teardown = (): void => {
+      try {
+        if (typeof dispose === 'function') (dispose as () => void)();
+      } catch {
+        /* 清理阶段忽略 */
+      }
+      if (previousDataDir === undefined) delete process.env.DSH_COGNITION_DATA_DIR;
+      else process.env.DSH_COGNITION_DATA_DIR = previousDataDir;
+    };
+
+    return {
+      dir,
+      playbookFile,
+      assemble,
+      refresh,
+      renderSections,
+      runStep,
+      userMessage,
+      addExternalContext,
+      callRoute,
+      emit,
+      contextText,
+      sectionText,
+      teardown,
+      logs,
+      messages: (sessionId: string): ContractMsg[] => stateOf(sessionId).messages,
+      contexts: contextDefs,
+      sections: sectionDefs,
+      ids: { next: nextId },
+    };
+  };
+
+  const makeActiveRule = (over: Record<string, unknown> = {}) => ({
+    id: 'ctxt-00001',
+    section: '约定',
+    content: '发版前必须跑完整测试再打包发布',
+    helpful: 0,
+    harmful: 0,
+    sourceIds: [],
+    validFrom: null,
+    validTo: null,
+    status: 'active',
+    createdAt: 1,
+    updatedAt: 1,
+    note: '',
+    history: [],
+    ...over,
+  });
+
+  await test('P0 契约：assemble → pre-step → 接纳 → 下一轮请求有准则、id 不重复、快照轮次不被吞', async () => {
+    const h = buildHostContractHarness({
+      name: 'main-chain',
+      playbookEntries: [makeActiveRule()],
+    });
+    try {
+      const external = { text: '工作目录 A' };
+      h.addExternalContext(external);
+      const runtimeMessages = (sid: string) =>
+        h.messages(sid).filter((m) => m.source.kind === 'runtime-context');
+      const countRule = (sid: string) =>
+        runtimeMessages(sid).reduce((sum, m) => sum + countOccurrences(contractMessageText(m), 'ctxt-00001'), 0);
+
+      // 第 1 轮第 1 步：宿主有 runtime-context 快照轮次（外部上下文 + 我们的动态段）。
+      await h.runStep('sess-1', 1, 1, [h.userMessage('发版流程有什么要求？')], true);
+      const rcs1 = runtimeMessages('sess-1');
+      assert.equal(rcs1.length, 1, '应恰好有一条宿主 runtime-context 快照');
+      assert.ok(contractMessageText(rcs1[0]!).includes('【工作准则】'), '快照里要有准则本段');
+      assert.ok(contractMessageText(rcs1[0]!).includes('发版前必须跑完整测试'), '快照里要有准则正文');
+      assert.equal(countRule('sess-1'), 1, '同一轮同一准则只出现一次');
+      const ids1 = h.messages('sess-1').map((m) => m.id);
+      assert.equal(new Set(ids1).size, ids1.length, '消息 id 不能重复');
+      assert.equal(h.messages('sess-1').filter((m) => m.source.kind === 'user').length, 1, '用户消息保持原样');
+
+      // 同一轮第 2 步（没有新输入）：动态段没变 → 宿主不重复物化快照。
+      const before = h.messages('sess-1').length;
+      await h.runStep('sess-1', 1, 2, []);
+      assert.equal(h.messages('sess-1').length, before, '内容没变不应重复追加快照');
+      assert.equal(runtimeMessages('sess-1').length, 1);
+
+      // 下一轮：外部上下文变了 → 宿主必须重新物化快照；我们的准则正文必须在新快照里。
+      external.text = '工作目录 B';
+      await h.runStep('sess-1', 2, 1, [h.userMessage('换一个话题：整理相片素材')]);
+      const rcs2 = runtimeMessages('sess-1');
+      assert.equal(rcs2.length, 2, '上下文变化后宿主应产生第二份快照');
+      assert.ok(contractMessageText(rcs2[1]!).includes('【工作准则】'), '新快照里仍必须有准则');
+      assert.ok(contractMessageText(rcs2[1]!).includes('工作目录 B'), '宿主其它动态上下文也在同一份快照里');
+      assert.equal(countRule('sess-1'), 2, '两份快照各出现一次，没有重复注入');
+      const ids2 = h.messages('sess-1').map((m) => m.id);
+      assert.equal(new Set(ids2).size, ids2.length, '跨轮消息 id 不能重复');
+      assert.ok(new Set(rcs2.map((m) => m.id)).size === 2, '每份快照有独立 id');
+
+      // 「下一轮请求」看到的全部文本里准则仍在（快照是 history 的一部分）。
+      const nextRequestText = h.messages('sess-1').map(contractMessageText).join('\n');
+      assert.ok(nextRequestText.includes('发版前必须跑完整测试'));
+
+      // /injected 面板同源：显示的 noteText 就是 provider 交给宿主的动态段。
+      const injected = await h.callRoute('/cognition-engine/injected');
+      assert.equal(injected.status, 200);
+      assert.ok(String(injected.json.noteText).includes('【工作准则】'), '/injected 应显示实际注入的动态段');
+      assert.ok(contractMessageText(rcs2[1]!).includes(String(injected.json.noteText)), '面板文本应和宿主快照同源');
+    } finally {
+      h.teardown();
+    }
+  });
+
+  await test('P0 纯渲染：反复装配//state 轮询不改状态；只有 enter 提交才记账（turn 取 payload）', async () => {
+    const h = buildHostContractHarness({
+      name: 'purity',
+      playbookEntries: [
+        makeActiveRule(),
+        makeActiveRule({
+          id: 'ctxt-00002',
+          content: '弱准则试运行：每次发版都要留 release notes',
+          tentative: true,
+          usage: { appliedGood: 0, appliedBad: 0, userCorrected: 0, implicitOk: TENTATIVE_UPLIFT_IMPLICIT },
+        }),
+      ],
+    });
+    try {
+      const fileBefore = readFileSync(h.playbookFile, 'utf8');
+      for (let i = 0; i < 30; i += 1) {
+        h.assemble();
+        for (const def of h.contexts) {
+          if (typeof def.text === 'function') (def.text as () => string)();
+        }
+        for (const def of h.sections) {
+          if (typeof def.text === 'function') (def.text as () => string)();
+        }
+        const state = await h.callRoute('/cognition-engine/state');
+        assert.equal(state.status, 200);
+        const panel = await h.callRoute('/cognition-engine/injected');
+        assert.equal(panel.status, 200);
+      }
+      await settleAsyncWrites();
+      assert.equal(readFileSync(h.playbookFile, 'utf8'), fileBefore, '轮询/装配不能改准则本（不得 markInjected/promote）');
+      const untouched = JSON.parse(readFileSync(h.playbookFile, 'utf8')) as { entries: Array<Record<string, unknown>> };
+      assert.equal(untouched.entries[0]!.lastInjectedTurn, undefined, '没进模型之前不能记「已注入」');
+      assert.equal(untouched.entries[1]!.tentative, true, '轮询不能把弱准则升正');
+
+      // 真的 enter：commit 用 payload.turn（5）记账，不依赖 turn/start（本仿真没发过）。
+      await h.runStep('sess-p', 5, 1, [h.userMessage('发版前要跑测试吗？')]);
+      await settleAsyncWrites();
+      const after = JSON.parse(readFileSync(h.playbookFile, 'utf8')) as { entries: Array<Record<string, unknown>> };
+      assert.equal(after.entries[0]!.lastInjectedTurn, 5, '提交点记录的轮次应来自 payload.turn');
+      assert.equal(after.entries[1]!.tentative, undefined, '提交后弱准则应已升正');
+
+      // 无效轮次不记账。
+      const beforeInvalid = readFileSync(h.playbookFile, 'utf8');
+      await h.runStep('sess-p', -1, 1, [h.userMessage('无效轮次')]);
+      await settleAsyncWrites();
+      assert.equal(readFileSync(h.playbookFile, 'utf8'), beforeInvalid, '无效轮次不能记账');
+    } finally {
+      h.teardown();
+    }
+  });
+
+  await test('P0 关闭注入：injectMemory=false 时 /injected 不能显示已注入', async () => {
+    const h = buildHostContractHarness({
+      name: 'inject-off',
+      playbookEntries: [makeActiveRule()],
+      config: { injectMemory: false },
+    });
+    try {
+      assert.equal(h.contexts.length, 0, 'injectMemory=false 不应注册动态上下文');
+      const panel = await h.callRoute('/cognition-engine/injected');
+      assert.equal(panel.status, 200);
+      assert.equal(panel.json.source, 'none');
+      assert.equal(panel.json.chars, 0);
+      assert.equal(panel.json.noteText, '');
+    } finally {
+      h.teardown();
+    }
+  });
+
+  await test('[回归] 硬违规提醒只注入一次：纯渲染不消费，enter 提交才真正注入', async () => {
+    // 以前靠读源码字符串断言「取了快照就清空」；现在改成宿主契约行为测试：
+    // 渲染纯读 → 轮询 20 次也不消费 → enter 提交时冻进快照（注入一次）→ 之后消失。
+    const h = buildHostContractHarness({
+      name: 'hard-violation',
+      playbookEntries: [makeActiveRule()],
+      config: { autoFeedback: true },
+    });
+    try {
+      const session = { id: 'sess-hard', header: {} };
+      h.emit('session/event', session, { type: 'turn/start', data: { turn: 1 } });
+      h.emit('session/event', session, {
+        type: 'assistant/message',
+        data: { turn: 1, message: { content: [{ type: 'text', text: '已经执行完了。' }] } },
+      });
+      h.emit('session/event', session, {
+        type: 'tool/call',
+        data: { callId: 'c1', name: 'pwsh', arguments: '{"command":"git push origin main"}' },
+      });
+      h.emit('session/event', session, { type: 'turn/end', data: { turn: 1 } });
+
+      const notice = '【上一轮违反了人格边界】';
+      assert.ok(h.contextText().includes(notice), 'turn/end 的硬违规应出现在下一轮动态段');
+      for (let i = 0; i < 20; i += 1) {
+        h.assemble();
+        assert.ok(h.contextText().includes(notice), '轮询后提醒还在');
+        await h.callRoute('/cognition-engine/state');
+        await h.callRoute('/cognition-engine/injected');
+      }
+      assert.ok(h.contextText().includes(notice), '读多少次都不该消费提醒');
+
+      await h.runStep('sess-hard', 2, 1, [h.userMessage('继续处理发版')]);
+      const rcs = h.messages('sess-hard').filter((m) => m.source.kind === 'runtime-context');
+      assert.ok(rcs.length >= 1, '应物化 runtime-context 快照');
+      assert.ok(contractMessageText(rcs.at(-1)!).includes(notice), '提交后的第一份快照必须带上提醒（真的注入一次）');
+      await h.runStep('sess-hard', 2, 2, []);
+      const rcs2 = h.messages('sess-hard').filter((m) => m.source.kind === 'runtime-context');
+      const notices = rcs2.reduce((n, m) => n + countOccurrences(contractMessageText(m), notice), 0);
+      assert.equal(notices, 1, '整个会话里提醒只注入一次');
+      assert.ok(!contractMessageText(rcs2.at(-1)!).includes(notice), '下一步的新快照不再带提醒');
+      assert.ok(!h.contextText().includes(notice), '提交并进入下一步后实时渲染不再带提醒');
+    } finally {
+      h.teardown();
+    }
+  });
 
   console.log('');
 

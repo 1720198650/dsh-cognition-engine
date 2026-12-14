@@ -692,6 +692,19 @@ export class TurnFeedbackTracker {
     cur.text += text;
   }
 
+  /**
+   * pre-step 的显式提交点拿到**本轮真实注入快照**后，用它修正当前轮槽。
+   * beginTurn 时还没有当轮用户消息，`injection()` 钩子只能给近似值；
+   * 不修正的话，本轮落盘的 ruleIds 会是上一轮文本算出来的那批。
+   */
+  setCurrentInjection(sessionId: string, turn: number, ruleIds: string[], chars: number): boolean {
+    const cur = this.current.get(sessionId);
+    if (cur === undefined || cur.turn !== turn) return false;
+    cur.ruleIds = [...ruleIds];
+    cur.chars = chars;
+    return true;
+  }
+
   /** 宿主结束一轮：给上一轮打分，并把这一轮落盘等下一轮打。 */
   endTurn(sessionId: string): void {
     const cur = this.current.get(sessionId);
@@ -735,5 +748,4 @@ export class TurnFeedbackTracker {
     return cur === undefined ? undefined : { turn: cur.turn, ruleIds: [...cur.ruleIds], chars: cur.chars };
   }
 }
-
 
