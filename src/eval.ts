@@ -372,7 +372,7 @@ function checkPackaging(): PackCheck[] {
 /* ---------------- 兼容性自检 ---------------- */
 
 /** 模拟三类真实冲突：工具重名、没有 webServer、没有事件与 effect 能力。 */
-function checkCompatibility(): PackCheck[] {
+function checkCompatibility(expectedTools: number): PackCheck[] {
   const checks: PackCheck[] = [];
   const tasks = join(SCRATCH, 'compat-tasks.json');
   const state = join(SCRATCH, 'compat-state.json');
@@ -398,8 +398,8 @@ function checkCompatibility(): PackCheck[] {
   }
   checks.push({
     name: '单个工具重名不会拖垮插件',
-    ok: !threw && registered.length === 6,
-    detail: `已注册 ${registered.length}/6 个其余工具`,
+    ok: !threw && registered.length === expectedTools - 1 && !registered.includes('cognition_state'),
+    detail: `已注册 ${registered.length}/${expectedTools - 1} 个其余工具（总数 ${expectedTools}）`,
   });
 
   // 2) 宿主没有 webServer：不能抛错
@@ -463,6 +463,10 @@ function checkCompatibility(): PackCheck[] {
                 promptAttempts += 1;
                 throw new Error('duplicate section name');
               },
+              context: () => {
+                promptAttempts += 1;
+                throw new Error('duplicate context name');
+              },
             };
           }
           return undefined;
@@ -476,8 +480,8 @@ function checkCompatibility(): PackCheck[] {
     threwPrompt = true;
   }
   checks.push({
-    name: '系统提示段注册失败时不拖垮插件',
-    ok: !threwPrompt && promptAttempts === 1,
+    name: '系统提示段/动态上下文注册失败时不拖垮插件',
+    ok: !threwPrompt && promptAttempts === 3,
     detail: `尝试注册 ${promptAttempts} 次`,
   });
 
@@ -515,7 +519,8 @@ function checkCompatibility(): PackCheck[] {
       'utf8',
     );
 
-    let captured: (() => string) | undefined;
+    const capturedSections: Array<() => string> = [];
+    const capturedContexts: Array<() => string> = [];
     let applied = true;
     try {
       const dispose = apply(
@@ -525,7 +530,11 @@ function checkCompatibility(): PackCheck[] {
             if (key === 'systemPrompt') {
               return {
                 section: (options: { text: () => string }) => {
-                  captured = options.text;
+                  capturedSections.push(options.text);
+                  return () => {};
+                },
+                context: (options: { text: () => string }) => {
+                  capturedContexts.push(options.text);
                   return () => {};
                 },
               };
@@ -541,17 +550,20 @@ function checkCompatibility(): PackCheck[] {
       applied = false;
     }
 
-    const injected = typeof captured === 'function' ? captured() : '';
+    // 0.3 的注入分两处：稳定段走 section，动态段（准则本）走 context。
+    // 两处都要读——旧探针只保存最后一个 section 的 text（人格段），已过期。
+    const injected = [...capturedSections, ...capturedContexts].map((text) => text()).join('\n');
     checks.push({
       name: '准则非空时注入准则本（不是记忆摘要）',
-      ok: applied && injected.includes('【工作准则】') && injected.includes('ctxt-00001'),
+      ok: applied && injected.includes('【工作准则') && injected.includes('ctxt-00001'),
       detail: applied ? '注入 ' + injected.length + ' 字符：' + injected.slice(0, 40) + '…' : 'apply 抛错',
     });
 
     // 准则本为空时必须回退，不能注入空串占位
     const emptyPlaybook = join(SCRATCH, 'compat-inject-empty.json');
     writeFileSync(emptyPlaybook, JSON.stringify({ version: 1, revision: 0, updatedAt: 0, entries: [] }), 'utf8');
-    let capturedEmpty: (() => string) | undefined;
+    const capturedEmptySections: Array<() => string> = [];
+    const capturedEmptyContexts: Array<() => string> = [];
     try {
       const dispose = apply(
         {
@@ -560,7 +572,11 @@ function checkCompatibility(): PackCheck[] {
             if (key === 'systemPrompt') {
               return {
                 section: (options: { text: () => string }) => {
-                  capturedEmpty = options.text;
+                  capturedEmptySections.push(options.text);
+                  return () => {};
+                },
+                context: (options: { text: () => string }) => {
+                  capturedEmptyContexts.push(options.text);
                   return () => {};
                 },
               };
@@ -575,10 +591,10 @@ function checkCompatibility(): PackCheck[] {
     } catch {
       /* 已由上一条覆盖 */
     }
-    const fallbackText = typeof capturedEmpty === 'function' ? capturedEmpty() : 'x';
+    const fallbackText = [...capturedEmptySections, ...capturedEmptyContexts].map((text) => text()).join('\n');
     checks.push({
       name: '准则本为空时回退且不注入空占位',
-      ok: typeof fallbackText === 'string' && !fallbackText.includes('【工作准则】'),
+      ok: typeof fallbackText === 'string' && !fallbackText.includes('【工作准则'),
       detail: fallbackText.length === 0 ? '空串（回退到无注入）' : fallbackText.slice(0, 30) + '…',
     });
 
@@ -706,7 +722,7 @@ for (const check of packaging) {
   console.log(`  ${check.ok ? '✓' : '✗'} ${check.name}${check.ok || check.detail === undefined ? '' : `（${check.detail}）`}`);
 }
 
-const compatibility = checkCompatibility();
+const compatibility = checkCompatibility(cost.schemas.length);
 console.log('\n兼容性');
 for (const check of compatibility) {
   console.log(`  ${check.ok ? '✓' : '✗'} ${check.name}${check.ok || check.detail === undefined ? '' : `（${check.detail}）`}`);

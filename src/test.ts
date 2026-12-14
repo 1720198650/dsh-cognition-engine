@@ -90,7 +90,7 @@ import { WikiStore, buildWiki } from './wiki.ts';
 import { CandidateInbox } from './inbox.ts';
 import { SourceStore } from './sources.ts';
 import { SourceLibrary, chunkText, isPathOnlyBlock, scoreQuery } from './source_library.ts';
-import { DEFAULT_POLICY, FetchThrottle, WhitelistStore, checkUrl, parseRobots } from './web_fetch.ts';
+import { DEFAULT_POLICY, FetchThrottle, WhitelistStore, checkUrl, fetchOnce, isPrivateAddress, parseRobots } from './web_fetch.ts';
 import { LearningQueue, candidatesFromPoints, checkAnchor } from './learning.ts';
 import { buildSearchQueries, pickSources } from './autolearn.ts';
 import { RevisionLog, markAuto, revisionBadge, shouldAutoRevise, unmarkAuto } from './autorevise.ts';
@@ -7589,42 +7589,45 @@ await test('recordScan：同一条反复扫到时分数真的降下来（实数�
     rmSync(file, { force: true });
   });
 
-  await test('[数据现实] 当前库里「确认后没再纠正」的对例是 0 条（如实记录）', () => {
-    // 这不是缺陷，是数据现实：confirmation 只有 7 条，且之后都又被纠正了。
-    // 所以对比证据机制现在不会触发。写进测试是为了以后别误以为它「在跑」。
-    const file = process.env.USERPROFILE + '/.dsh/cognition-engine/cognition-injection.jsonl';
+  await test('[数据现实] 「确认后没再纠正」的对例统计：固定合成 fixture（不读用户目录）', () => {
+    // 旧版读 %USERPROFILE%/.dsh/cognition-engine 真实库（文件不在就 return，算静默通过）。
+    // 现在用合成 JSONL：断言是确定的，也不会依赖/泄露个人记忆。
+    const file = join(TEST_TMP, 'synthetic-injection.jsonl');
+    writeFileSync(
+      file,
+      [
+        { sessionId: 's1', turn: 1, feedback: 'confirmation' },
+        { sessionId: 's1', turn: 2, feedback: 'correction' },
+        { sessionId: 's1', turn: 3, feedback: 'confirmation' },
+        { sessionId: 's2', turn: 1, feedback: 'confirmation' },
+        { sessionId: 's2', turn: 2, feedback: 'neutral' },
+      ]
+        .map((r) => JSON.stringify({ v: 2, at: 1, ruleIds: [], chars: 0, ...r }))
+        .join('\n') + '\n',
+    );
+    const rows: Array<{ sessionId: string; turn: number; feedback?: string }> = [];
+    for (const line of readFileSync(file, 'utf8').split(String.fromCharCode(10))) {
+      const t = line.trim();
+      if (t.length === 0) continue;
+      const r = JSON.parse(t) as { sessionId?: string; turn?: number; feedback?: string };
+      if (typeof r.sessionId === 'string' && typeof r.turn === 'number') rows.push(r as never);
+    }
+    const bySession = new Map<string, typeof rows>();
+    for (const r of rows) {
+      const arr = bySession.get(r.sessionId) ?? [];
+      arr.push(r);
+      bySession.set(r.sessionId, arr);
+    }
     let usable = 0;
     let total = 0;
-    try {
-      const rows: Array<{ sessionId: string; turn: number; feedback?: string }> = [];
-      for (const line of readFileSync(file, 'utf8').split(String.fromCharCode(10))) {
-        const t = line.trim();
-        if (t.length === 0) continue;
-        try {
-          const r = JSON.parse(t) as { sessionId?: string; turn?: number; feedback?: string };
-          if (typeof r.sessionId === 'string' && typeof r.turn === 'number') rows.push(r as never);
-        } catch {
-          /* skip */
-        }
-      }
-      const bySession = new Map<string, typeof rows>();
-      for (const r of rows) {
-        const arr = bySession.get(r.sessionId) ?? [];
-        arr.push(r);
-        bySession.set(r.sessionId, arr);
-      }
-      for (const arr of bySession.values()) {
-        const confs = arr.filter((x) => x.feedback === 'confirmation');
-        const corrs = arr.filter((x) => x.feedback === 'correction');
-        total += confs.length;
-        for (const cf of confs) if (!corrs.some((x) => x.turn > cf.turn)) usable += 1;
-      }
-    } catch {
-      /* 文件不在就跳过 */
+    for (const arr of bySession.values()) {
+      const confs = arr.filter((x) => x.feedback === 'confirmation');
+      const corrs = arr.filter((x) => x.feedback === 'correction');
+      total += confs.length;
+      for (const cf of confs) if (!corrs.some((x) => x.turn > cf.turn)) usable += 1;
     }
-    // 只记录，不强制断言具体数字（数据会变），但要能看出机制现在没数据可用
-    console.log('    [实测] confirmation ' + total + ' 条，其中之后没再被纠正的 ' + usable + ' 条');
-    assert.ok(usable <= total, '可用数不可能超过总数');
+    assert.equal(total, 3, 'fixture 有 3 条 confirmation');
+    assert.equal(usable, 2, '其中 2 条之后没再被纠正（s1#3、s2#1）');
   });
 
   /* ---------------------------------------------------------------- */
@@ -7743,27 +7746,32 @@ await test('recordScan：同一条反复扫到时分数真的降下来（实数�
     rmSync(file, { force: true });
   });
 
-  await test('[现状记录] 真实库里 eligible 只有 4 条，全覆盖，本机制当前不触发', () => {
-    // 这条测试是「防止把不存在的病当病治」的锚。
-    // 2026-11-28 我误判成死锁，实际是统计口径错——把 rejected/pending/tentative
-    // 都算成「应该注入」了。真正 eligible 的准则正好装得下。
-    const file = process.env.USERPROFILE + '/.dsh/cognition-engine/cognition-playbook.json';
-    const store = new PlaybookStore({ filePath: file });
-    try {
-      store.loadSync();
-    } catch {
-      return;
+  await test('[现状记录] 4 条 eligible 准则能被 renderDetailed 全覆盖（合成 fixture）', () => {
+    // 旧版读真实 cognition-playbook.json，文件不在就 return。这里改成固定合成 4 条：
+    // 断言「eligible 4 条全部进正文」——防止把「装得下」的现状误判成死锁。
+    const file = join(TEST_TMP, 'mage-eligible-fixture.json');
+    rmSync(file, { force: true });
+    const store = new PlaybookStore({ filePath: file, maxChars: 700 });
+    for (const content of [
+      '发版流程：功能上线前要跑卸载验证和兼容性检查，不能直接推',
+      '文档整理：每张照片一行，标题行与内容行一一对应不要合并',
+      '数据库：插件必须零外部依赖，记忆只存纯 JSON 文件',
+      '电缆封堵：按电缆挂牌编号分组，没有清单就先向用户索取',
+    ]) {
+      store.addManual({ content, section: '约定' });
     }
-    const all = store.all();
-    if (all.length === 0) return;
-    const eligible = all.filter(
-      (e) => e.status === 'active' && e.tentative !== true && e.evidence?.status !== 'orphaned',
-    );
+    const eligible = store
+      .all()
+      .filter((e) => e.status === 'active' && e.tentative !== true && e.evidence?.status !== 'orphaned');
+    assert.equal(eligible.length, 4);
     const r = store.renderDetailed(Date.now(), undefined, undefined, undefined, undefined);
-    const covered = eligible.every((e) => r.ruleIds.includes(e.id));
-    console.log('    [实测] eligible=' + eligible.length + ' 注入=' + r.ruleIds.length + ' 全覆盖=' + covered);
-    // 不硬断言 covered===true（数据会变），但要求两者关系可解释
-    assert.ok(r.ruleIds.length <= Math.max(eligible.length, 4), '注入数不该超过 eligible 数');
+    assert.equal(
+      eligible.every((e) => r.ruleIds.includes(e.id)),
+      true,
+      'eligible 4 条应全部被 renderDetailed 展开',
+    );
+    assert.ok(r.ruleIds.length <= eligible.length, '注入数不该超过 eligible 数');
+    rmSync(file, { force: true });
   });
 
   /* ---------------------------------------------------------------- */
@@ -8498,30 +8506,28 @@ await test('recordScan：同一条反复扫到时分数真的降下来（实数�
     }
   });
 
-  await test('[数据回放] 真实 correction 记录：过滤后应剩 13 条左右', () => {
-    const file = process.env.USERPROFILE + '/.dsh/cognition-engine/cognition-corrections.jsonl';
-    let rows: Array<{ text: string }> = [];
-    try {
-      for (const line of readFileSync(file, 'utf8').split(String.fromCharCode(10))) {
-        const t = line.trim();
-        if (t.length === 0) continue;
-        try {
-          const r = JSON.parse(t) as { text?: string };
-          if (typeof r.text === 'string' && r.text.length > 0) rows.push({ text: r.text });
-        } catch {
-          /* skip */
-        }
-      }
-    } catch {
-      return; // 文件不在就跳过
-    }
-    if (rows.length === 0) return;
-    const kept = rows.filter((r) => !isRuntimeContext(r.text));
-    const noiseRate = 1 - kept.length / rows.length;
-    console.log('    [实测] ' + rows.length + ' 条 → 过滤后 ' + kept.length + ' 条（噪声 ' + (noiseRate * 100).toFixed(0) + '%）');
-    // 只要求「大部分被过滤掉」，不钉死具体数字（数据会变）
+  await test('[数据回放] 合成 correction 记录：运行时注入噪声过滤后应滤掉多数（不读用户目录）', () => {
+    // 旧版读真实 cognition-corrections.jsonl、文件不在就 return。改成固定合成样本：
+    const file = join(TEST_TMP, 'synthetic-corrections.jsonl');
+    const rows: Array<{ text: string }> = [
+      { text: '【工作准则·索引】旧注入块' },
+      { text: '<system-reminder>运行时上下文</system-reminder>' },
+      { text: 'Background subagent x finished' },
+      { text: 'Instructions from: AGENTS.md' },
+      { text: '不对，你搞错了' },
+      { text: '把照片整理成照片文档' },
+    ];
+    writeFileSync(file, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+    const parsed = readFileSync(file, 'utf8')
+      .split(String.fromCharCode(10))
+      .filter((line) => line.trim().length > 0)
+      .map((line) => JSON.parse(line) as { text: string });
+    const kept = parsed.filter((r) => !isRuntimeContext(r.text));
+    const noiseRate = 1 - kept.length / parsed.length;
+    assert.equal(parsed.length, 6);
+    assert.equal(kept.length, 2, '4 条注入噪声应被滤掉，2 条真实用户纠正保留');
     assert.ok(noiseRate >= 0.5, '噪声率应 >=50%，实际 ' + (noiseRate * 100).toFixed(0) + '%');
-    assert.ok(kept.length > 0, '不能把所有记录都过滤掉');
+    rmSync(file, { force: true });
   });
   /* ---------------------------------------------------------------- */
   section('[117] FEED-04：三层知识的转化规则');
@@ -8637,16 +8643,30 @@ await test('recordScan：同一条反复扫到时分数真的降下来（实数�
     assert.equal(v.kind, 'not-conflict', '两条都在禁止做法，不是结论相反——实际 ' + v.kind);
   });
 
-  await test('[数据回放] 真实 238 条记忆：从 221 处降到 1 处以内', () => {
-    const file = process.env.USERPROFILE + '/.dsh/cognition-engine/cognition-state.json';
+  await test('[数据回放] 合成 2 条同主题记忆：judgeConflict 不误报（1 对，需人裁决 0）', () => {
+    // 旧版读真实 cognition-state.json（238 条）/ 文件不在就 return。改成固定合成 fixture：
+    const file = join(TEST_TMP, 'synthetic-conflict-state.json');
+    writeFileSync(
+      file,
+      JSON.stringify({
+        facts: [
+          {
+            subject: '资料:故障排查',
+            content: '防夹等安全装置异常时必须停用或封控相关区域，不能为维持运行而短接或屏蔽。',
+            source: 'user', validFrom: 1, hash: 'h1', supersededAt: null,
+          },
+          {
+            subject: '资料:故障排查',
+            content: '排查电动门故障应先保障安全，再按电源、控制、限位、轨道、门体和安全装置的顺序判断，不能直接更换电机。',
+            source: 'user', validFrom: 2, hash: 'h2', supersededAt: null,
+          },
+        ],
+      }),
+    );
     let facts: Array<Record<string, unknown>> = [];
-    try {
-      const j = JSON.parse(readFileSync(file, 'utf8')) as { facts?: Array<Record<string, unknown>> };
-      facts = j.facts ?? [];
-    } catch {
-      return; // 文件不在就跳过
-    }
-    if (facts.length === 0) return;
+    const j = JSON.parse(readFileSync(file, 'utf8')) as { facts?: Array<Record<string, unknown>> };
+    facts = j.facts ?? [];
+    assert.equal(facts.length, 2);
 
     const live = facts.filter(
       (f) => f['deletedAt'] === undefined && f['supersededAt'] === null && f['archived'] !== true,
@@ -8692,8 +8712,10 @@ await test('recordScan：同一条反复扫到时分数真的降下来（实数�
     console.log(
       '    [实测] ' + totalPairs + ' 对同主题 → 需人裁决 ' + askHuman + ' 处（' + (rate * 100).toFixed(1) + '%）',
     );
-    // 旧判据下几乎全部命中（221 处）；新判据应该只剩极少数
+    assert.equal(totalPairs, 1, '两条同主题记忆恰好 1 对');
+    assert.equal(askHuman, 0, '这两条都是禁止同类做法，不该误判为需要人裁决');
     assert.ok(rate < 0.05, '需要人裁决的比例应 <5%，实际 ' + (rate * 100).toFixed(1) + '%');
+    rmSync(file, { force: true });
   });
 
   await test('extractNumbers 能抓数值+单位', () => {
@@ -12089,6 +12111,8 @@ await test('recallEpisodesForWork：空查询 → 空；预算与条数上限', 
     const contextDefs: ContextDef[] = [];
     const listeners = new Map<string, Array<(...args: any[]) => unknown>>();
     const routes: Array<{ path: string; handler: (request: any, response: any) => unknown }> = [];
+    const routePaths = new Set<string>();
+    const toolDefs: any[] = [];
     const logs: string[] = [];
     const evaluate = (def: { text: unknown }): string =>
       typeof def.text === 'function' ? String((def.text as () => string)()) : String(def.text ?? '');
@@ -12128,12 +12152,26 @@ await test('recallEpisodesForWork：空查询 → 空；预算与条数上限', 
     const ctx = {
       get(key: string): unknown {
         if (key === 'systemPrompt') return systemPrompt;
-        if (key === 'tools') return { register: () => () => {} };
+        if (key === 'tools') {
+          return {
+            register: (definition: any) => {
+              toolDefs.push(definition);
+              return () => {};
+            },
+          };
+        }
         if (key === 'webServer') {
           return {
             register: (definition: { path: string; handler: (request: any, response: any) => unknown }) => {
+              // 与 DSH 0.3 dsh-host-webserver register() 同一条规则：重复 (kind,path) 抛错。
+              if (routePaths.has(definition.path)) throw new Error(`webserver: duplicate exact route "${definition.path}"`);
+              routePaths.add(definition.path);
               routes.push(definition);
-              return () => {};
+              return () => {
+                const i = routes.indexOf(definition);
+                if (i >= 0) routes.splice(i, 1);
+                routePaths.delete(definition.path);
+              };
             },
           };
         }
@@ -12316,6 +12354,13 @@ await test('recallEpisodesForWork：空查询 → 空；预算与条数上限', 
       if (previousDataDir === undefined) delete process.env.DSH_COGNITION_DATA_DIR;
       else process.env.DSH_COGNITION_DATA_DIR = previousDataDir;
     };
+    const disposeOnly = (): void => {
+      try {
+        if (typeof dispose === 'function') (dispose as () => void)();
+      } catch {
+        /* 忽略 */
+      }
+    };
 
     return {
       dir,
@@ -12335,6 +12380,10 @@ await test('recallEpisodesForWork：空查询 → 空；预算与条数上限', 
       messages: (sessionId: string): ContractMsg[] => stateOf(sessionId).messages,
       contexts: contextDefs,
       sections: sectionDefs,
+      tools: toolDefs,
+      routes,
+      listenerCount: (event: string): number => (listeners.get(event) ?? []).length,
+      disposeOnly,
       ids: { next: nextId },
     };
   };
@@ -12524,6 +12573,272 @@ await test('recallEpisodesForWork：空查询 → 空；预算与条数上限', 
       assert.ok(!h.contextText().includes(notice), '提交并进入下一步后实时渲染不再带提醒');
     } finally {
       h.teardown();
+    }
+  });
+
+  section('[151] P1 安全：白名单抓取逐跳 + DNS 解析校验（SSRF）');
+
+  await test('SSRF：isPrivateAddress 覆盖 IPv4/IPv6 内网与映射写法；白名单挡不住内网字面量', () => {
+    for (const addr of [
+      '127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.255', '192.168.1.5', '169.254.169.254',
+      '100.64.0.1', '0.0.0.0', '::1', '::', 'fc00::1', 'fd12:3456::1', 'fe80::1', '::ffff:127.0.0.1',
+      '::ffff:7f00:1', '::127.0.0.1', '64:ff9b::a9fe:a9fe', '2002:7f00:1::', '[::1]',
+    ]) {
+      assert.equal(isPrivateAddress(addr), true, '应判为内网：' + addr);
+    }
+    for (const addr of ['8.8.8.8', '93.184.216.34', '2606:4700:4700::1111', '2001:4860:4860::8888']) {
+      assert.equal(isPrivateAddress(addr), false, '公网地址不该误杀：' + addr);
+    }
+    const base = { ...DEFAULT_POLICY, hosts: ['example.com'] };
+    for (const raw of [
+      'http://[::1]/x', 'http://[::ffff:127.0.0.1]/x', 'http://[fe80::1]/x', 'http://[fd00::1]/x',
+      'http://169.254.169.254/latest/meta-data/',
+    ]) {
+      const literal = new URL(raw).hostname.toLowerCase();
+      const withList = { ...base, hosts: [...base.hosts, literal] };
+      assert.equal(checkUrl(raw, withList).ok, false, '就算写进白名单也不能放行内网：' + raw);
+    }
+    assert.equal(checkUrl('https://example.com.evil.com/x', base).ok, false, '子域后缀绕过');
+    assert.equal(checkUrl('https://evil-example.com/x', base).ok, false);
+    assert.equal(checkUrl('https://example.com@evil.com/x', base).ok, false, 'userinfo 混淆');
+  });
+
+  await test('SSRF：重定向逐跳校验，302 到 localhost/私网/元数据/白名单外/非 http 都拒绝', async () => {
+    const policy = { ...DEFAULT_POLICY, hosts: ['example.com'], allowLoopback: false, timeoutMs: 5000 };
+    const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
+    const targets = [
+      'http://127.0.0.1/secret', 'http://localhost/admin', 'http://10.0.0.8/internal',
+      'http://169.254.169.254/latest/meta-data', 'http://[::1]/x', 'http://[::ffff:127.0.0.1]/x',
+      'https://evil.com/steal', 'file:///etc/passwd',
+    ];
+    for (const target of targets) {
+      let calls = 0;
+      const fakeFetch = (async () => {
+        calls += 1;
+        return new Response(null, { status: 302, headers: { location: target } });
+      }) as unknown as typeof fetch;
+      const result = await fetchOnce('https://example.com/start', policy, { lookup: publicLookup, fetch: fakeFetch });
+      assert.equal(result.ok, false, '必须拒绝跳转：' + target);
+      assert.equal(calls, 1, '被拒的落点不能真的发出请求：' + target);
+    }
+  });
+
+  await test('SSRF：DNS 落点校验、跳数上限、白名单内逐跳允许', async () => {
+    const policy = { ...DEFAULT_POLICY, hosts: ['example.com'], allowLoopback: false, timeoutMs: 5000, maxRedirects: 2 };
+    let calls = 0;
+    const fakeFetch = (async () => {
+      calls += 1;
+      return new Response('x', { status: 200, headers: { 'content-type': 'text/html' } });
+    }) as unknown as typeof fetch;
+    for (const addr of ['127.0.0.1', '10.0.0.8', '::1', '::ffff:7f00:1', '169.254.169.254']) {
+      const result = await fetchOnce('https://example.com/a', policy, {
+        lookup: async () => [{ address: addr, family: addr.includes('.') ? 4 : 6 }],
+        fetch: fakeFetch,
+      });
+      assert.equal(result.ok, false, 'DNS 解析到 ' + addr + ' 必须拒');
+      assert.match(String(result.reason), /内网|本机/);
+    }
+    assert.equal(calls, 0, '解析到内网时不能真的发请求');
+
+    const seenHosts: string[] = [];
+    let n = 0;
+    const redirecting = (async () => {
+      n += 1;
+      if (n === 1) return new Response(null, { status: 302, headers: { location: 'https://sub.example.com/next' } });
+      if (n === 2) return new Response(null, { status: 301, headers: { location: '/final' } });
+      return new Response('<html>ok</html>', { status: 200, headers: { 'content-type': 'text/html' } });
+    }) as unknown as typeof fetch;
+    const okRes = await fetchOnce('https://example.com/start', policy, {
+      lookup: async (host: string) => {
+        seenHosts.push(host);
+        return [{ address: '93.184.216.34', family: 4 }];
+      },
+      fetch: redirecting,
+    });
+    assert.equal(okRes.ok, true, '白名单内跳转应允许：' + okRes.reason);
+    assert.equal(okRes.finalUrl, 'https://sub.example.com/final');
+    assert.deepEqual(seenHosts, ['example.com', 'sub.example.com', 'sub.example.com'], '每一跳都要重新查 DNS');
+
+    let hops = 0;
+    const loopFetch = (async () => {
+      hops += 1;
+      return new Response(null, { status: 302, headers: { location: 'https://example.com/again' } });
+    }) as unknown as typeof fetch;
+    const capped = await fetchOnce('https://example.com/start', policy, {
+      lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+      fetch: loopFetch,
+    });
+    assert.equal(capped.ok, false);
+    assert.match(String(capped.reason), /重定向次数超过上限/);
+    assert.equal(hops, 3, '最多抓 1 次 + 2 跳');
+  });
+
+  section('[152] P1 工具注册 / 清单 / README 一致');
+
+  await test('工具：运行时注册 11 个（含 clarify/source/web），manifest 与 README 同源', async () => {
+    const h = buildHostContractHarness({ name: 'tools', playbookEntries: [makeActiveRule()] });
+    try {
+      const names = h.tools.map((t: { name: string }) => t.name).sort();
+      const expected = [
+        'cognition_clarify', 'cognition_context', 'cognition_forget', 'cognition_recall', 'cognition_reflect',
+        'cognition_remember', 'cognition_skill', 'cognition_source', 'cognition_state', 'cognition_web',
+        'manage_long_task',
+      ].sort();
+      assert.deepEqual(names, expected, '运行时注册名集合不对：' + names.join(', '));
+      assert.ok(h.logs.some((line) => line.includes('已注册 11 个工具')), '启动日志要打印真实工具名');
+      for (const name of expected) assert.ok(h.logs.some((line) => line.includes(name)), '日志缺名字：' + name);
+
+      const manifest = JSON.parse(readFileSync('dsh-package.json', 'utf8').replace(/^\uFEFF/, '')) as {
+        plugin: { tools: string[] };
+      };
+      assert.deepEqual([...manifest.plugin.tools].sort(), names, 'dsh-package.json 的 tools 与运行时不一致');
+
+      const readme = readFileSync('README.md', 'utf8');
+      const heading = readme.indexOf('## 十一个工具');
+      assert.ok(heading >= 0, 'README 缺工具表标题');
+      const next = readme.indexOf('\n## ', heading + 1);
+      const table = readme.slice(heading, next < 0 ? undefined : next);
+      const readmeTools = [...table.matchAll(/^\| `([a-z_]+)` \|/gm)].map((m) => m[1]!).sort();
+      assert.deepEqual(readmeTools, names, 'README 工具表与运行时不一致');
+    } finally {
+      h.teardown();
+    }
+  });
+
+  section('[153] P1 路由去重 / 鉴权默认拒绝');
+
+  await test('路由：191 条注册无重复、无失败告警；/sources/list 合并后保留 stats+chain+limit；vision-probe 已删', async () => {
+    const h = buildHostContractHarness({ name: 'routes', playbookEntries: [makeActiveRule()] });
+    try {
+      const failed = h.logs.filter((line) => line.includes('路由') && line.includes('注册失败'));
+      assert.deepEqual(failed, [], '不应有路由注册失败：' + failed.slice(0, 3).join(' | '));
+      const paths = h.routes.map((r) => r.path);
+      assert.equal(new Set(paths).size, paths.length, '同名路由不能重复注册');
+      assert.equal(paths.length, 191, '有效路由数应为 191（实际 ' + paths.length + '）');
+      assert.ok(!paths.includes('/cognition-engine/vision-probe'), 'vision-probe 已删');
+      assert.ok(paths.includes('/cognition-engine/pet-window/config'), 'POST 写配置仍在');
+      assert.ok(paths.includes('/cognition-engine/pet-window/config/read'), 'GET 读配置拆到 /read');
+      const list = await h.callRoute('/cognition-engine/sources/list');
+      assert.equal(list.status, 200);
+      assert.ok(Array.isArray(list.json.items));
+      assert.ok(list.json.stats !== undefined, '合并后保留 stats（客户端在用）');
+      assert.ok(list.json.chain !== undefined, '合并后保留 hash chain');
+      assert.equal(typeof list.json.total, 'number');
+      assert.ok(h.logs.some((line) => line.includes('191 条 HTTP 路由已注册')), '启动日志应报实际注册数');
+    } finally {
+      h.teardown();
+    }
+  });
+
+  await test('鉴权：锁开启后除 /state 外全部路由无 token 返回 401；错 token 401、对 token 放行', async () => {
+    const h = buildHostContractHarness({
+      name: 'auth',
+      playbookEntries: [makeActiveRule()],
+      config: { lockToken: 'review-secret' },
+    });
+    try {
+      const bad: string[] = [];
+      for (const route of h.routes) {
+        let response = await h.callRoute(route.path, { method: 'GET' });
+        if (response.status === 405) response = await h.callRoute(route.path, { method: 'POST' });
+        if (route.path === '/cognition-engine/state') {
+          assert.equal(response.status, 200, '/state 是唯一公开的只读计数端点');
+        } else if (response.status !== 401) {
+          bad.push(route.path + ' -> ' + response.status);
+        }
+      }
+      assert.deepEqual(bad, [], '这些路由无 token 没返回 401：' + bad.slice(0, 12).join(' | '));
+
+      const wrong = await h.callRoute('/cognition-engine/gaps', { headers: { 'x-cognition-token': 'wrong-token' } });
+      assert.equal(wrong.status, 401);
+      const right = await h.callRoute('/cognition-engine/gaps', { headers: { 'x-cognition-token': 'review-secret' } });
+      assert.equal(right.status, 200);
+      const token = { 'x-cognition-token': 'review-secret' };
+      const probes: Array<[string, string]> = [
+        ['POST', '/cognition-engine/gaps/add?text=auth-probe'],
+        ['POST', '/cognition-engine/feedback?message=hello'],
+        ['POST', '/cognition-engine/persona/create?text=probe'],
+        ['POST', '/cognition-engine/cpe/freeze'],
+        ['POST', '/cognition-engine/budget/pause?reason=probe'],
+        ['POST', '/cognition-engine/agents-sync/apply'],
+        ['POST', '/cognition-engine/superagent/action?action=retry&id=x'],
+      ];
+      for (const [method, url] of probes) {
+        const pathOnly = url.split('?')[0]!;
+        const res = await h.callRoute(pathOnly, { method, url, headers: token, body: '{}' });
+        assert.notEqual(res.status, 401, '带对 token 不应 401：' + url);
+      }
+    } finally {
+      h.teardown();
+    }
+  });
+
+  section('[154] P1 事件接线：autoArchive / episodesEnabled 解耦 petLink');
+
+  await test('默认配置（petLink 关）：tools/result 监听存在，web_fetch 成功正文只归档一次', async () => {
+    const h = buildHostContractHarness({ name: 'events-archive', playbookEntries: [makeActiveRule()] });
+    try {
+      assert.equal(h.listenerCount('tools/result'), 1, '默认 autoArchive 应挂 1 个 tools/result 监听');
+      const longText = '网页正文内容。'.repeat(80);
+      const exec = { name: 'web_fetch', agent: { id: 's-arc' }, arguments: { url: 'https://example.com/article' } };
+      const result = { isError: false, value: { content: longText, title: 'Example' } };
+      h.emit('tools/result', exec, result);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      h.emit('tools/result', exec, result); // 同一篇再报一次：应按 contentHash 去重
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      let list = await h.callRoute('/cognition-engine/sources/list');
+      assert.equal(list.status, 200);
+      assert.equal(list.json.items.length, 1, '成功正文只归档一次');
+      assert.ok(String(list.json.items[0].title).includes('example.com/article'));
+
+      // 失败、短正文、非 http(s)、回环地址、别的工具：都不能归档
+      h.emit('tools/result', exec, { isError: true, value: { content: longText } });
+      h.emit('tools/result', exec, { isError: false, value: { content: 'short' } });
+      h.emit('tools/result', { ...exec, arguments: { url: 'file:///c:/x' } }, result);
+      h.emit('tools/result', { ...exec, arguments: { url: 'http://127.0.0.1/x' } }, result);
+      h.emit('tools/result', { name: 'read', agent: { id: 's-arc' }, arguments: {} }, result);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      list = await h.callRoute('/cognition-engine/sources/list');
+      assert.equal(list.json.items.length, 1, '边界情况不能多归档');
+    } finally {
+      h.teardown();
+    }
+    assert.equal(h.listenerCount('tools/result'), 0, '卸载后要移除 tools/result 监听');
+    assert.equal(h.listenerCount('agent/pre-step'), 0, '卸载后要移除 agent/pre-step 监听');
+  });
+
+  await test('episodesEnabled 单独也能挂 tools/result；autoArchive:false 时只剩它；两者都开是 2 个', async () => {
+    const onlyEpisodes = buildHostContractHarness({
+      name: 'events-episodes',
+      playbookEntries: [makeActiveRule()],
+      config: { episodesEnabled: true, autoArchive: false },
+    });
+    try {
+      assert.equal(onlyEpisodes.listenerCount('tools/result'), 1, 'autoArchive 关掉时 episodesEnabled 仍要挂');
+      onlyEpisodes.disposeOnly();
+      assert.equal(onlyEpisodes.listenerCount('tools/result'), 0, 'dispose 后监听器应清空');
+    } finally {
+      onlyEpisodes.teardown();
+    }
+    const both = buildHostContractHarness({
+      name: 'events-both',
+      playbookEntries: [makeActiveRule()],
+      config: { episodesEnabled: true },
+    });
+    try {
+      assert.equal(both.listenerCount('tools/result'), 2, '默认 autoArchive + episodes 各一个监听');
+    } finally {
+      both.teardown();
+    }
+    const none = buildHostContractHarness({
+      name: 'events-none',
+      playbookEntries: [makeActiveRule()],
+      config: { episodesEnabled: false, autoArchive: false },
+    });
+    try {
+      assert.equal(none.listenerCount('tools/result'), 0, '两个开关都关就不挂');
+    } finally {
+      none.teardown();
     }
   });
 

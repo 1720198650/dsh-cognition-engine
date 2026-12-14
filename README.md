@@ -45,7 +45,7 @@
 - [为什么做](#为什么做)
 - [特性](#特性)
 - [界面](#界面)
-- [工具](#十个工具)
+- [工具](#十一个工具)
 - [配置](#配置)
 - [数据与隐私](#数据与隐私)
 - [兼容性](#兼容性)
@@ -533,7 +533,7 @@ You are a coding agent powered by the workbuddy/deepseek-v4.1-flash model.
 
 ---
 
-## 十个工具
+## 十一个工具
 
 | 工具 | 作用 |
 |---|---|
@@ -546,6 +546,8 @@ You are a coding agent powered by the workbuddy/deepseek-v4.1-flash model.
 | `manage_long_task` | 长程任务：create / update / list / due / delete |
 | `cognition_clarify` | 开工前查需求歧义（词汇/句法/语义/模糊），命中只问**一个**问题；不歧义返回 ambiguous=false |
 | `cognition_skill` | 技能库（多步骤流程）：list / match / **pick（Thompson 采样选一个）** / record / add / propose。**技能是自然语言步骤，不是可执行代码** |
+| `cognition_source` | 查用户放进来的资料（论文/文档/网页）：按关键词取回原文片段与已提炼的结论摘要 |
+| `cognition_web` | 把白名单内的网页抓进资料库（切块+提炼后可按需检索）；域名不在白名单会拒绝并提示加哪个 |
 
 ---
 

@@ -323,7 +323,7 @@ function createNextPanel(ctx) {
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => { if (alive) setRoamMsgs(Array.isArray(d && d.messages) ? d.messages : []); })
         .catch(() => { if (alive) setRoamMsgs([]); });
-      fetchT('/cognition-engine/pet-window/config', { cache: 'no-store' })
+      fetchT('/cognition-engine/pet-window/config/read', { cache: 'no-store' })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => { if (alive && d) setDeskCfg((d && d.config) || {}); })
         .catch(() => {});

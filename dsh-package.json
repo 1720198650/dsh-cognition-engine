@@ -88,15 +88,17 @@
     "client_entry": "client.js",
     "slot": "conversation.input.dock",
     "tools": [
-      "cognition_context",
-      "cognition_recall",
-      "cognition_remember",
-      "cognition_forget",
-      "cognition_state",
-      "cognition_reflect",
       "cognition_clarify",
-      "manage_long_task",
-      "cognition_skill"
+      "cognition_context",
+      "cognition_forget",
+      "cognition_recall",
+      "cognition_reflect",
+      "cognition_remember",
+      "cognition_skill",
+      "cognition_source",
+      "cognition_state",
+      "cognition_web",
+      "manage_long_task"
     ]
   }
 }

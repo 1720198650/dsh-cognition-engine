@@ -11,7 +11,7 @@
  *   cognition_state     记忆与图式网络统计
  */
 
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 // 插件是 ESM（package.json type: module），没有全局 require。
@@ -720,8 +720,11 @@ entityAggregation?: boolean | 'auto';
   fetchTimeoutMs?: number;
   /** L2 单页最大字节，默认 2MB。 */
   fetchMaxBytes?: number;
-  /** L2 允许抓本机回环（只给本地自测用），默认 false。 */
-  fetchAllowLoopback?: boolean;
+  /**
+   * （已移除）L2 抓取不允许抓本机回环。这个调试开关曾暴露在配置里，
+   * 误开就绕过全部内网限制；2026-12-14 起生产配置一律 allowLoopback=false，
+   * 只有单元测试直接构造 FetchPolicy 时才能传 True。
+   */
 }
 
 type ResolvedConfig = Required<
@@ -934,7 +937,6 @@ function normalizeConfig(raw: unknown): ResolvedConfig {
     pricePerMTokens: numberOr(config.pricePerMTokens, 2),
     fetchTimeoutMs: Math.max(1000, numberOr(config.fetchTimeoutMs, DEFAULT_POLICY.timeoutMs)),
     fetchMaxBytes: Math.max(64 * 1024, numberOr(config.fetchMaxBytes, DEFAULT_POLICY.maxBytes)),
-    fetchAllowLoopback: config.fetchAllowLoopback === true,
     probeMaxTurns: Math.max(10, Math.round(numberOr(config.probeMaxTurns, 60))),
     probeMinOverlap: Math.min(0.9, Math.max(0.1, numberOr(config.probeMinOverlap, 0.3))),
     probeMaxCounter: Math.max(1, Math.round(numberOr(config.probeMaxCounter, 2))),
@@ -1398,7 +1400,7 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
   // 文件放 dataDir()（`~/.dsh/cognition-engine/`），跟代码目录分开——
   // 这是 v0.9.1 / v0.10.0 两次「清理临时产物误删用户数据」换来的规矩。
   const entityStore = new EntityStore({ filePath: join(dataDir(), 'cognition-entities.json') });
-  
+
   /**
    * 把一段内容里的实体提及解析成实体 id。
    *
@@ -1491,7 +1493,7 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
    */
   let stagedDynamicContext: string | null = null;
 
-  
+
   const memory = new TemporalMemoryStore({
     halfLifeMs: config.decayHalfLifeHours * HOUR_MS,
     onEvent: (event) => audit.append(event),
@@ -2129,7 +2131,7 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
     hosts: whitelist.list(),
     ...(config.fetchTimeoutMs === undefined ? {} : { timeoutMs: config.fetchTimeoutMs }),
     ...(config.fetchMaxBytes === undefined ? {} : { maxBytes: config.fetchMaxBytes }),
-    allowLoopback: config.fetchAllowLoopback === true,
+    allowLoopback: false,
   });
 
   const readRobots = async (origin: string, host: string, policy: FetchPolicy): Promise<RobotsRules> => {
@@ -3502,11 +3504,15 @@ installToolGate();
   // 用户一关自动反馈，吐槽也一起哑掉——两件事没有依赖关系。
   //
   // 与既有 handler 共存：`emit` 支持多个监听器，互不影响。
-  if (petLink.enabled && petLink.broadcastEnabled && petLink.source === 'session') {
-    const onEvent = (
-      ctx as { on?: (name: string, handler: (...args: never[]) => unknown) => unknown }
-    ).on;
-    if (typeof onEvent === 'function') {
+  const onEvent = (
+    ctx as { on?: (name: string, handler: (...args: never[]) => unknown) => unknown }
+  ).on;
+  if (typeof onEvent !== 'function') {
+    ctx.logger?.warn?.('cognition-engine: 宿主没有事件订阅能力，观察/归档监听未挂载');
+  } else {
+    // 桌宠观察只看「启用 + broadcast + source=session」；它自己的 session/event 过滤保留。
+    // tools/result 的 autoArchive / episodesEnabled 监听在下面，**不再**套进这个 if。
+    if (petLink.enabled && petLink.broadcastEnabled && petLink.source === 'session') {
       const watchHandler = (session: unknown, event: unknown): void => {
         try {
           // 子代理会话不算：它们的轮次是父代理派下来的活，不是人在干
@@ -3550,13 +3556,16 @@ installToolGate();
           // 监听器抛错会打到会话上：就地吞掉
         }
       };
-      onEvent('session/event', watchHandler as (...args: never[]) => unknown);
+      const disposeWatch = onEvent('session/event', watchHandler as (...args: never[]) => unknown);
+      if (typeof disposeWatch === 'function') disposers.push(disposeWatch as () => void);
+      ctx.logger?.info?.('cognition-engine: 会话观察已挂载（session/event）');
+    }
   // E2：订阅工具结果事件。Host 有 `tools/result`（Observe the frozen, lossless-JSON final outcome）。
   // 只在 episodesEnabled 时挂，避免默认开销。花在这上面的成本极低（只记内存，不调模型）。
-  if (config.episodesEnabled) {
-    onEvent(
-      'tools/result',
-      ((exec: unknown, result: unknown) => {
+    if (config.episodesEnabled) {
+      const disposeEpisodes = onEvent(
+        'tools/result',
+        ((exec: unknown, result: unknown) => {
         try {
           const e = exec as { name?: unknown; agent?: { id?: unknown }; arguments?: Record<string, unknown> } | undefined;
           const sid = typeof e?.agent?.id === 'string' ? e.agent.id : '';
@@ -3571,9 +3580,10 @@ installToolGate();
         } catch {
           /* 记工具信号失败绝不能影响工具本身 */
         }
-      }) as (...args: never[]) => unknown,
-    );
-  }
+        }) as (...args: never[]) => unknown,
+      );
+      if (typeof disposeEpisodes === 'function') disposers.push(disposeEpisodes as () => void);
+    }
       // ── 自动落库：web_fetch 的原文直接进来源账本 ─────────────────────
       //
       // 用户 2026-12-06 要求：这是插件功能，不是「人喊一次落一次」。
@@ -3646,7 +3656,7 @@ installToolGate();
           walk(value, 0);
           return best;
         };
-        onEvent(
+        const disposeAutoArchive = onEvent(
           'tools/result',
           ((exec: unknown, result: unknown) => {
             try {
@@ -3693,15 +3703,8 @@ installToolGate();
             }
           }) as (...args: never[]) => unknown,
         );
+        if (typeof disposeAutoArchive === 'function') disposers.push(disposeAutoArchive as () => void);
       }
-      disposers.push(() => {
-        // ctx.on 返回的清理函数形态不确定，这里不强行调；
-        // 插件卸载时 ctx 自身会回收监听器。
-      });
-      ctx.logger?.info?.('cognition-engine: 会话观察已挂载（session/event）');
-    } else {
-      ctx.logger?.warn?.('cognition-engine: 宿主没有事件订阅能力，会话观察未挂载');
-    }
   }
 
   if (petLink.enabled && petLink.broadcastEnabled) {
@@ -4079,7 +4082,7 @@ installToolGate();
               noticeViolations = [...lastHardViolations];
             }
           }
-      
+
       const fallback =
         ruleIds.length > 0
           ? '（有工作准则通过隐藏注记注入；若没看到，可用 cognition_recall 按主题查。）'
@@ -5338,13 +5341,20 @@ void lastUserTextAccessor;
       response.end(JSON.stringify(body));
     };
 
-    /** 上锁后，受保护路由要求 x-cognition-token 请求头。 */
+    /**
+     * 上锁后，受保护路由要求 x-cognition-token 请求头。
+     * 比较用 sha256 摘要 + timingSafeEqual：长度不同也不会提前返回，
+     * 不会把口令长度/前缀通过耗时或错误响应泄出去。
+     */
     const authorized = (request: unknown): boolean => {
       if (lockToken === null) return true;
       const headers = (request as { headers?: Record<string, string | string[] | undefined> }).headers ?? {};
       const raw = headers['x-cognition-token'];
       const value = Array.isArray(raw) ? raw[0] : raw;
-      return value === lockToken;
+      if (typeof value !== 'string' || value.length === 0) return false;
+      const got = createHash('sha256').update(value, 'utf8').digest();
+      const want = createHash('sha256').update(lockToken, 'utf8').digest();
+      return timingSafeEqual(got, want);
     };
 
     /** 读 POST 请求体（上限 8MB）；宿主给的不是流就返回空串。 */
@@ -5362,14 +5372,21 @@ void lastUserTextAccessor;
       return Buffer.concat(chunks).toString('utf8');
     };
 
-    /** 注册一条路由：统一方法校验、鉴权与错误转换，避免每个 handler 各写一份。 */
+    /**
+     * 注册一条路由：统一方法校验、鉴权与错误转换，避免每个 handler 各写一份。
+     *
+     * **默认拒绝**：不写选项就要求口令（lockToken 未设置时 authorized 恒为 true，
+     * 所以默认未上锁时行为不变；一旦上锁，全部路由都要 token）。
+     * 只有显式 `public: true` 的只读计数路由（目前只有 /state）保持公开。
+     * 旧的 `requireAuth: explicitLock` 仍然兼容，但不再是保护与否的依据。
+     */
     const route = (
       path: string,
       produce: (url: URL, body: string) => unknown,
-      options: { method?: 'GET' | 'POST'; requireAuth?: boolean } = {},
+      options: { method?: 'GET' | 'POST'; requireAuth?: boolean; public?: boolean } = {},
     ): void => {
       const method = options.method ?? 'GET';
-      const requireAuth = options.requireAuth === true;
+      const requireAuth = options.public === true ? false : options.requireAuth !== false;
       try {
         disposers.push(
           webServer.register({
@@ -5396,13 +5413,18 @@ void lastUserTextAccessor;
             },
           }),
         );
+        routeCount += 1;
       } catch (error) {
         // 路由被别的插件占用：跳过，不能把插件加载搞挂
+        const reason = messageOf(error);
+        routeFailures.push(`${path}: ${reason}`);
         ctx.logger?.warn?.(
           `cognition-engine: 路由 ${path} 注册失败（可能与其他插件冲突）: ${messageOf(error)}`,
         );
       }
     };
+    let routeCount = 0;
+    const routeFailures: string[] = [];
 
     // 知识缺口：模型卡壳时登记，下次针对性补
     route('/cognition-engine/gaps', () => ({ gaps: gaps.all(), open: gaps.open(), stats: gaps.stats() }));
@@ -5483,104 +5505,13 @@ void lastUserTextAccessor;
       return { stats: ruleEvents.stats(), recent: ruleEvents.all().slice(-20) };
     });
 
-    route('/cognition-engine/state', () => snapshot());
+    // README 约定的唯一公开只读计数端点（snapshot 只有统计量，不含记忆正文）。
+    route('/cognition-engine/state', () => snapshot(), { public: true });
   // 桌面对话窗的消息历史：认知引擎面板的「对话」页签按时间渲染成气泡。
   // 只读，不写；写入走 writePetSay / petWindowOnce。
-  // ── 视觉能力探针（2026-12-01 用户要求「要它真看画面」）──────────────
-  //
-  // 两步：① 用 PowerShell 截屏并缩到 800px 宽存 base64；
-  //       ② 用 llm.stream 带 image content 问一句，看模型认不认。
-  //
-  // 图像格式参照 DSH 内部（app.asar:185687）的 Anthropic 风格：
-  //   { type: 'image', source: { type: 'base64', data, media_type } }
-  // 但那是 MCP 转换代码用的，**llm.stream 是否接受还没验证**——这个探针就是验它。
-
-  /** 截全屏并缩到 800px 宽，返回 JPEG 的 base64。失败返回空串。 */
-  const captureScreenBase64 = async (): Promise<string> => {
-    const script = [
-      'Add-Type -AssemblyName System.Windows.Forms,System.Drawing',
-      '$b = [System.Windows.Forms.SystemInformation]::VirtualScreen',
-      '$bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height)',
-      '$g = [System.Drawing.Graphics]::FromImage($bmp)',
-      '$g.CopyFromScreen($b.X, $b.Y, 0, 0, $bmp.Size)',
-      '$g.Dispose()',
-      '$nw = 800',
-      '$nh = [int]($bmp.Height * 800 / $bmp.Width)',
-      '$small = New-Object System.Drawing.Bitmap($nw, $nh)',
-      '$g2 = [System.Drawing.Graphics]::FromImage($small)',
-      '$g2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic',
-      '$g2.DrawImage($bmp, 0, 0, $nw, $nh)',
-      '$g2.Dispose()',
-      '$bmp.Dispose()',
-      '$ms = New-Object System.IO.MemoryStream',
-      '$small.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)',
-      '$small.Dispose()',
-      '[Convert]::ToBase64String($ms.ToArray())',
-      '$ms.Dispose()',
-    ].join('\n');
-    try {
-      const { execFile } = await import('node:child_process');
-      return await new Promise<string>((resolve) => {
-        execFile(
-          'powershell.exe',
-          ['-NoProfile', '-NonInteractive', '-Command', script],
-          { timeout: 15_000, windowsHide: true, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 },
-          (error, stdout) => resolve(error ? '' : String(stdout ?? '').trim()),
-        );
-      });
-    } catch {
-      return '';
-    }
-  };
-
-  route('/cognition-engine/vision-probe', async () => {
-    const b64 = await captureScreenBase64();
-    if (b64.length === 0) return { ok: false, step: 'capture', error: '截图失败' };
-    const model = resolveModel();
-    if (model.provider.length === 0 || model.model.length === 0) {
-      return { ok: false, step: 'model', error: '没有可用的模型配置' };
-    }
-    const llm = ctx.get?.('llm') as LlmService | undefined;
-    if (llm === undefined || typeof llm.stream !== 'function') {
-      return { ok: false, step: 'llm', error: 'llm 服务不可用' };
-    }
-    let text = '';
-    let chunkTypes: string[] = [];
-    try {
-      for await (const chunk of llm.stream({
-        provider: model.provider,
-        model: model.model,
-        maxTokens: 300,
-        signal: AbortSignal.timeout(45_000),
-        messages: [
-          {
-            role: 'user',
-            content: [
-              {
-                type: 'image',
-                source: { type: 'base64', data: b64, media_type: 'image/jpeg' },
-              } as never,
-              { type: 'text', text: '这张截图里，用户在用什么软件？一句话说，不要客套。' },
-            ],
-          },
-        ],
-      })) {
-        if (typeof chunk.type === 'string' && !chunkTypes.includes(chunk.type)) chunkTypes.push(chunk.type);
-        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text;
-        if (text.length > 500) break;
-      }
-    } catch (error) {
-      return {
-        ok: false,
-        step: 'stream',
-        error: messageOf(error),
-        chunkTypes,
-        b64Length: b64.length,
-      };
-    }
-    return { ok: true, answer: text.trim(), chunkTypes, b64Length: b64.length };
-  });
-  // ── 视觉能力探针结束 ────────────────────────────────────────────────
+  // 2026-12-14 删除遗留的 GET /cognition-engine/vision-probe：
+  // 它无 lock、无开关，会 PowerShell 截整个 VirtualScreen 后把 base64 发给当前模型，
+  // 且客户端/文档都没用到。整条「截图 → llm.stream」代码一并删掉，不留半条通道。
 
   // 会话观察诊断（2026-12-01）。
   //
@@ -5654,8 +5585,9 @@ void lastUserTextAccessor;
     { method: 'POST' },
   );
 
-  // 读当前外观配置（设置页初始化用）
-  route('/cognition-engine/pet-window/config', () => {
+  // 读当前外观配置（设置页初始化用）。DSH 0.3 webserver 以 (kind,path) 为唯一键，
+  // 同路径不能再注册第二个方法；读写拆成两个明确子路径（POST 写 /config，GET 读 /config/read）。
+  route('/cognition-engine/pet-window/config/read', () => {
     try {
       const file = petWindowDataPath();
       if (!existsSync(file)) return { config: {} };
@@ -8011,7 +7943,7 @@ route(
         }
         if ('origin' in json) patch.origin = bodyString(json, 'origin');
         if (typeof json['active'] === 'boolean') patch.active = json['active'];
-    
+
         // UNIFY-02：links 跟 deny 一样——传空数组是清空，不传是不改
         if (Array.isArray(json['links'])) {
           patch.links = normalizeLinks(json['links']) ?? [];
@@ -8343,7 +8275,7 @@ route(
   const roundSpends = new Map<string, RoundSpend>();
   const spendKey = (sessionId: string | undefined, turn: number): string =>
     `${sessionId ?? '_global'}#${turn}`;
-  
+
   /** 本轮还能不能再花（三档，都不抛错）。 */
   const checkRoundBudget = (sessionId: string | undefined, turn: number, label: string) => {
     const key = spendKey(sessionId, turn);
@@ -8362,14 +8294,14 @@ route(
     }
     return verdict;
   };
-  
+
   /** 记一笔花费。 */
   const chargeRoundBudget = (sessionId: string | undefined, turn: number, delta: { calls?: number; chars?: number }) => {
     const key = spendKey(sessionId, turn);
     const spend = roundSpends.get(key) ?? emptySpend(turn);
     roundSpends.set(key, addSpend(spend, delta));
   };
-  
+
   const runCorrectionChain = async (text: string): Promise<Record<string, unknown>> => {
     // OPS-06：先看预算。撞上限就暂停（不失败），返回一个可读的结果。
     //
@@ -8380,7 +8312,7 @@ route(
     if (budgetVerdict.action === 'pause') {
       return { corrected: true, paused: true, pauseReason: budgetVerdict.reason };
     }
-    
+
     const signal = detectCorrection(text);
     if (!signal.corrected) return { corrected: false };
     const now = Date.now();
@@ -8759,7 +8691,7 @@ route(
     }
     throw new Error('需要 id（vrb-xxx）或 factId（mem-xxx）');
   });
-  
+
   route('/cognition-engine/verbatim/stats', () => verbatimStore.stats());
   route(
     '/cognition-engine/correction/run',
@@ -9272,7 +9204,9 @@ route(
      * 资料早就在库里可检索了。2026-11-18 用户看到「待审 0 条 · 收件箱是空的」，
      * 以为那篇论文没学进去，实际已经切成 34 块。
      */
-    route('/cognition-engine/sources/list', () => {
+    route('/cognition-engine/sources/list', (url) => {
+      const rawLimit = Number(url.searchParams.get('limit') ?? '50');
+      const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, rawLimit)) : 50;
       const seen = new Set<string>();
       const items = [...sources.list(200)]
         .reverse()
@@ -9305,7 +9239,7 @@ route(
         // 块被删光的资料等于已删除：列表里不该再占一行
         // （来源账本仍留着原文，那是不可变证据层）
         .filter((item) => item.blocks > 0);
-      return { items, stats: library.stats() };
+      return { total: sources.list(200).length, chain: sources.verify(), items: items.slice(0, limit), stats: library.stats() };
     });
     /**
      * 一次性收录外链资料（网页/论文/项目 README）。
@@ -9844,23 +9778,8 @@ route(
       },
       { method: 'POST', requireAuth: explicitLock },
     );
-    // 来源账本（SoMem 的 Source 层）：只读
-    route('/cognition-engine/sources/list', (url) => {
-      const raw = Number(url.searchParams.get('limit') ?? '50');
-      const limit = Number.isFinite(raw) ? Math.max(1, Math.min(200, raw)) : 50;
-      return {
-        total: sources.list(200).length,
-        chain: sources.verify(),
-        items: sources.list(limit).map((record) => ({
-          id: record.id,
-          at: record.at,
-          kind: record.kind,
-          title: record.title,
-          chars: record.content.length,
-          ...(record.locator === undefined ? {} : { locator: record.locator }),
-        })),
-      };
-    });
+    // （旧版 /sources/list 重复注册已合并到上面那份：保留 limit、去重、stats，
+    //  并补上 total / chain。DSH 0.3 同一 (kind,path) 重复注册会直接抛错。）
     route('/cognition-engine/sources/verify', () => sources.verify());
     // 三种视图（照 SoMem 的 Timeline / Recent 派生）：从现有数据推导，不额外维护
     route('/cognition-engine/inbox/views', (url) => {
@@ -10445,25 +10364,7 @@ route(
       return { text: text.slice(0, 80), reject: verdict.reject, hits: verdict.hits };
     });
 
-    // —— 人格热重载（2026-11-29）——
-    //
-    // `loadSync()` 是 `if (this.loaded) return true`——只读一次盘。
-    // 改完 cognition-persona.json 不重启就看不到，用户改一次人格就要重启一次。
-    // **只读盘不写盘**：安全操作，不需要 lock。
-    route(
-      '/cognition-engine/persona/reload',
-      () => {
-        const ok = persona.reload();
-        return {
-          ok,
-          revision: persona.document?.revision ?? null,
-          personaChars: persona.document?.blocks.persona.value.length ?? 0,
-          humanChars: persona.document?.blocks.human.value.length ?? 0,
-        };
-      },
-      { method: 'POST' },
-    );
-
+    // （旧版 /persona/reload 重复注册已删，上面那份保留。）
     route(
       '/cognition-engine/persona/undo',
       (url) => persona.undo(url.searchParams.get('hash') ?? undefined),
@@ -10609,6 +10510,15 @@ route(
       // 自动生成的口令可自助开关；用户显式配置口令时才要求鉴权
       { method: 'POST', requireAuth: explicitLock },
     );
+
+    if (routeFailures.length > 0) {
+      ctx.logger?.warn?.(
+        `cognition-engine: ${routeFailures.length}/${routeCount + routeFailures.length} 条 HTTP 路由注册失败` +
+          `（DSH 按 (kind,path) 唯一，重复或冲突会抛错）: ${routeFailures.slice(0, 10).join(' | ')}`,
+      );
+    } else {
+      ctx.logger?.info?.(`cognition-engine: ${routeCount} 条 HTTP 路由已注册（无重复、无冲突）`);
+    }
   };
 
   const webServer = ctx.get?.('webServer') as WebServerHost | undefined;
@@ -10757,7 +10667,18 @@ route(
       }
     },
   });
-  const [remember, recall, forget, reflect, state, cognitionContext, manageLongTask, clarify] = toolList;
+  // 具名对象，不再解构数组位置（旧版 8 个变量配 9 个元素 → clarify 拿到 skill）。
+  const {
+    remember,
+    recall,
+    forget,
+    reflect,
+    state,
+    cognitionContext,
+    manageLongTask,
+    skill,
+    clarify,
+  } = toolList;
 
   /**
    * 资料层检索工具：模型在对话里主动取回「用户放进来的资料」。
@@ -10767,15 +10688,15 @@ route(
    */
   const sourceTool = {
     name: 'cognition_source',
-    description: '查用户放进来的资料（论文/文档/网页）：按关键词取回原文片段与已提炼的结论摘要。',
+    description: '查资料库：按关键词取回原文片段与结论摘要。',
     parameters: {
       type: 'object',
-      additionalProperties: false,
+
       required: ['query'],
       properties: {
-        query: { type: 'string', description: '要查什么：关键词或一句话。' },
-        k: { type: 'number', description: '返回块数，默认 4。' },
-        withNote: { type: 'boolean', description: '是否附带来源的摘要与结论，默认 true。' },
+        query: { type: 'string' },
+        k: { type: 'number' },
+        withNote: { type: 'boolean' },
       },
     },
     output: textOutput,
@@ -10828,13 +10749,13 @@ route(
    */
   const webTool = {
     name: 'cognition_web',
-    description: '把白名单内的网页抓进资料库（切块+提炼后可按需检索）。域名不在白名单会拒绝并告诉你加哪个。',
+    description: '把白名单内的网页抓进资料库（切块+可检索）。',
     parameters: {
       type: 'object',
-      additionalProperties: false,
+
       required: ['url'],
       properties: {
-        url: { type: 'string', description: '完整网址（http/https）。' },
+        url: { type: 'string' },
       },
     },
     output: textOutput,
@@ -10852,7 +10773,9 @@ route(
   // 我们的 execute 一律返回 string，所以注册时统一补 output。
   // clarify 原先「消息清楚完整就隐藏」的条件暂时退化为始终可见（损失仅是省一次
   // 废调用，判据仍保留在 src/tool_when.ts，等 0.3.0 的 AgentToolRegistry 方案再恢复）。
-  for (const definition of [remember, recall, forget, reflect, state, cognitionContext, manageLongTask, clarify, sourceTool, webTool]) {
+  const registeredToolNames: string[] = [];
+  const allTools = [remember, recall, forget, reflect, state, cognitionContext, manageLongTask, skill, clarify, sourceTool, webTool];
+  for (const definition of allTools) {
     try {
       assertObjectSchema(definition.name, definition.parameters);
       const withOutput = Object.assign({}, definition, {
@@ -10864,6 +10787,7 @@ route(
         },
       });
       disposers.push(tools.register(withOutput));
+      registeredToolNames.push(definition.name);
     } catch (error) {
       // 与其他插件重名、或宿主改了 schema 约定：只跳过这一个工具，其余照常注册
       ctx.logger?.warn?.(
@@ -10871,6 +10795,10 @@ route(
       );
     }
   }
+  // 启动日志打印**真实注册成功**的工具名（不再手写一份容易漂移的名单）。
+  ctx.logger?.info?.(
+    `cognition-engine: 已注册 ${registeredToolNames.length} 个工具: ${registeredToolNames.join(', ') || '(none)'}`,
+  );
 
   /**
    * 把跨会话上下文挂进系统提示：有生效准则就注入准则本，否则回退到记忆摘要。
@@ -11452,26 +11380,8 @@ route(
   }
 
 
-  ctx.logger?.info?.(
-    'cognition-engine: 已注册 cognition_remember / cognition_recall / cognition_forget / cognition_reflect / cognition_state / manage_long_task',
-  );
   return disposeAll;
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 

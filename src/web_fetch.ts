@@ -15,6 +15,8 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { lookup as dnsLookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 
 export interface FetchPolicy {
   /** 允许的域名（含子域）。空数组 = 一律拒绝。 */
@@ -44,13 +46,101 @@ export const DEFAULT_POLICY: Omit<FetchPolicy, 'hosts'> = {
   allowLoopback: false,
 };
 
-const PRIVATE_HOST = /^(localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|::1|\[::1\])$/i;
+function bareHost(host: string): string {
+  return host.trim().toLowerCase().replace(/^\[/, '').replace(/\]$/, '').replace(/\.$/, '');
+}
+
+function ipv4Blocked(parts: readonly number[]): boolean {
+  const [a = 0, b = 0, c = 0] = parts;
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  if (a === 0) return true; // 0.0.0.0/8 "this network"
+  if (a === 10) return true; // 10/8
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64/10 CGNAT
+  if (a === 127) return true; // loopback
+  if (a === 169 && b === 254) return true; // link-local，含云元数据 169.254.169.254
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16/12
+  if (a === 192 && b === 168) return true; // 192.168/16
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+  if (a === 192 && b === 0 && c === 171) return true; // TEST-NET-1
+  if (a === 198 && (b === 18 || b === 19)) return true; // benchmark
+  if (a === 198 && b === 51 && c === 100) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
+  if (a >= 224) return true; // multicast + reserved + broadcast
+  return false;
+}
+
+/** 把 IPv6 字面量拆成 8 个 hextet；不合法返回 undefined。支持 `::`、结尾嵌入的 IPv4。 */
+function ipv6Hextets(raw: string): number[] | undefined {
+  let text = raw.toLowerCase();
+  const zone = text.indexOf('%');
+  if (zone >= 0) text = text.slice(0, zone);
+  const dotted = /(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(text);
+  if (dotted !== null) {
+    const octets = dotted.slice(1, 5).map(Number);
+    if (octets.some((n) => n < 0 || n > 255)) return undefined;
+    text = text.slice(0, dotted.index) + `${((octets[0]! << 8) | octets[1]!).toString(16)}:${((octets[2]! << 8) | octets[3]!).toString(16)}`;
+  }
+  const halves = text.split('::');
+  if (halves.length > 2) return undefined;
+  const parse = (part: string): number[] =>
+    part.length === 0 ? [] : part.split(':').map((piece) => (/^[0-9a-f]{1,4}$/.test(piece) ? parseInt(piece, 16) : NaN));
+  const left = parse(halves[0] ?? '');
+  const right = halves.length === 2 ? parse(halves[1] ?? '') : [];
+  const missing = 8 - left.length - right.length;
+  if (left.some(Number.isNaN) || right.some(Number.isNaN)) return undefined;
+  if (halves.length === 1) return left.length === 8 ? left : undefined;
+  if (missing < 1) return undefined;
+  return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
+/**
+ * 地址是否属于内网/本机/保留段。覆盖 IPv4 私网 + link-local + 云元数据，
+ * IPv6 的 ::1/::、ULA fc00::/7、link-local fe80::/10、多播、文档段，以及
+ * IPv4-mapped ::ffff:127.0.0.1、IPv4-compatible、NAT64、6to4 等绕过写法。
+ */
+export function isPrivateAddress(raw: string): boolean {
+  const host = bareHost(raw);
+  if (isIP(host) === 4) {
+    const parts = host.split('.').map(Number);
+    return ipv4Blocked(parts);
+  }
+  if (isIP(host) === 6) {
+    const h = ipv6Hextets(host);
+    if (h === undefined) return true; // 解析不了就按不安全处理
+    const allZero = h.every((n) => n === 0);
+    if (allZero) return true; // ::
+    if (h.slice(0, 7).every((n) => n === 0) && h[7] === 1) return true; // ::1
+    if ((h[0]! & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+    if ((h[0]! & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+    if ((h[0]! & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local
+    if ((h[0]! & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+    if (h[0] === 0x2001 && h[1] === 0x0db8) return true; // 2001:db8::/32 docs
+    if (h[0] === 0x0064 && h[1] === 0xff9b && h.slice(2, 6).every((n) => n === 0)) {
+      return ipv4Blocked([h[6]! >> 8, h[6]! & 0xff, h[7]! >> 8, h[7]! & 0xff]);
+    }
+    if (h.slice(0, 5).every((n) => n === 0) && h[5] === 0xffff) {
+      return ipv4Blocked([h[6]! >> 8, h[6]! & 0xff, h[7]! >> 8, h[7]! & 0xff]); // ::ffff:a.b.c.d
+    }
+    if (h.slice(0, 6).every((n) => n === 0)) {
+      return ipv4Blocked([h[6]! >> 8, h[6]! & 0xff, h[7]! >> 8, h[7]! & 0xff]); // IPv4-compatible
+    }
+    if (h[0] === 0x2002) {
+      return ipv4Blocked([h[1]! >> 8, h[1]! & 0xff, h[2]! >> 8, h[2]! & 0xff]); // 6to4
+    }
+    return false;
+  }
+  const hostname = host.replace(/^\[|\]$/g, '');
+  return (
+    hostname === 'localhost' ||
+    hostname.endsWith('.localhost') ||
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.internal') ||
+    hostname.endsWith('.lan')
+  );
+}
 
 function isPrivateHost(host: string): boolean {
-  if (PRIVATE_HOST.test(host)) return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(host)) return true;
-  if (host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.lan')) return true;
-  return false;
+  return isPrivateAddress(host);
 }
 
 export interface UrlCheck {
@@ -244,27 +334,111 @@ async function readCapped(response: Response, maxBytes: number): Promise<{ text:
   return { text: Buffer.concat(chunks).toString('utf8'), bytes: Math.min(size, maxBytes), truncated };
 }
 
-/** 抓一个页面（不含 robots 检查与限速，那些由调用方先做）。 */
-export async function fetchOnce(url: string, policy: FetchPolicy): Promise<FetchResult> {
+/** 测试可注入的依赖：DNS 解析与 fetch（不在测试里碰真网络）。 */
+export interface FetchDeps {
+  lookup?: (hostname: string) => Promise<Array<{ address: string; family?: number }>>;
+  fetch?: typeof fetch;
+}
+
+const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
+
+function fetchFailure(finalUrl: string, reason: string, status = 0): FetchResult {
+  return { ok: false, status, finalUrl, contentType: '', text: '', bytes: 0, reason };
+}
+
+/**
+ * 解析后的地址校验：DNS 可能把白名单域名解析到 127.0.0.1 / 10.x / ::ffff:169.254.169.254，
+ * 只查 URL 字面量挡不住这个（DNS rebinding / 内网域名）。每一跳都要查。
+ */
+export async function resolutionReason(
+  url: URL,
+  policy: FetchPolicy,
+  deps: FetchDeps = {},
+): Promise<string | undefined> {
+  const host = bareHost(url.hostname);
+  if (isIP(host) !== 0) {
+    return isPrivateAddress(host) && policy.allowLoopback !== true
+      ? '拒绝抓取本机/内网地址（' + host + '）'
+      : undefined;
+  }
+  let addresses: Array<{ address: string; family?: number }>;
+  try {
+    addresses = deps.lookup !== undefined ? await deps.lookup(host) : await dnsLookup(host, { all: true, verbatim: true });
+  } catch (error) {
+    return `DNS 解析失败（${host}）：${error instanceof Error ? error.message : String(error)}`;
+  }
+  if (!Array.isArray(addresses) || addresses.length === 0) return `DNS 没有解析结果（${host}）`;
+  for (const item of addresses) {
+    if (policy.allowLoopback !== true && isPrivateAddress(String(item.address))) {
+      return `域名 ${host} 解析到本机/内网地址 ${item.address}，已拒绝`;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 抓一个页面（不含 robots 检查与限速，那些由调用方先做）。
+ *
+ * 重定向不再交给 fetch `redirect:'follow'`：手动逐跳（最多 policy.maxRedirects），
+ * 每一跳都重跑 checkUrl（协议/白名单/私网字面量）+ resolutionReason（DNS 落点）。
+ * 302 → localhost / 私网 / 云元数据 / 映射 IPv6 一律拒绝。
+ */
+export async function fetchOnce(url: string, policy: FetchPolicy, deps: FetchDeps = {}): Promise<FetchResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), policy.timeoutMs);
+  const callFetch = deps.fetch ?? fetch;
   try {
-    const response = await fetch(url, {
-      redirect: 'follow',
-      signal: controller.signal,
-      headers: { 'user-agent': policy.userAgent, accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5' },
-    });
-    const contentType = response.headers.get('content-type') ?? '';
-    const capped = await readCapped(response, policy.maxBytes);
-    return {
-      ok: response.ok,
-      status: response.status,
-      finalUrl: response.url || url,
-      contentType,
-      text: capped.text,
-      bytes: capped.bytes,
-      ...(capped.truncated ? { reason: `页面超过 ${policy.maxBytes} 字节，已截断` } : {}),
-    };
+    let current = url;
+    for (let hop = 0; ; hop += 1) {
+      const checked = checkUrl(current, policy);
+      if (!checked.ok || checked.url === undefined) {
+        return fetchFailure(current, checked.reason ?? '网址不允许抓取');
+      }
+      const resolved = await resolutionReason(checked.url, policy, deps);
+      if (resolved !== undefined) return fetchFailure(current, resolved);
+
+      const response = await callFetch(current, {
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: { 'user-agent': policy.userAgent, accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5' },
+      });
+
+      const location = response.headers.get('location');
+      if (REDIRECT_STATUS.has(response.status) && location !== null && location.length > 0) {
+        if (hop >= policy.maxRedirects) {
+          return fetchFailure(current, `重定向次数超过上限（${policy.maxRedirects}）`, response.status);
+        }
+        let next: string;
+        try {
+          next = new URL(location, current).toString();
+        } catch {
+          return fetchFailure(current, '重定向 Location 不是合法网址：' + location, response.status);
+        }
+        const nextChecked = checkUrl(next, policy);
+        if (!nextChecked.ok) {
+          return fetchFailure(next, '重定向落点不允许：' + (nextChecked.reason ?? '不在白名单内'), response.status);
+        }
+        try {
+          await response.body?.cancel();
+        } catch {
+          /* 取消响应体失败不影响下一跳 */
+        }
+        current = next;
+        continue;
+      }
+
+      const contentType = response.headers.get('content-type') ?? '';
+      const capped = await readCapped(response, policy.maxBytes);
+      return {
+        ok: response.ok,
+        status: response.status,
+        finalUrl: current,
+        contentType,
+        text: capped.text,
+        bytes: capped.bytes,
+        ...(capped.truncated ? { reason: `页面超过 ${policy.maxBytes} 字节，已截断` } : {}),
+      };
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return {
