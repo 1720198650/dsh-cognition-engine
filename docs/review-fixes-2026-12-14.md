@@ -121,6 +121,13 @@ Messages 服务，不出网）：
   的对照）、`request-3.json`（有准则）、`cogdata/cognition-ctx-probe.jsonl`（apply 探针
   subscribed:true）。
 - 未做：Web GUI 的安装后真实点击/面板验收（未把新构建装入真实 profile，未重启 DSH）。
+- 追加（2026-12-14 23:32 后）：已跑 `node scripts/deploy.mjs` 把新构建装进 desktop
+  profile（99 文件哈希一致）；当前 DSH 进程尚未重启，仍加载旧模块。另用临时
+  `DSH_HOME` 启动 shipped `dsh --profile web --patch overlay --port 0`（插件经 junction +
+  overlay 挂载）成功：拿到 token URL，根页面 200；`/cognition-engine/state` 200
+  （1597 字节）、`/cognition-engine/injected` 200、`/cognition-engine/sources/list` 返回
+  合并后的 `{total, chain, items, stats}` 形状，web.log 无错误/告警。桌面 profile 的
+  真实窗口点击验收仍待重启后做（`cua.getApp` 两次超时，没拿到窗口句柄）。
 
 ## P2
 
