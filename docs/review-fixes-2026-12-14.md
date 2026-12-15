@@ -129,6 +129,26 @@ Messages 服务，不出网）：
   合并后的 `{total, chain, items, stats}` 形状，web.log 无错误/告警。桌面 profile 的
   真实窗口点击验收仍待重启后做（`cua.getApp` 两次超时，没拿到窗口句柄）。
 
+## 2026-12-15 22:13 重启后的真实 desktop 入口验收（通过）
+
+- 重启动后先发现插件**没加载**：`dsh --profile deskcheck --dump-config`（desktop profile
+  的临时副本）报 `patch: entry "cognition-engine" not found`。原因：profile
+  `package.json` 的 `dsh.profile.bundles` 里没有 `dsh-cognition-engine`（旧备份里有，
+  当前这份丢了；依赖仍在 node_modules）。用运行中的 `plugin_manager set_bundle
+  target=dsh-cognition-engine enabled=true` 修复，返回 `application:"applied"`；
+  profile bundles 末尾现在有 `dsh-cognition-engine`，并立刻热重载。
+- 热重载后本会话系统块出现 `【工作准则·索引】` + `[ctxt-00001]`；工具表出现
+  11 个 `cognition_*`/`manage_long_task`（含 `cognition_clarify`）。
+- 真调工具（真实数据目录）：`cognition_state` → memory.total 268、tasks.pending 7；
+  `cognition_recall query=发版流程 limit=3` → 3 条命中；`cognition_clarify` →
+  `ambiguous:false`。
+- 用 CUA 无障碍树点开侧边栏「认知引擎」→「看全部」：面板显示 `本轮注入 357 字 /
+  准则 1 条 / 稳定段 200 / 动态段 155`，动态段文字
+  `【工作准则·索引】…[ctxt-00001] 功能发版前依次执行…` 与系统块同源；
+  快照/证据写在 `_work/hostcheck/panel-verify-2026-12-15.txt`。
+  CUA 的 `getScreenshot()` 仍报 `WINDOW_CHANGED`（窗口 1843×1080 稳定），所以用
+  accessibility tree 取证，没拿到图片截图。
+
 ## P2
 
 - `locale/zh.json` / `locale/en.json` / `package.json` description 改为当前真实能力
