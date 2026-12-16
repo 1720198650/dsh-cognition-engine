@@ -946,6 +946,7 @@ npm run build      # tsc → lib/
 npm test           # 817 项单元测试
 npm run eval       # 评测用例 + token 预算门禁
 npm run e2e:host   # 真宿主多轮 E2E（本机 DSH 安装 + 临时 DSH_HOME + 本机 mock 模型，不碰真实数据）
+npm run check:docs # README 防漂移：规模数字（模块/行数/路由/工具/测试数）+ 本地链接 + 关键能力覆盖
 ```
 
 `npm run eval -- --update` 在确认变好之后重写基线。
@@ -958,6 +959,8 @@ npm run e2e:host   # 真宿主多轮 E2E（本机 DSH 安装 + 临时 DSH_HOME +
 - 工具 schema 固定开销与单次调用输出上限在 `npm run eval` 里卡
 
 本地安装/升级：`node scripts/deploy.mjs`（build → pack → 清 pnpm 缓存 → 装进 desktop profile → 逐文件 sha256 自检 → 检查 profile 的 `dsh.profile.bundles` 是否包含 `dsh-cognition-engine`，缺了自动补上；`--check` 只自检不改文件）。装完需重启 DSH 才加载新代码。
+
+CI：`.github/workflows/ci.yml`（windows-latest）跑 `npm ci --ignore-scripts` → `npm run build` → `tsc --noEmit` → `npm test` → `npm run eval` → `npm run check:docs`。`e2e:host` 需要本机 DSH 安装，不进 CI，发版前手动跑。
 
 发版前按六步走，不可跳步：**① 卸载验证 ② 兼容性检查 ③ 代码优化
 ④ README 覆盖检查 ⑤ 在真实入口点一遍 ⑥ 发布**。

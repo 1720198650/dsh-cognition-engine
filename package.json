@@ -73,7 +73,8 @@
     "l2:selftest": "node scripts/l2-selftest.mjs",
     "brief": "node scripts/task-brief.mjs",
     "ab:brief": "node scripts/ab-brief.mjs",
-    "e2e:host": "node scripts/e2e-host.mjs"
+    "e2e:host": "node scripts/e2e-host.mjs",
+    "check:docs": "node scripts/check-docs.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
