@@ -12741,8 +12741,8 @@ await test('recallEpisodesForWork：空查询 → 空；预算与条数上限', 
     const readme = readFileSync('README.md', 'utf8');
     const tsModules = readdirSync('src').filter((name) => name.endsWith('.ts')).length;
     const indexLines = readFileSync('src/index.ts', 'utf8').split('\n').length;
-    assert.equal(tsModules, 135);
-    assert.ok(readme.includes('**135 个**'), '模块数');
+    assert.equal(tsModules, 137);
+    assert.ok(readme.includes('**137 个**'), '模块数');
     assert.ok(readme.includes('**191 个**'), '路由数');
     assert.ok(readme.includes('**11 个**'), '工具数');
     assert.ok(readme.includes('**817**'), '测试数');
