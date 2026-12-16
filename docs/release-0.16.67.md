@@ -69,13 +69,15 @@ CHANGELOG 顶部新增 v0.16.67 条目（同时列出 0.16.66 之后未发的内
 - 准则正文在模型看到的消息里：每个主请求出现 1 次，单块内 ≤1；第 2 轮请求仍带着它（历史快照没丢）
 - 会话落盘（zstd 多帧）：4 条 `user/message`，message id 4 条全唯一；1 条 `runtime-context` 快照（宿主物化），其中准则正文恰好 1 次；3 条 `assistant/message`
 
-### ⑥ 发布（见下：npm publish + git push）
+### ⑥ 发布结果（2026-12-17 复核）
 
-- `npm publish --registry=https://registry.npmjs.org` → 见最终回复/本文件追加
-- `git push origin main` → 见最终回复/本文件追加
+- `npm publish --registry=https://registry.npmjs.org` → `+ dsh-cognition-engine@0.16.67`，exit 0；package 871.1 kB / unpacked 2.5 MB / 200 files；shasum `eb6c8a3c0f6a8968acb0e068cc3b6eb1c9cc8faf`
+- registry 复核（发布后头几十秒查还是 404/latest 0.16.66，等传播完成后才写入）：`npm view dsh-cognition-engine@0.16.67 version` → `0.16.67`；`dist-tags` → `{ latest: '0.16.67' }`；registry JSON `time['0.16.67'] = 2026-12-16T16:29:36.254Z`（上海时间 12-17 00:29）
+- `git push origin main`（发布提交）→ `b53058e..4fd4338 main -> main` 成功
+- 发布提交之后 main 上还有第 2/3 批的 8 个本地提交（见 `docs/review-2026-12-17.md`）：`git push` 卡在 GitHub 凭据交互认证（GCM 掉登录；`GCM_INTERACTIVE=never` 报 `could not read Username`；`gh auth status` 未登录），**未推送**。不影响 0.16.67 的 npm 发布。
 
 ## 未做 / 边界
 
-- 第 2 批（拆 `index.ts`）、第 3 批（CI/check-docs/评测集）、第 4 批（复评）不在本版范围内，另行推进。
+- 第 2 批（拆 `index.ts`）、第 3 批（CI/check-docs/评测集）、第 4 批（复评）不在本版 npm 包范围内，已在发布提交之后的本地提交里推进（详见 `docs/review-2026-12-17.md`；其中评测集≥5 期因数据只有 1 期未做）。
 - Linux/macOS 与旧宿主未验证；Windows + Node 22.23.2 + DSH 0.3.0-rc.2 实测。
 - desktop 正在运行的进程未重启验证（无法从会话内安全重启自身）；重启后按上一份 `review-fixes-2026-12-14.md` 的方法可复核面板「已提交快照」显示。
