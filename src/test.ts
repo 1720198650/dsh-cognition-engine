@@ -10325,7 +10325,8 @@ await test('recordScan：同一条反复扫到时分数真的降下来（实数�
   await test('[诚实] 记忆层还在写（过渡状态，不是纯人格层）', () => {
     // 设计文档说「不再是有 subject 的普通记忆」，但注入依赖记忆层。
     // 现在两手都写，用 tags 指回来——这条必须写在源码里，别让人以为已经切干净。
-    const src = readFileSync('src/index.ts', 'utf8');
+    // 2026-12-17：路由块拆到 src/routes.ts，源码文本断言要同时看两个文件
+    const src = readFileSync('src/index.ts', 'utf8') + readFileSync('src/routes.ts', 'utf8');
     assert.ok(src.includes('persona.upsertFact'), '人格层要写');
     assert.ok(src.includes('persona-fact:'), '记忆层要指回人格条目');
   });
@@ -12735,8 +12736,8 @@ await test('recallEpisodesForWork：空查询 → 空；预算与条数上限', 
     const readme = readFileSync('README.md', 'utf8');
     const tsModules = readdirSync('src').filter((name) => name.endsWith('.ts')).length;
     const indexLines = readFileSync('src/index.ts', 'utf8').split('\n').length;
-    assert.equal(tsModules, 98);
-    assert.ok(readme.includes('**98 个**'), '模块数');
+    assert.equal(tsModules, 99);
+    assert.ok(readme.includes('**99 个**'), '模块数');
     assert.ok(readme.includes('**191 个**'), '路由数');
     assert.ok(readme.includes('**11 个**'), '工具数');
     assert.ok(readme.includes('**817**'), '测试数');
