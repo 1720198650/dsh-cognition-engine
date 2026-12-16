@@ -7272,8 +7272,7 @@ await test('recordScan：同一条反复扫到时分数真的降下来（实数�
   await test('[FEED-05] 调用方默认开：源码里不能出现 reflectWaitAb', () => {
     // A/B 分流已删，改成 waitPromptEnabled（默认 true）。
     // 用源码断言兜底，防止以后有人把 A/B 加回来。
-    // 2026-12-17：轮次跟踪拆到 src/turn_tracking.ts，源码文本断言要同时看两个文件
-    const src = readFileSync('src/index.ts', 'utf8') + readFileSync('src/turn_tracking.ts', 'utf8');
+    const src = readFileSync('src/index.ts', 'utf8');
     // 只在**代码行**里查，注释里允许提历史
     const codeLines = src
       .split(String.fromCharCode(10))
@@ -10645,7 +10644,8 @@ await test('recordScan：同一条反复扫到时分数真的降下来（实数�
     //
     // 最终：挂到已有的 session/event handler 上（post-commit append feed，
     // 每条已提交的日志都发，而且插件早就在用它做自动反馈闭环）。
-    const src = readFileSync('src/index.ts', 'utf8');
+    // 2026-12-17：轮次跟踪拆到 src/turn_tracking.ts，源码文本断言要同时看两个文件
+    const src = readFileSync('src/index.ts', 'utf8') + readFileSync('src/turn_tracking.ts', 'utf8');
     assert.equal(
       src.includes("'agent/assistant-stream'"),
       false,
