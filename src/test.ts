@@ -12854,6 +12854,123 @@ await test('recallEpisodesForWork：空查询 → 空；预算与条数上限', 
     }
   });
 
+  section('[155] 第 1 批：POST 参数统一 JSON 请求体 / 错误语义');
+
+  await test('POST：参数从 JSON body 读（字符串/数字/布尔），query 上的参数一律 400 QUERY_NOT_ALLOWED', async () => {
+    const h = buildHostContractHarness({ name: 'post-json', playbookEntries: [makeActiveRule()] });
+    try {
+      // 字符串参数：body 而非 query
+      const added = await h.callRoute('/cognition-engine/gaps/add', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'POST JSON 探针', context: 'round-1' }),
+      });
+      assert.equal(added.status, 200, '合法 JSON body 应 200：' + added.body);
+      const gaps = await h.callRoute('/cognition-engine/gaps');
+      assert.ok(gaps.json.gaps.some((g: { text: string }) => g.text === 'POST JSON 探针'), 'body 参数要真的生效');
+
+      // 数字/布尔参数：String() 映射，handler 里的 Number()/=== 'true' 判断照常工作
+      const ep = await h.callRoute('/cognition-engine/episode/add', {
+        method: 'POST',
+        body: JSON.stringify({ problem: '发版前跑完整测试', kind: 'file', verified: true, ref: 'test' }),
+      });
+      assert.equal(ep.status, 200, ep.body);
+      assert.equal(ep.json.ok, true, '布尔 true 应映射为 "true" 被 handler 识别');
+      assert.ok(typeof ep.json.id === 'string' && ep.json.id.length > 0, '应返回新经验 id');
+
+      // query 参数：POST 不再接受（哪怕 body 也有值）
+      const withQuery = await h.callRoute('/cognition-engine/gaps/add', {
+        method: 'POST',
+        url: '/cognition-engine/gaps/add?text=from-query',
+        body: JSON.stringify({ text: 'from-body' }),
+      });
+      assert.equal(withQuery.status, 400);
+      assert.equal(withQuery.json.code, 'QUERY_NOT_ALLOWED');
+      const gapsAfter = await h.callRoute('/cognition-engine/gaps');
+      assert.ok(!gapsAfter.json.gaps.some((g: { text: string }) => g.text === 'from-query'), 'query 里的参数不能被采用');
+
+      // 空 body = {}：无参 POST 路由照常工作
+      const empty = await h.callRoute('/cognition-engine/cpe/freeze', { method: 'POST' });
+      assert.equal(empty.status, 200, '空请求体按 {} 处理：' + empty.body);
+    } finally {
+      h.teardown();
+    }
+  });
+
+  await test('POST：非法 JSON / 非对象 400；方法不对 405；请求体超 8MB 413；未分类异常 500 不泄露内部信息', async () => {
+    const h = buildHostContractHarness({ name: 'post-errors', playbookEntries: [makeActiveRule()] });
+    try {
+      for (const bad of ['{not json', '[1,2]', '"str"', '123', 'null']) {
+        const res = await h.callRoute('/cognition-engine/gaps/add', { method: 'POST', body: bad });
+        assert.equal(res.status, 400, '非法 JSON 应 400：' + bad + ' -> ' + res.status);
+        assert.equal(res.json.code, 'INVALID_JSON');
+      }
+      // 解析失败的请求不能产生副作用
+      const gaps = await h.callRoute('/cognition-engine/gaps');
+      assert.equal(gaps.json.gaps.length, 0, '被拒的请求不应写入数据');
+
+      // 405：GET 路由用 POST / POST 路由用 GET
+      const wrong1 = await h.callRoute('/cognition-engine/gaps', { method: 'POST', body: '{}' });
+      assert.equal(wrong1.status, 405);
+      const wrong2 = await h.callRoute('/cognition-engine/gaps/add', { method: 'GET' });
+      assert.equal(wrong2.status, 405);
+
+      // 413：超过 8MB 的请求体（不把 8MB 正文写进错误信息）
+      const huge = JSON.stringify({ text: 'x'.repeat(8 * 1024 * 1024 + 16) });
+      const tooBig = await h.callRoute('/cognition-engine/gaps/add', { method: 'POST', body: huge });
+      assert.equal(tooBig.status, 413);
+      assert.equal(tooBig.json.code, 'PAYLOAD_TOO_LARGE');
+      assert.ok(tooBig.body.length < 300, '413 响应不能回显请求体');
+
+      // 参数层：payload 不是合法 JSON → 400（不是 500）
+      const badPayload = await h.callRoute('/cognition-engine/import', {
+        method: 'POST',
+        body: JSON.stringify({ payload: '{broken' }),
+      });
+      assert.equal(badPayload.status, 400);
+      // 未分类异常（导入 facts 里混进 null → TypeError）→ 500 且只有通用错误码
+      const internal = await h.callRoute('/cognition-engine/import', {
+        method: 'POST',
+        body: JSON.stringify({ payload: JSON.stringify({ facts: [null] }) }),
+      });
+      assert.equal(internal.status, 500);
+      assert.deepEqual(internal.json, { error: 'internal error', code: 'INTERNAL' }, '500 不能把内部报错原文甩给客户端');
+      assert.ok(!/[A-Za-z]*Error|at .*\.ts|index\.ts/.test(internal.body), '500 响应不能带堆栈/内部路径');
+    } finally {
+      h.teardown();
+    }
+  });
+
+  await test('client.js：POST 的 query 串在 fetchT 里转成 JSON body（URL 抹掉查询串）', () => {
+    const src = readFileSync('client.js', 'utf8');
+    const start = src.indexOf('const normalizePost = ');
+    const end = src.indexOf('const fetchT = ', start);
+    assert.ok(start > 0 && end > start, 'client.js 应定义 normalizePost / fetchT');
+    const normalizePost = new Function(src.slice(start, end) + '; return normalizePost;')() as (
+      p: string,
+      init?: { method?: string; headers?: Record<string, string>; body?: string },
+    ) => [string, { method?: string; headers?: Record<string, string>; body?: string }];
+
+    const [p1, i1] = normalizePost('/cognition-engine/playbook/act?id=ctxt-00001&action=approve', { method: 'POST' });
+    assert.equal(p1, '/cognition-engine/playbook/act', 'query 必须从 URL 抹掉');
+    assert.deepEqual(JSON.parse(String(i1.body)), { id: 'ctxt-00001', action: 'approve' });
+    assert.equal(i1.headers?.['content-type'], 'application/json');
+    assert.equal(i1.method, 'POST');
+
+    // 没有 query 的 POST、GET、已带 body 的 POST 都原样不动
+    const [p2, i2] = normalizePost('/cognition-engine/consolidate', { method: 'POST' });
+    assert.equal(p2, '/cognition-engine/consolidate');
+    assert.equal(i2?.body, undefined);
+    const [p3, i3] = normalizePost('/cognition-engine/state?x=1');
+    assert.equal(p3, '/cognition-engine/state?x=1');
+    assert.equal(i3, undefined);
+    const [p4, i4] = normalizePost('/cognition-engine/pet-window/config', { method: 'POST', body: '{"a":1}' });
+    assert.equal(p4, '/cognition-engine/pet-window/config');
+    assert.equal(i4?.body, '{"a":1}');
+    // 确认 client.js 里没有绕过 fetchT 的 query 式 POST
+    assert.ok(!/fetch\((?!T\b)[^)]*method:\s*['"]POST['"]/s.test(src), '不应有绕过 fetchT 的 POST 调用');
+  });
+
   console.log('');
 
   if (failures.length === 0) {

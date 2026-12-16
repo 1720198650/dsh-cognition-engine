@@ -182,11 +182,27 @@ function createNextPanel(ctx) {
   const RD = { control: 6, card: 10, pill: 999 };
   // 口令头：上锁后所有请求都要带；口令存本机 localStorage（与旧版一致）
   const cogToken = () => { try { return localStorage.getItem('cognition-token') || ''; } catch (err) { return ''; } };
+  // POST 参数协议：服务端要求参数走 JSON 对象请求体，不认 query string。
+  // 面板里大量调用是 `postAction('/x?a=1&b=2')` 这种历史写法——这里统一转换：
+  // 有 query、没有 body 的 POST → 查询串变 JSON body，URL 抹掉查询串。
+  const normalizePost = (p, init) => {
+    const method = String((init && init.method) || 'GET').toUpperCase();
+    const q = typeof p === 'string' ? p.indexOf('?') : -1;
+    if (method !== 'POST' || q < 0 || (init && init.body !== undefined)) return [p, init];
+    const obj = {};
+    new URLSearchParams(p.slice(q + 1)).forEach((v, k) => { obj[k] = v; });
+    const next = Object.assign({}, init, {
+      headers: Object.assign({ 'content-type': 'application/json' }, (init && init.headers) || {}),
+      body: JSON.stringify(obj),
+    });
+    return [p.slice(0, q), next];
+  };
   const fetchT = (p, init) => {
     const tk = cogToken();
     const hd = Object.assign({}, (init && init.headers) || {});
     if (tk) hd['x-cognition-token'] = tk;
-    return fetch(p, Object.assign({}, init || {}, { headers: hd }));
+    const [url, nextInit] = normalizePost(p, Object.assign({}, init || {}, { headers: hd }));
+    return fetch(url, Object.assign({}, nextInit || {}, { headers: Object.assign({}, hd, (nextInit && nextInit.headers) || {}) }));
   };
 
   // ---- primitives ----

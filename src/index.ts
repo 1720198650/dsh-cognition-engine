@@ -5364,7 +5364,25 @@ void lastUserTextAccessor;
       return timingSafeEqual(got, want);
     };
 
-    /** 读 POST 请求体（上限 8MB）；宿主给的不是流就返回空串。 */
+    /**
+     * HTTP 层错误：带明确状态码，route() 原样转成 JSON 响应。
+     * 约定：400 参数/语义错误，405 方法不对，413 请求体过大，401 未授权（单独发送）。
+     * 其他任何未分类异常一律 500 `internal error`，细节只进宿主日志，不回给客户端
+     * （避免把文件路径/内部实现原文甩出去）。
+     */
+    class HttpError extends Error {
+      readonly status: number;
+      readonly code: string;
+      constructor(status: number, code: string, message: string) {
+        super(message);
+        this.name = 'HttpError';
+        this.status = status;
+        this.code = code;
+      }
+    }
+    const MAX_POST_BYTES = 8 * 1024 * 1024;
+
+    /** 读 POST 请求体（上限 8MB）；宿主给的不是流就返回空串。超限抛 413。 */
     const readRequestBody = async (request: unknown): Promise<string> => {
       const req = request as { [Symbol.asyncIterator]?: () => AsyncIterator<unknown> };
       if (typeof req[Symbol.asyncIterator] !== 'function') return '';
@@ -5373,10 +5391,26 @@ void lastUserTextAccessor;
       for await (const chunk of req as AsyncIterable<unknown>) {
         const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : (chunk as Buffer);
         size += buf.length;
-        if (size > 8 * 1024 * 1024) throw new Error('请求体太大（>8MB）');
+        if (size > MAX_POST_BYTES) throw new HttpError(413, 'PAYLOAD_TOO_LARGE', '请求体太大（上限 8MB）');
         chunks.push(buf);
       }
       return Buffer.concat(chunks).toString('utf8');
+    };
+
+    /** 严格解析 POST 的 JSON 对象请求体；空体当 {}，非法 JSON/非对象 → 400。 */
+    const parsePostBody = (raw: string): Record<string, unknown> => {
+      const trimmed = raw.replace(/^\uFEFF/, '').trim();
+      if (trimmed.length === 0) return {};
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        throw new HttpError(400, 'INVALID_JSON', '请求体不是合法 JSON');
+      }
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new HttpError(400, 'INVALID_JSON', 'POST 请求体必须是 JSON 对象');
+      }
+      return parsed as Record<string, unknown>;
     };
 
     /**
@@ -5410,12 +5444,51 @@ void lastUserTextAccessor;
                   send(response, 401, { error: 'unauthorized' });
                   return;
                 }
-                // 长文本必须走请求体：塞 query string 会超过 Node 的请求行上限（431），
-                // 而且 431 是 Node 自己回的，业务代码根本没机会报错。
-                const body = method === 'POST' ? await readRequestBody(request) : '';
-                send(response, 200, await produce(new URL(req.url ?? path, 'http://local'), body));
+                // ── POST 参数协议（#10）：参数只走 JSON 对象请求体 ──
+                //   · query string 上的参数一律拒绝（400 QUERY_NOT_ALLOWED）——
+                //     POST 塞 query 会撞 Node 请求行上限（431），长文本（导入/粘贴）
+                //     根本传不进去；而且 token 会出现在 URL/日志里。
+                //   · 请求体必须是合法 JSON 对象；解析失败是客户端错误 400，不是 500。
+                //   · handler 仍从 url.searchParams 读参数：这里把 JSON body 的字段
+                //     同构映射成 params 视图（字符串原样、数字/布尔转字符串、对象转 JSON），
+                //     这样 100+ 个既有 handler 不用改签名就全部改读 body，
+                //     GET 路由行为不变（仍读 query string）。
+                //   · 原始 body 字符串作为第二参传给 handler（readBodyJson 仍可用）。
+                const requestUrl = new URL(req.url ?? path, 'http://local');
+                let body = '';
+                let paramsUrl = requestUrl;
+                if (method === 'POST') {
+                  if (requestUrl.searchParams.size > 0) {
+                    throw new HttpError(400, 'QUERY_NOT_ALLOWED', 'POST 参数必须放在 JSON 请求体里（不能放在 URL 查询串）');
+                  }
+                  body = await readRequestBody(request);
+                  const json = parsePostBody(body);
+                  paramsUrl = new URL(requestUrl.pathname, 'http://local');
+                  for (const [key, value] of Object.entries(json)) {
+                    if (value === undefined || value === null) continue;
+                    paramsUrl.searchParams.set(
+                      key,
+                      typeof value === 'string'
+                        ? value
+                        : typeof value === 'number' || typeof value === 'boolean'
+                          ? String(value)
+                          : JSON.stringify(value),
+                    );
+                  }
+                }
+                send(response, 200, await produce(paramsUrl, body));
               } catch (error) {
-                send(response, 500, { error: messageOf(error) });
+                if (error instanceof HttpError) {
+                  send(response, error.status, { error: error.message, code: error.code });
+                } else {
+                  // 未分类异常：细节只写宿主日志，响应不泄露内部信息
+                  try {
+                    ctx.logger?.warn?.(`cognition-engine: 路由 ${path} 处理失败: ${messageOf(error)}`);
+                  } catch {
+                    /* 日志不可用不影响响应 */
+                  }
+                  send(response, 500, { error: 'internal error', code: 'INTERNAL' });
+                }
               }
             },
           }),
@@ -5439,7 +5512,7 @@ void lastUserTextAccessor;
       '/cognition-engine/gaps/add',
       (url) => {
         const text = url.searchParams.get('text') ?? '';
-        if (text.trim().length === 0) throw new Error('缺口描述不能为空');
+        if (text.trim().length === 0) throw new HttpError(400, 'BAD_REQUEST', '缺口描述不能为空');
         const context = url.searchParams.get('context');
         const { gap, duplicate } = gaps.add({ text, ...(context === null ? {} : { context }) });
         gaps.flush();
@@ -5499,7 +5572,7 @@ void lastUserTextAccessor;
       '/cognition-engine/feedback',
       (url) => {
         const message = url.searchParams.get('message') ?? '';
-        if (message.trim().length === 0) throw new Error('message 不能为空');
+        if (message.trim().length === 0) throw new HttpError(400, 'BAD_REQUEST', 'message 不能为空');
         return recordFeedback(message);
       },
       { method: 'POST' },
@@ -5749,7 +5822,7 @@ void lastUserTextAccessor;
       (url) => {
         const scope = url.searchParams.get('scope') ?? 'memory';
         if (scope !== 'memory' && scope !== 'all') {
-          throw new Error('scope 只能是 memory / all');
+          throw new HttpError(400, 'BAD_REQUEST', 'scope 只能是 memory / all');
         }
         let removed = 0;
         removed = memory.all().length;
@@ -5794,7 +5867,7 @@ void lastUserTextAccessor;
       '/cognition-engine/task/create',
       async (url) => {
         const description = (url.searchParams.get('description') ?? '').trim();
-        if (description.length === 0) throw new Error('description 不能为空');
+        if (description.length === 0) throw new HttpError(400, 'BAD_REQUEST', 'description 不能为空');
         const s = url.searchParams.get('startAt');
         const e = url.searchParams.get('endAt');
         const rawTopics = url.searchParams.get('topicIds');
@@ -5821,7 +5894,7 @@ void lastUserTextAccessor;
           ...(o === null ? {} : { order: Number(o) }),
           ...(pl === null ? {} : { parallel: pl === 'true' }),
         });
-        if (task === undefined) throw new Error('任务不存在');
+        if (task === undefined) throw new HttpError(400, 'BAD_REQUEST', '任务不存在');
         return { task };
       },
       { method: 'POST', requireAuth: explicitLock },
@@ -5848,7 +5921,7 @@ void lastUserTextAccessor;
       async (url) => {
         const id = url.searchParams.get('id') ?? '';
         const ok = await taskManager.delete_task(id);
-        if (!ok) throw new Error('任务不存在');
+        if (!ok) throw new HttpError(400, 'BAD_REQUEST', '任务不存在');
         proactiveStore.clearByTarget(id, '任务已删除');
         return { id, deleted: true };
       },
@@ -5863,7 +5936,7 @@ void lastUserTextAccessor;
         const id = url.searchParams.get('id') ?? '';
         const status = url.searchParams.get('status') ?? '';
         if (status !== 'PENDING' && status !== 'IN_PROGRESS' && status !== 'COMPLETED') {
-          throw new Error('status 只能是 PENDING / IN_PROGRESS / COMPLETED');
+          throw new HttpError(400, 'BAD_REQUEST', 'status 只能是 PENDING / IN_PROGRESS / COMPLETED');
         }
         const clue = url.searchParams.get('clue');
         const task = await taskManager.update_task_progress(
@@ -5893,7 +5966,7 @@ void lastUserTextAccessor;
         const id = url.searchParams.get('id') ?? '';
         const restore = url.searchParams.get('restore') === 'true';
         const ok = restore ? memory.restoreDeleted(id) : memory.softDelete(id);
-        if (!ok) throw new Error(restore ? '没有可恢复的记忆' : '记忆不存在');
+        if (!ok) throw new HttpError(400, 'BAD_REQUEST', restore ? '没有可恢复的记忆' : '记忆不存在');
         refreshEvidence();
         // 联动：准则的证据链可能因此断裂 → 相关提醒要重算；已恢复则清掉旧的
         if (restore) proactiveStore.clearByTarget(id, '记忆已恢复');
@@ -5924,8 +5997,8 @@ void lastUserTextAccessor;
         const reason = (url.searchParams.get('reason') ?? '').trim();
         const dryRun = url.searchParams.get('dryRun') === 'true';
 
-        if (id.length === 0) throw new Error('需要 id');
-        if (reason.length < 4) throw new Error('必须给 reason（≥4 字）：真删不可恢复，要留下为什么删');
+        if (id.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 id');
+        if (reason.length < 4) throw new HttpError(400, 'BAD_REQUEST', '必须给 reason（≥4 字）：真删不可恢复，要留下为什么删');
 
         const fact = memory.all().find((item) => item.id === id);
         if (fact === undefined) {
@@ -6131,7 +6204,7 @@ void lastUserTextAccessor;
           ...(recordedAt === null ? {} : { recordedAt: Number(recordedAt) }),
           ...(superseded === null ? {} : { superseded: superseded === 'true' }),
         });
-        if (fact === undefined) throw new Error('记忆不存在');
+        if (fact === undefined) throw new HttpError(400, 'BAD_REQUEST', '记忆不存在');
         void stateStore.flush();
         return {
           id: fact.id,
@@ -6157,10 +6230,10 @@ void lastUserTextAccessor;
       (url) => {
         const id = (url.searchParams.get('id') ?? '').trim();
         const raw = url.searchParams.get('decay');
-        if (id.length === 0) throw new Error('需要 id');
-        if (raw === null) throw new Error('需要 decay（1-10）');
+        if (id.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 id');
+        if (raw === null) throw new HttpError(400, 'BAD_REQUEST', '需要 decay（1-10）');
         const value = Number(raw);
-        if (!Number.isFinite(value)) throw new Error('decay 必须是数字 1-10');
+        if (!Number.isFinite(value)) throw new HttpError(400, 'BAD_REQUEST', 'decay 必须是数字 1-10');
         const fact = memory.setDecay(id, value);
         void stateStore.flush();
         return { id: fact.id, decay: fact.decay ?? 1 };
@@ -6173,7 +6246,7 @@ void lastUserTextAccessor;
       '/cognition-engine/memory/create',
       (url) => {
         const content = (url.searchParams.get('content') ?? '').trim();
-        if (content.length === 0) throw new Error('content 不能为空');
+        if (content.length === 0) throw new HttpError(400, 'BAD_REQUEST', 'content 不能为空');
         const subject = url.searchParams.get('subject') ?? undefined;
         // 界面手写记忆：允许顺手给出处（可选）。有就记，没有就是「无从溯源」的记忆。
         const anchorRef = (url.searchParams.get('anchorRef') ?? '').trim();
@@ -6302,7 +6375,7 @@ void lastUserTextAccessor;
             : { aliases: aliasesRaw.split(',').map((a) => a.trim()).filter((a) => a.length > 0) }),
           ...(parentRaw === null ? {} : { parentId: parentRaw.length === 0 ? null : parentRaw }),
         });
-        if (!ok) throw new Error('主题更新失败：不存在、重名或父级非法');
+        if (!ok) throw new HttpError(400, 'BAD_REQUEST', '主题更新失败：不存在、重名或父级非法');
         await topics.flush();
         return { id, updated: true };
       },
@@ -6313,7 +6386,7 @@ void lastUserTextAccessor;
       '/cognition-engine/topics/archive',
       async (url) => {
         const id = url.searchParams.get('id') ?? '';
-        if (!topics.archive(id)) throw new Error('主题不存在');
+        if (!topics.archive(id)) throw new HttpError(400, 'BAD_REQUEST', '主题不存在');
         await topics.flush();
         return { id, archived: true };
       },
@@ -6337,16 +6410,16 @@ void lastUserTextAccessor;
           return { targetType, id, topicIds: valid };
         }
         if (targetType === 'rule') {
-          if (!playbook.setTopics(id, valid)) throw new Error('准则不存在');
+          if (!playbook.setTopics(id, valid)) throw new HttpError(400, 'BAD_REQUEST', '准则不存在');
           await playbook.flush();
           return { targetType, id, topicIds: valid };
         }
         if (targetType === 'task') {
           const task = await taskManager.set_meta(id, { topicIds: valid });
-          if (task === undefined) throw new Error('任务不存在');
+          if (task === undefined) throw new HttpError(400, 'BAD_REQUEST', '任务不存在');
           return { targetType, id, topicIds: valid };
         }
-        throw new Error('targetType 只能是 memory / rule / task');
+        throw new HttpError(400, 'BAD_REQUEST', 'targetType 只能是 memory / rule / task');
       },
       { method: 'POST', requireAuth: explicitLock },
     );
@@ -6605,7 +6678,7 @@ void lastUserTextAccessor;
           case 'usage': {
             const kind = url.searchParams.get('kind') ?? '';
             const allowed = ['applied', 'appliedGood', 'appliedBad', 'missed', 'userCorrected'];
-            if (!allowed.includes(kind)) throw new Error(`kind 只能是 ${allowed.join(' / ')}`);
+            if (!allowed.includes(kind)) throw new HttpError(400, 'BAD_REQUEST', `kind 只能是 ${allowed.join(' / ')}`);
             ok = playbook.markUsage(id, kind as 'applied', url.searchParams.get('trace') ?? '');
             break;
           }
@@ -6643,11 +6716,11 @@ void lastUserTextAccessor;
             break;
           }
           default:
-            throw new Error(
+            throw new HttpError(400, 'BAD_REQUEST', 
               'action 只能是 accept/reject/retire/revive/revise/extend/helpful/harmful/delete/flags/promote',
             );
         }
-        if (!ok && !softFail) throw new Error(`准则本操作失败：${action} ${id}`);
+        if (!ok && !softFail) throw new HttpError(400, 'BAD_REQUEST', `准则本操作失败：${action} ${id}`);
         await playbook.flush();
         return { id, action, ok, ...(gate === undefined ? {} : { gate }) };
       },
@@ -7527,11 +7600,11 @@ route(
 
       // 护栏 1：sessionId 必须匹配格式（session-purge 的第一条护栏）
       const valid = validateSessionId(sessionId);
-      if (!valid.ok) throw new Error(valid.reason);
+      if (!valid.ok) throw new HttpError(400, 'BAD_REQUEST', valid.reason ?? 'sessionId 不合法');
       // 护栏 2：reason 必填（crewship：空理由要 400，删数据要留为什么删）
-      if (reason.length < 4) throw new Error('必须给 reason（≥4 字）：删数据要留下为什么删');
+      if (reason.length < 4) throw new HttpError(400, 'BAD_REQUEST', '必须给 reason（≥4 字）：删数据要留下为什么删');
       // 护栏 3：当前活跃会话拒绝（hermes：active 的 never a candidate）
-      if (sessionId === lastSessionId) throw new Error('拒绝：这是当前活跃会话，不能删它自己的派生数据');
+      if (sessionId === lastSessionId) throw new HttpError(400, 'BAD_REQUEST', '拒绝：这是当前活跃会话，不能删它自己的派生数据');
 
       const root = dataDir();
       const targets = [
@@ -7640,10 +7713,10 @@ route(
     '/cognition-engine/backup/restore',
     async (url) => {
       const name = (url.searchParams.get('name') ?? '').trim();
-      if (name.length === 0) throw new Error('需要 name（备份文件名，从 /backup/list 取）');
+      if (name.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 name（备份文件名，从 /backup/list 取）');
       // 只允许恢复列表里存在的名字，避免路径穿越
       const hit = listBackups(backupDir()).find((entry) => entry.name === name);
-      if (hit === undefined) throw new Error(`没有这份备份：${name}`);
+      if (hit === undefined) throw new HttpError(400, 'BAD_REQUEST', `没有这份备份：${name}`);
       // 恢复前的 safetyBackup 也要读到最新状态，否则「回退凭据」本身就漏数据
       await Promise.all([
         stateStore.flush().catch(() => undefined),
@@ -7685,9 +7758,9 @@ route(
    */
   route('/cognition-engine/memory/source', (url) => {
     const id = (url.searchParams.get('id') ?? '').trim();
-    if (id.length === 0) throw new Error('id 不能为空');
+    if (id.length === 0) throw new HttpError(400, 'BAD_REQUEST', 'id 不能为空');
     const fact = memory.get(id);
-    if (fact === undefined) throw new Error(`没有这条记忆：${id}`);
+    if (fact === undefined) throw new HttpError(400, 'BAD_REQUEST', `没有这条记忆：${id}`);
     const anchor = fact.anchor;
     if (anchor === undefined) {
       return {
@@ -7728,7 +7801,7 @@ route(
         const oldId = url.searchParams.get('old') ?? '';
         const newId = url.searchParams.get('new') ?? '';
         const reason = url.searchParams.get('reason') ?? undefined;
-        if (oldId.length === 0 || newId.length === 0) throw new Error('需要 old 和 new 两个记忆 id');
+        if (oldId.length === 0 || newId.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 old 和 new 两个记忆 id');
         const result = memory.supersede(oldId, newId, Date.now(), reason);
         observeSupersede(oldId, newId, reason);
         refreshEvidence();
@@ -7843,7 +7916,7 @@ route(
     // 资料层：按需检索（收件页与工具共用）
     route('/cognition-engine/sources/search', (url) => {
       const query = (url.searchParams.get('q') ?? '').trim();
-      if (query.length === 0) throw new Error('需要 q');
+      if (query.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 q');
       const hits = library.search(query, {
         k: Number(url.searchParams.get('k') ?? 5),
         maxChars: Number(url.searchParams.get('maxChars') ?? 1500),
@@ -7859,7 +7932,7 @@ route(
       '/cognition-engine/sources/delete',
       (url) => {
         const sourceId = (url.searchParams.get('sourceId') ?? '').trim();
-        if (sourceId.length === 0) throw new Error('需要 sourceId');
+        if (sourceId.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 sourceId');
         const removed = library.deleteSource(sourceId);
         // 顺手落下还挂着的候选，否则待审里会留一条指向空资料的记录
         const dangling = inbox
@@ -7877,7 +7950,7 @@ route(
       (url, body) => {
         const json = readBodyJson(body);
         const kind = (url.searchParams.get('kind') ?? bodyString(json, 'kind') ?? '').trim();
-        if (kind !== 'goal' && kind !== 'prefer' && kind !== 'forbid') throw new Error('kind 只能是 goal / prefer / forbid');
+        if (kind !== 'goal' && kind !== 'prefer' && kind !== 'forbid') throw new HttpError(400, 'BAD_REQUEST', 'kind 只能是 goal / prefer / forbid');
         const text = (url.searchParams.get('text') ?? bodyString(json, 'text') ?? '').trim();
         const denyRaw = url.searchParams.get('deny') ?? bodyString(json, 'deny') ?? '';
         const deny = denyRaw.split(/[,，、]/).map((word) => word.trim()).filter((word) => word.length > 0);
@@ -7905,7 +7978,7 @@ route(
       '/cognition-engine/stance/remove',
       (url) => {
         const id = (url.searchParams.get('id') ?? '').trim();
-        if (id.length === 0) throw new Error('需要 id');
+        if (id.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 id');
         return { removed: stance.remove(id), items: stance.list() };
       },
       { method: 'POST', requireAuth: explicitLock },
@@ -7926,7 +7999,7 @@ route(
       '/cognition-engine/stance/update',
       (url, body) => {
         const id = (url.searchParams.get('id') ?? '').trim();
-        if (id.length === 0) throw new Error('需要 id');
+        if (id.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 id');
         const json = readBodyJson(body);
         // 只挑认识的字段，其余忽略——不让调用方塞进奇怪的东西
         const patch: {
@@ -7957,7 +8030,7 @@ route(
         }
         const updated = stance.update(id, patch);
         if (updated === undefined) {
-          throw new Error('更新失败：id 不存在，或改完会跟已有条目重复，或文本太短（<4 字）');
+          throw new HttpError(400, 'BAD_REQUEST', '更新失败：id 不存在，或改完会跟已有条目重复，或文本太短（<4 字）');
         }
         return { updated, items: stance.list() };
       },
@@ -8052,10 +8125,10 @@ route(
             ? [pairRaw[0], pairRaw[1]]
             : ['', ''];
         if (subjects[0].length === 0 || subjects[1].length === 0) {
-          throw new Error('需要 subjects: ["主体A", "主体B"]');
+          throw new HttpError(400, 'BAD_REQUEST', '需要 subjects: ["主体A", "主体B"]');
         }
         if (templates.length === 0) {
-          throw new Error('需要 templates: ["…{subject}…"]');
+          throw new HttpError(400, 'BAD_REQUEST', '需要 templates: ["…{subject}…"]');
         }
         return { ...buildMirrorCases({ templates, subjectPair: subjects }), disclaimer: BIAS_DISCLAIMER };
       },
@@ -8120,7 +8193,7 @@ route(
         const questions = Array.isArray(json['questions'])
           ? (json['questions'] as unknown[]).filter((x): x is string => typeof x === 'string')
           : [];
-        if (questions.length === 0) throw new Error('需要 questions: ["问题1", …]');
+        if (questions.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 questions: ["问题1", …]');
         const personaText = typeof json['persona'] === 'string' ? json['persona'] : '';
         const withP = questions.map((q) => buildPrompt(q, personaText));
         const withoutP = questions.map((q) => buildPrompt(q));
@@ -8209,7 +8282,7 @@ route(
       '/cognition-engine/voice/remove',
       (url) => {
         const id = (url.searchParams.get('id') ?? '').trim();
-        if (id.length === 0) throw new Error('需要 id');
+        if (id.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 id');
         return { removed: voice.remove(id), stats: voice.stats() };
       },
       { method: 'POST', requireAuth: explicitLock },
@@ -8221,8 +8294,8 @@ route(
     async (url, body) => {
       const json = readBodyJson(body);
       const question = (url.searchParams.get('q') ?? bodyString(json, 'q') ?? '').trim();
-      if (question.length < 4) throw new Error('需要 q（要搞清楚的问题，至少 4 个字）');
-      if (!autoToggles().deepResearch) throw new Error('深研开关是关的：一次约 ¥0.1，先在面板打开再跑');
+      if (question.length < 4) throw new HttpError(400, 'BAD_REQUEST', '需要 q（要搞清楚的问题，至少 4 个字）');
+      if (!autoToggles().deepResearch) throw new HttpError(400, 'BAD_REQUEST', '深研开关是关的：一次约 ¥0.1，先在面板打开再跑');
       return runDeepResearch(question);
     },
     { method: 'POST', requireAuth: explicitLock },
@@ -8696,7 +8769,7 @@ route(
         citation: renderVerbatimCitation(records[0]),
       };
     }
-    throw new Error('需要 id（vrb-xxx）或 factId（mem-xxx）');
+    throw new HttpError(400, 'BAD_REQUEST', '需要 id（vrb-xxx）或 factId（mem-xxx）');
   });
 
   route('/cognition-engine/verbatim/stats', () => verbatimStore.stats());
@@ -8705,7 +8778,7 @@ route(
     async (url, body) => {
       const json = readBodyJson(body);
       const text = (url.searchParams.get('text') ?? bodyString(json, 'text') ?? '').trim();
-      if (text.length === 0) throw new Error('需要 text（你那句纠正）');
+      if (text.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 text（你那句纠正）');
       return runCorrectionChain(text);
     },
     { method: 'POST', requireAuth: explicitLock },
@@ -8726,10 +8799,10 @@ route(
         const reason = (url.searchParams.get('reason') ?? bodyString(json, 'reason') ?? '').trim();
         const diagnosis = (url.searchParams.get('diagnosis') ?? bodyString(json, 'diagnosis') ?? '').trim();
         const by = (url.searchParams.get('by') ?? bodyString(json, 'by') ?? 'user') === 'auto' ? 'auto' : 'user';
-        if (target !== 'fact' && target !== 'rule') throw new Error('target 只能是 fact / rule');
-        if (targetId.length === 0) throw new Error('需要 targetId');
-        if (content.length === 0) throw new Error('需要 content（改后的内容）');
-        if (diagnosis.length < 4) throw new Error('必须写诊断（≥4 字）：错在哪、以后怎么避免');
+        if (target !== 'fact' && target !== 'rule') throw new HttpError(400, 'BAD_REQUEST', 'target 只能是 fact / rule');
+        if (targetId.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 targetId');
+        if (content.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 content（改后的内容）');
+        if (diagnosis.length < 4) throw new HttpError(400, 'BAD_REQUEST', '必须写诊断（≥4 字）：错在哪、以后怎么避免');
         if (by === 'auto') {
           // 自动修订要过门槛：开关 / 用户明确纠正 / 冷却 / 当天上限
           const last = revisionLog.lastAt(targetId);
@@ -8747,7 +8820,7 @@ route(
             cooldownHours: config.reviseCooldownHours,
             maxPerDay: config.reviseMaxPerDay,
           });
-          if (!gate.allow) throw new Error('自动修订被门槛挡住：' + gate.reason);
+          if (!gate.allow) throw new HttpError(400, 'BAD_REQUEST', '自动修订被门槛挡住：' + gate.reason);
         }
 
         if (target === 'fact') {
@@ -8770,7 +8843,7 @@ route(
           return { record, factId: fact.id };
         }
         const entry = playbook.get(targetId);
-        if (entry === undefined) throw new Error('没有这条准则：' + targetId);
+        if (entry === undefined) throw new HttpError(400, 'BAD_REQUEST', '没有这条准则：' + targetId);
         const before = { id: entry.id, content: entry.content, boundaryEnvs: entry.boundaryEnvs ?? [] };
         const marked = markAuto(content);
         const record = revisionLog.backup({ target: 'rule', targetId, before, after: { content: marked }, reason: reason || '（未写原因）', diagnosis, by });
@@ -8786,12 +8859,12 @@ route(
       '/cognition-engine/autorevise/undo',
       (url) => {
         const id = (url.searchParams.get('id') ?? '').trim();
-        if (id.length === 0) throw new Error('需要 id');
+        if (id.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 id');
         const record = revisionLog.list(200).find((item) => item.id === id);
-        if (record === undefined) throw new Error('没有这条修订记录：' + id);
-        if (record.undone === true) throw new Error('这条已经回滚过了');
+        if (record === undefined) throw new HttpError(400, 'BAD_REQUEST', '没有这条修订记录：' + id);
+        if (record.undone === true) throw new HttpError(400, 'BAD_REQUEST', '这条已经回滚过了');
         const previous = String((record.before as { content?: unknown }).content ?? '');
-        if (previous.length === 0) throw new Error('存档里没有修改前的内容，无法回滚');
+        if (previous.length === 0) throw new HttpError(400, 'BAD_REQUEST', '存档里没有修改前的内容，无法回滚');
         if (record.target === 'fact') {
           const fact = memory.ingest({
             content: unmarkAuto(previous),
@@ -8847,10 +8920,10 @@ route(
       '/cognition-engine/autolearn/run',
       async (url, body) => {
         const toggles = autoToggles();
-        if (!toggles.autoLearn) throw new Error('自动联网学习是关着的：先在设置里打开（避免在我不知情的时候花你的钱）');
+        if (!toggles.autoLearn) throw new HttpError(400, 'BAD_REQUEST', '自动联网学习是关着的：先在设置里打开（避免在我不知情的时候花你的钱）');
         const json = readBodyJson(body);
         const text = (url.searchParams.get('text') ?? bodyString(json, 'text') ?? '').trim();
-        if (text.length === 0) throw new Error('需要 text（要学什么）');
+        if (text.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 text（要学什么）');
         const result = await importFromSearch(text, 'manual');
         return result;
       },
@@ -8969,14 +9042,14 @@ route(
       options: { boundary?: string[]; auto?: boolean } = {},
     ): { kind: string; ref: string; tentative: boolean } => {
       const candidate = learning.get(candidateId);
-      if (candidate === undefined) throw new Error('没有这个候选：' + candidateId);
-      if (candidate.status !== 'pending') throw new Error('候选状态是 ' + candidate.status + '，不能再采用');
+      if (candidate === undefined) throw new HttpError(400, 'BAD_REQUEST', '没有这个候选：' + candidateId);
+      if (candidate.status !== 'pending') throw new HttpError(400, 'BAD_REQUEST', '候选状态是 ' + candidate.status + '，不能再采用');
       const checked = checkAnchor(candidate.anchor, anchorLookup, anchorOptions);
-      if (!checked.ok) throw new Error('锚校验没通过，拒绝写入：' + checked.reason);
+      if (!checked.ok) throw new HttpError(400, 'BAD_REQUEST', '锚校验没通过，拒绝写入：' + checked.reason);
       // 立场层：违反 forbid 判据的候选不入库（判据只做明确词命中，不语义推断）
       const violation = stance.violates(candidate.content);
       if (violation.violates) {
-        throw new Error('违反判据「' + (violation.rule?.text ?? '') + '」（命中「' + (violation.word ?? '') + '」），不入库');
+        throw new HttpError(400, 'BAD_REQUEST', '违反判据「' + (violation.rule?.text ?? '') + '」（命中「' + (violation.word ?? '') + '」），不入库');
       }
 
       if (candidate.kind === 'fact') {
@@ -9021,7 +9094,7 @@ route(
           ? options.boundary
           : [candidate.subject === undefined ? '通用（自动派生，可改）' : candidate.subject];
         if (!tentative && boundary.length === 0) {
-          throw new Error('准则候选必须填适用边界：没有边界的准则会被到处套用');
+          throw new HttpError(400, 'BAD_REQUEST', '准则候选必须填适用边界：没有边界的准则会被到处套用');
         }
         const outcome = playbook.addManual({
           content: candidate.content,
@@ -9029,14 +9102,14 @@ route(
           confidence: candidate.confidence,
           ...(tentative ? { tentative: true } : {}),
         });
-        if (!outcome.accepted) throw new Error('准则没写进去：' + (outcome.reason ?? '未知原因'));
+        if (!outcome.accepted) throw new HttpError(400, 'BAD_REQUEST', '准则没写进去：' + (outcome.reason ?? '未知原因'));
         const ruleId = (outcome as { entry?: { id?: string }; merged?: { id?: string } }).entry?.id ?? (outcome as { merged?: { id?: string } }).merged?.id ?? 'unknown';
         learning.markAccepted(candidateId, ruleId);
         touch();
         void stateStore.flush();
         return { kind: 'rule', ref: ruleId, tentative };
       }
-      throw new Error('技能候选暂未开放');
+      throw new HttpError(400, 'BAD_REQUEST', '技能候选暂未开放');
     };
 
     /**
@@ -9167,7 +9240,7 @@ route(
       '/cognition-engine/learn/accept',
       (url, body) => {
         const id = (url.searchParams.get('id') ?? '').trim();
-        if (id.length === 0) throw new Error('需要 id');
+        if (id.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 id');
         const json = readBodyJson(body);
         const boundaryRaw = url.searchParams.get('boundary') ?? bodyString(json, 'boundary') ?? '';
         const boundary = boundaryRaw.split(/[,，、]/).map((item) => item.trim()).filter((item) => item.length > 0);
@@ -9185,7 +9258,7 @@ route(
       '/cognition-engine/learn/reject',
       (url) => {
         const id = (url.searchParams.get('id') ?? '').trim();
-        if (id.length === 0) throw new Error('需要 id');
+        if (id.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 id');
         return learning.reject(id, url.searchParams.get('reason') ?? undefined);
       },
       { method: 'POST', requireAuth: explicitLock },
@@ -9264,10 +9337,10 @@ route(
         const srcUrl = String(json.url ?? '').trim();
         const title = String(json.title ?? '').trim();
         const rawText = String(json.text ?? '');
-        if (!/^https?:\/\/\S+$/i.test(srcUrl)) throw new Error('url 必须是 http(s) 地址');
-        if (title.length === 0) throw new Error('需要 title（用来在列表里认人）');
+        if (!/^https?:\/\/\S+$/i.test(srcUrl)) throw new HttpError(400, 'BAD_REQUEST', 'url 必须是 http(s) 地址');
+        if (title.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 title（用来在列表里认人）');
         const extracted = extractText(rawText, { maxChars: 20000 });
-        if (extracted.text.trim().length < 200) throw new Error('正文太短（<200 字），没有收录价值');
+        if (extracted.text.trim().length < 200) throw new HttpError(400, 'BAD_REQUEST', '正文太短（<200 字），没有收录价值');
         const record = sources.append({
           kind: 'web',
           title,
@@ -9364,7 +9437,7 @@ route(
       (_url, body) => {
         const json = readBodyJson(body);
         const text = String(json.text ?? '');
-        if (text.trim().length < 20) throw new Error('内容太短（至少 20 字符）');
+        if (text.trim().length < 20) throw new HttpError(400, 'BAD_REQUEST', '内容太短（至少 20 字符）');
         const manifest = parseSkillMarkdown(text);
         const conflict = findConflict(
           { name: manifest.name, description: manifest.description },
@@ -9403,7 +9476,7 @@ route(
       '/cognition-engine/skill-search',
       async (url) => {
         const q = (url.searchParams.get('q') ?? '').trim();
-        if (q.length < 2) throw new Error('关键词至少 2 个字符');
+        if (q.length < 2) throw new HttpError(400, 'BAD_REQUEST', '关键词至少 2 个字符');
         const res = await fetch('https://www.skills.sh/api/search?q=' + encodeURIComponent(q), {
           headers: { accept: 'application/json' },
         });
@@ -9492,12 +9565,12 @@ route(
       '/cognition-engine/skill-fetch',
       async (url) => {
         const id = (url.searchParams.get('id') ?? '').trim();
-        if (!/^[\w.-]+\/[\w.-]+\/[\w.-]+$/.test(id)) throw new Error('id 格式应为 owner/repo/skill');
+        if (!/^[\w.-]+\/[\w.-]+\/[\w.-]+$/.test(id)) throw new HttpError(400, 'BAD_REQUEST', 'id 格式应为 owner/repo/skill');
         const res = await fetch('https://www.skills.sh/' + id, { headers: { accept: 'text/html' } });
         if (!res.ok) throw new Error('skills.sh 返回 HTTP ' + res.status);
         const html = await res.text();
         const text = htmlToSkillText(html);
-        if (text.length < 200) throw new Error('抓到的正文太短（' + text.length + ' 字符），请手动粘贴 SKILL.md');
+        if (text.length < 200) throw new HttpError(400, 'BAD_REQUEST', '抓到的正文太短（' + text.length + ' 字符），请手动粘贴 SKILL.md');
         const manifest = parseSkillMarkdown(text);
         const conflict = findConflict(
           { name: manifest.name, description: manifest.description },
@@ -9535,11 +9608,11 @@ route(
         const json = readBodyJson(body);
         const id = String(json.id ?? url.searchParams.get('id') ?? '').trim();
         const action = String(json.action ?? url.searchParams.get('action') ?? '').trim();
-        if (id.length === 0) throw new Error('需要 id');
-        if (!['approve', 'reject', 'delete'].includes(action)) throw new Error('action 只能是 approve / reject / delete');
+        if (id.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 id');
+        if (!['approve', 'reject', 'delete'].includes(action)) throw new HttpError(400, 'BAD_REQUEST', 'action 只能是 approve / reject / delete');
         const list = loadSkillImports();
         const idx = list.findIndex((it) => it.id === id);
-        if (idx < 0) throw new Error('导入候选不存在：' + id);
+        if (idx < 0) throw new HttpError(400, 'BAD_REQUEST', '导入候选不存在：' + id);
         if (action === 'delete') {
           list.splice(idx, 1);
           saveSkillImports(list);
@@ -9558,7 +9631,7 @@ route(
       async (url) => {
         const sourceId = url.searchParams.get('sourceId') ?? '';
         const record = sources.get(sourceId);
-        if (record === undefined) throw new Error('来源不存在：' + sourceId);
+        if (record === undefined) throw new HttpError(400, 'BAD_REQUEST', '来源不存在：' + sourceId);
         indexSourceNow(record);
         const note = await distillSourceNote(record);
         return { note, stats: library.stats() };
@@ -9605,7 +9678,7 @@ route(
       '/cognition-engine/inbox/accept',
       (url, body) => {
         const id = (url.searchParams.get('id') ?? '').trim();
-        if (id.length === 0) throw new Error('需要 id');
+        if (id.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 id');
         // 正文可能是一整篇文章：优先从请求体取，query 只作兼容回退
         const json = readBodyJson(body);
         const contentOverride = url.searchParams.get('content') ?? bodyString(json, 'content');
@@ -9620,7 +9693,7 @@ route(
         const pendingCand = inbox.get(id);
         const sourceId = pendingCand?.sourceId;
         if (sourceId !== undefined && sources.get(sourceId) === undefined) {
-          throw new Error('来源记录不存在（' + sourceId + '），拒绝采用：没有证据的内容不能进记忆');
+          throw new HttpError(400, 'BAD_REQUEST', '来源记录不存在（' + sourceId + '），拒绝采用：没有证据的内容不能进记忆');
         }
         // 长资料采用时不把两万字塞进一条记忆：落「入口 + 要点」，全文留在资料库。
         // 老行为是落 summary（前 200 字），等于把论文开头当内容，用户当场指出过。
@@ -9668,19 +9741,19 @@ route(
       '/cognition-engine/inbox/add-file',
       (url) => {
         const rawPath = (url.searchParams.get('path') ?? '').trim();
-        if (rawPath.length === 0) throw new Error('需要 path');
+        if (rawPath.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 path');
         const filePath = expandHome(rawPath);
         let info;
         try {
           info = statSync(filePath);
         } catch {
           // 把收到的原串也打出来：路径里有多余字符（空格/引号/全角括号）时能一眼看出
-          throw new Error('读不到这个文件：' + JSON.stringify(filePath));
+          throw new HttpError(400, 'BAD_REQUEST', '读不到这个文件：' + JSON.stringify(filePath));
         }
-        if (!info.isFile()) throw new Error('不是普通文件');
-        if (info.size > 4 * 1024 * 1024) throw new Error('文件太大（>4MB）：先截取片段再放');
+        if (!info.isFile()) throw new HttpError(400, 'BAD_REQUEST', '不是普通文件');
+        if (info.size > 4 * 1024 * 1024) throw new HttpError(400, 'BAD_REQUEST', '文件太大（>4MB）：先截取片段再放');
         const buf = readFileSync(filePath);
-        if (buf.includes(0)) throw new Error('看起来是二进制文件，只能导入纯文本');
+        if (buf.includes(0)) throw new HttpError(400, 'BAD_REQUEST', '看起来是二进制文件，只能导入纯文本');
         // 编码要判：Excel/统计局导出的 CSV 默认是 GBK，按 UTF-8 读就是一屏乱码
         const decoded = decodeTextBuffer(buf);
         // 文件导入给更大上限：论文 HTML 光导航就几千字，6000 会只截到菜单
@@ -9735,7 +9808,7 @@ route(
       (url) => {
         const id = url.searchParams.get('id') ?? '';
         const entry = pendingUploads.get(id);
-        if (entry === undefined) throw new Error('上传会话不存在或已过期，请重新选择文件');
+        if (entry === undefined) throw new HttpError(400, 'BAD_REQUEST', '上传会话不存在或已过期，请重新选择文件');
         entry.parts.push(url.searchParams.get('text') ?? '');
         entry.at = Date.now();
         return { id, chunks: entry.parts.length };
@@ -9747,10 +9820,10 @@ route(
       (url) => {
         const id = url.searchParams.get('id') ?? '';
         const entry = pendingUploads.get(id);
-        if (entry === undefined) throw new Error('上传会话不存在或已过期，请重新选择文件');
+        if (entry === undefined) throw new HttpError(400, 'BAD_REQUEST', '上传会话不存在或已过期，请重新选择文件');
         pendingUploads.delete(id);
         const raw = entry.parts.join('');
-        if (raw.trim().length === 0) throw new Error('文件是空的');
+        if (raw.trim().length === 0) throw new HttpError(400, 'BAD_REQUEST', '文件是空的');
         const text = extractText(raw, { maxChars: 20000 });
         // 网页来源：commit 时带 url=，kind 记 web，url 同时写 locator（旧字段语义就是「来源地址」）。
         // 本机文件不带 url，行为与之前完全一致。
@@ -9816,7 +9889,7 @@ route(
       '/cognition-engine/inbox/reject',
       (url) => {
         const id = (url.searchParams.get('id') ?? '').trim();
-        if (id.length === 0) throw new Error('需要 id');
+        if (id.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 id');
         return inbox.reject(id, url.searchParams.get('reason') ?? undefined);
       },
       { method: 'POST', requireAuth: explicitLock },
@@ -9824,7 +9897,7 @@ route(
     route('/cognition-engine/settings/inject-mode', (url) => {
       if (url.searchParams.get('mode') === null) return { mode: injectMode };
       const mode = url.searchParams.get('mode');
-      if (!isInjectMode(mode)) throw new Error('mode 只能是 off / index / full');
+      if (!isInjectMode(mode)) throw new HttpError(400, 'BAD_REQUEST', 'mode 只能是 off / index / full');
       injectMode = mode;
       settings.writeInjectMode(mode);
       return { mode: injectMode };
@@ -9834,7 +9907,7 @@ route(
       const content = (url.searchParams.get('content') ?? '').trim();
       const entry = id.length === 0 ? undefined : playbook.get(id);
       const candidate = content.length > 0 ? content : entry?.content ?? '';
-      if (candidate.length === 0) throw new Error('需要 id 或 content');
+      if (candidate.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 id 或 content');
       return runPracticeProbes({
         candidate,
         turns: buildProbeTurns(config.probeMaxTurns ?? 60),
@@ -9847,7 +9920,7 @@ route(
       '/cognition-engine/brief',
       (url) => {
         const task = (url.searchParams.get('task') ?? '').trim();
-        if (task.length === 0) throw new Error('需要 task 参数');
+        if (task.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 task 参数');
         const facts = memory
           .all()
           .filter((fact) => fact.deletedAt === undefined && fact.archived !== true)
@@ -9890,7 +9963,7 @@ route(
       '/cognition-engine/playbook/boundary',
       async (url) => {
         const id = (url.searchParams.get('id') ?? '').trim();
-        if (id.length === 0) throw new Error('需要 id');
+        if (id.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 id');
         const raw = url.searchParams.get('envs') ?? '';
         const envs = raw.split(/[|｜]/).map((value) => value.trim()).filter((value) => value.length > 0);
         const ok = playbook.setBoundary(id, envs);
@@ -10091,7 +10164,7 @@ route(
       '/cognition-engine/wiki/incremental',
       (url) => {
         const topicId = (url.searchParams.get('topic') ?? '').trim();
-        if (topicId.length === 0) throw new Error('需要 topic 参数');
+        if (topicId.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 topic 参数');
         const force = url.searchParams.get('force') === 'true';
         const sources = wikiSourcesFor(topicId);
         const result = updateWikiIncrementally({
@@ -10116,14 +10189,14 @@ route(
     );
     route('/cognition-engine/wiki', (url) => {
       const topicId = (url.searchParams.get('topic') ?? '').trim();
-      if (topicId.length === 0) throw new Error('需要 topic 参数');
+      if (topicId.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 topic 参数');
       return wiki.read(topicId) ?? { topicId, empty: true };
     });
     route(
       '/cognition-engine/wiki/rebuild',
       (url) => {
         const topicId = (url.searchParams.get('topic') ?? '').trim();
-        if (topicId.length === 0) throw new Error('需要 topic 参数');
+        if (topicId.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 topic 参数');
         const sources = wikiSourcesFor(topicId);
         const page = buildWiki({
           topicId,
@@ -10141,9 +10214,9 @@ route(
       (url) => {
         const topicId = (url.searchParams.get('topic') ?? '').trim();
         const md = url.searchParams.get('md') ?? '';
-        if (topicId.length === 0) throw new Error('需要 topic 参数');
+        if (topicId.length === 0) throw new HttpError(400, 'BAD_REQUEST', '需要 topic 参数');
         const existing = wiki.read(topicId);
-        if (existing === undefined) throw new Error('这个主题还没有 wiki，请先 rebuild');
+        if (existing === undefined) throw new HttpError(400, 'BAD_REQUEST', '这个主题还没有 wiki，请先 rebuild');
         // 手工保存要把"哪几节被人改过"记下来——以后自动更新不许覆盖这些节
         const titles: Record<WikiSectionKey, string> = {
           stance: '现行口径',
@@ -10174,7 +10247,7 @@ route(
     route('/cognition-engine/sediment/perspective', (url) => {
       const subject = (url.searchParams.get('subject') ?? '').trim();
       if (subject.length === 0 || subject === '*') {
-        throw new Error('视角窗只回答具体情境：请给一个 subject（不接受全部）');
+        throw new HttpError(400, 'BAD_REQUEST', '视角窗只回答具体情境：请给一个 subject（不接受全部）');
       }
       const facts = memory
         .all()
@@ -10195,7 +10268,7 @@ route(
         const oldText = url.searchParams.get('old') ?? '';
         const newText = url.searchParams.get('new') ?? '';
         if (subject.length === 0 || oldText.length === 0 || newText.length === 0) {
-          throw new Error('需要 subject / old / new 三个参数');
+          throw new HttpError(400, 'BAD_REQUEST', '需要 subject / old / new 三个参数');
         }
         return sediment.observe({
           subject,
@@ -10471,7 +10544,7 @@ route(
       async (url) => {
         const name = url.searchParams.get('name') ?? '';
         const ok = await stateStore.restoreSnapshot(name);
-        if (!ok) throw new Error('快照不存在或名称非法');
+        if (!ok) throw new HttpError(400, 'BAD_REQUEST', '快照不存在或名称非法');
         stateStore.clearWarning();
         return { restored: name };
       },
@@ -10490,9 +10563,15 @@ route(
       '/cognition-engine/import',
       (url) => {
         const raw = url.searchParams.get('payload');
-        if (raw === null || raw.length === 0) throw new Error('缺少 payload');
-        const parsed = JSON.parse(raw) as { facts?: unknown };
-        if (!Array.isArray(parsed.facts)) throw new Error('payload.facts 必须是数组');
+        if (raw === null || raw.length === 0) throw new HttpError(400, 'BAD_REQUEST', '缺少 payload');
+        let parsed: { facts?: unknown };
+        try {
+          parsed = JSON.parse(raw) as { facts?: unknown };
+        } catch {
+          throw new HttpError(400, 'BAD_REQUEST', 'payload 不是合法 JSON');
+        }
+        if (parsed === null || typeof parsed !== 'object') throw new HttpError(400, 'BAD_REQUEST', 'payload 必须是 JSON 对象');
+        if (!Array.isArray(parsed.facts)) throw new HttpError(400, 'BAD_REQUEST', 'payload.facts 必须是数组');
         for (const fact of memory.all()) memory.remove(fact.id);
         // 导入的条目统一标成 import 通道，避免外部内容冒充用户陈述
         const imported = (parsed.facts as Array<Record<string, unknown>>).map((fact) => ({
@@ -11389,6 +11468,3 @@ route(
 
   return disposeAll;
 }
-
-
-
