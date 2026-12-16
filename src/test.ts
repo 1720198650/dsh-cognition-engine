@@ -7272,7 +7272,8 @@ await test('recordScan：同一条反复扫到时分数真的降下来（实数�
   await test('[FEED-05] 调用方默认开：源码里不能出现 reflectWaitAb', () => {
     // A/B 分流已删，改成 waitPromptEnabled（默认 true）。
     // 用源码断言兜底，防止以后有人把 A/B 加回来。
-    const src = readFileSync('src/index.ts', 'utf8');
+    // 2026-12-17：轮次跟踪拆到 src/turn_tracking.ts，源码文本断言要同时看两个文件
+    const src = readFileSync('src/index.ts', 'utf8') + readFileSync('src/turn_tracking.ts', 'utf8');
     // 只在**代码行**里查，注释里允许提历史
     const codeLines = src
       .split(String.fromCharCode(10))
@@ -12734,8 +12735,8 @@ await test('recallEpisodesForWork：空查询 → 空；预算与条数上限', 
     const readme = readFileSync('README.md', 'utf8');
     const tsModules = readdirSync('src').filter((name) => name.endsWith('.ts')).length;
     const indexLines = readFileSync('src/index.ts', 'utf8').split('\n').length;
-    assert.equal(tsModules, 97);
-    assert.ok(readme.includes('**97 个**'), '模块数');
+    assert.equal(tsModules, 98);
+    assert.ok(readme.includes('**98 个**'), '模块数');
     assert.ok(readme.includes('**191 个**'), '路由数');
     assert.ok(readme.includes('**11 个**'), '工具数');
     assert.ok(readme.includes('**817**'), '测试数');
