@@ -72,7 +72,8 @@
     "check:injection": "node scripts/check-injection.mjs",
     "l2:selftest": "node scripts/l2-selftest.mjs",
     "brief": "node scripts/task-brief.mjs",
-    "ab:brief": "node scripts/ab-brief.mjs"
+    "ab:brief": "node scripts/ab-brief.mjs",
+    "e2e:host": "node scripts/e2e-host.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
