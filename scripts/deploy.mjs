@@ -295,6 +295,42 @@ if (existsSync(clientPath)) {
 const pkgJson = JSON.parse(readFileSync(join(INSTALLED, 'package.json'), 'utf8'));
 info(`版本: ${pkgJson.version}`);
 
+// ===== 7. profile bundles 自检（2026-12-15 踩过的坑）=====
+//
+// 文件都装对了 ≠ DSH 会加载它：desktop profile 的 package.json 里
+// `dsh.profile.bundles` 少了 dsh-cognition-engine 时，重启后插件**根本不加载**
+// （patch 报 `entry "cognition-engine" not found`，面板/工具全消失）。
+// 只比对 node_modules 哈希发现不了这种「装了但没启用」。
+console.log(`\n[7/7] profile bundles 自检`);
+{
+  const profilePkgPath = join(PROFILE, 'package.json');
+  let profilePkg;
+  try {
+    profilePkg = JSON.parse(readFileSync(profilePkgPath, 'utf8').replace(/^\uFEFF/, ''));
+  } catch (e) {
+    bad(`读不到或解析不了 ${profilePkgPath}：${e instanceof Error ? e.message : String(e)}`);
+    fail('profile/package.json 不可用，无法确认插件会被加载');
+  }
+  const dsh = profilePkg.dsh !== null && typeof profilePkg.dsh === 'object' ? profilePkg.dsh : (profilePkg.dsh = {});
+  const prof = dsh.profile !== null && typeof dsh.profile === 'object' ? dsh.profile : (dsh.profile = {});
+  const bundles = Array.isArray(prof.bundles) ? prof.bundles : [];
+  if (bundles.includes(PKG_NAME)) {
+    ok(`dsh.profile.bundles 已包含 ${PKG_NAME}`);
+  } else if (CHECK_ONLY) {
+    bad(`dsh.profile.bundles 缺少 ${PKG_NAME} → 重启后插件不会加载`);
+    fail('profile 未启用本插件（完整部署会自动补上；--check 不改文件）');
+  } else {
+    prof.bundles = [...bundles, PKG_NAME];
+    try {
+      writeFileSync(profilePkgPath, `${JSON.stringify(profilePkg, null, 2)}\n`, 'utf8');
+    } catch (e) {
+      bad(`补 bundles 失败：${e instanceof Error ? e.message : String(e)}`);
+      fail('profile/package.json 写不进去，插件不会被加载');
+    }
+    ok(`dsh.profile.bundles 原本缺少 ${PKG_NAME}，已补上（重启 DSH 后生效）`);
+  }
+}
+
 /* ---------------------------------------------------------------- */
 console.log(`\n✅ 部署完成。`);
 if (!NO_INSTALL && !CHECK_ONLY) {

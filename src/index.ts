@@ -4144,6 +4144,24 @@ installToolGate();
    * `/state`、`/injected` 只读，不写这里；只有宿主接受了一个 enter 步骤才写。
    */
   const lastInjectedByAgent = new Map<string, { turn: number; ruleIds: string[]; chars: number }>();
+  /**
+   * 最近一次**已提交**注入的完整文本快照（全局取最新；/injected 只读它，不现渲染）。
+   *
+   * 为什么不能再现渲染：面板 |state|/injected 轮询与 turn/end、用户改准则、加记忆
+   * 都会让 live render 变样——面板显示「本轮注入」却和模型实际收到的那份不一样，
+   * 就等于拿现在的答案冒充上一轮的事实。没有提交过时就是「未提交」，不编数字。
+   */
+  interface CommittedInjection {
+    agentId: string;
+    turn: number;
+    at: number;
+    source: 'playbook' | 'digest' | 'none';
+    ruleIds: string[];
+    systemText: string;
+    noteText: string;
+    combined: string;
+  }
+  let lastCommittedInjection: CommittedInjection | null = null;
 
   /**
    * pre-step 的显式提交点：宿主的 `next()` 返回 enter（这一步真的要进模型请求）之后调用。
@@ -4181,6 +4199,17 @@ installToolGate();
       if (typeof oldest === 'string') lastInjectedByAgent.delete(oldest);
     }
     lastInjectedByAgent.set(agentId, { turn, ruleIds: [...before.ruleIds], chars: before.chars });
+    const combined = [before.text, stagedDynamicContext].filter((part) => part.length > 0).join('\n\n');
+    lastCommittedInjection = {
+      agentId,
+      turn,
+      at: Date.now(),
+      source: before.source,
+      ruleIds: [...before.ruleIds],
+      systemText: before.text,
+      noteText: stagedDynamicContext,
+      combined,
+    };
     try {
       turnTracker.setCurrentInjection(agentId, turn, before.ruleIds, before.chars);
     } catch {
@@ -6907,28 +6936,53 @@ route(
 );
 
 
-    // 当前实际注入的内容（排查「面板说有、模型看不到」这类问题用）
+    // 最近一次**已提交**的实际注入快照（排查「面板说有、模型看不到」这类问题用）
     //
-    // CTX-02 之后注入分两段：稳定段进 system prompt，动态段走 hidden note。
-    // 面板要显示**两段合起来的全文**，否则会误报「准则本没注入」。
+    // 只读 lastCommittedInjection（pre-step 在宿主接受 enter 后写入），**不现渲染**：
+    // 轮询、turn/end、改准则/加记忆都可能让 live render 与模型收到的文本分叉。
+    // 还没有任何提交 → committed:false + source:'none' + 空文本（面板显示「未提交」）。
+    // 快照里稳定段（system prompt）/动态段（runtime-context）都是提交那一刻冻住的原文。
     route('/cognition-engine/injected', () => {
-      const { text, dynamicText, source, ruleIds } = renderInjectedContext();
-      const combined = [text, dynamicText].filter((part) => part.length > 0).join('\n\n');
+      const activeRuleCount = playbook.all().filter((entry) => entry.status === 'active').length;
+      const assumptions = lastSessionId === null ? [] : assumptionLedger.list(lastSessionId).map((item) => item.text);
+      const snapshot = lastCommittedInjection;
+      if (snapshot === null) {
+        return {
+          committed: false,
+          turn: null as number | null,
+          at: null as number | null,
+          source: 'none' as const,
+          chars: 0,
+          text: '',
+          systemText: '',
+          noteText: '',
+          persona: persona.render(),
+          ruleCount: 0,
+          activeRuleCount,
+          injectMaxInstances: config.injectMaxInstances,
+          assumptions,
+          note: '尚未提交任何一轮注入：宿主接受 enter 后，这里才会显示实际注入的内容',
+        };
+      }
       return {
-        source,
-        chars: combined.length,
-        text: combined,
-        /** 稳定段（进 system prompt，低频变） */
-        systemText: text,
-        /** 动态段（走 hidden note，每轮变） */
-        noteText: dynamicText,
+        committed: true,
+        /** 这份快照对应的轮次（来自 pre-step 的 payload.turn） */
+        turn: snapshot.turn as number | null,
+        at: snapshot.at as number | null,
+        agentId: snapshot.agentId,
+        source: snapshot.source,
+        chars: snapshot.combined.length,
+        text: snapshot.combined,
+        /** 稳定段（提交时原样；进 system prompt，低频变） */
+        systemText: snapshot.systemText,
+        /** 动态段（提交时原样；走 runtime-context，每轮可变） */
+        noteText: snapshot.noteText,
         persona: persona.render(),
-        /** 本轮实际展开的准则条数 / 生效准则总数（用于判断有没有被折叠） */
-        ruleCount: ruleIds.length,
-        activeRuleCount: playbook.all().filter((entry) => entry.status === 'active').length,
+        /** 提交时实际展开的准则条数 / 当前生效准则总数（用于判断有没有被折叠） */
+        ruleCount: snapshot.ruleIds.length,
+        activeRuleCount,
         injectMaxInstances: config.injectMaxInstances,
-        /** 本会话未确认的假设（防多轮漂移用）。 */
-        assumptions: lastSessionId === null ? [] : assumptionLedger.list(lastSessionId).map((item) => item.text),
+        assumptions,
       };
     });
 

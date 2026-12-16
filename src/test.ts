@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 /**
  * src/test.ts — 单元测试（Mock 测试，无网络、无数据库）
@@ -90,7 +90,7 @@ import { WikiStore, buildWiki } from './wiki.ts';
 import { CandidateInbox } from './inbox.ts';
 import { SourceStore } from './sources.ts';
 import { SourceLibrary, chunkText, isPathOnlyBlock, scoreQuery } from './source_library.ts';
-import { DEFAULT_POLICY, FetchThrottle, WhitelistStore, checkUrl, fetchOnce, isPrivateAddress, parseRobots } from './web_fetch.ts';
+import { DEFAULT_POLICY, FetchThrottle, WhitelistStore, checkUrl, fetchOnce, isPrivateAddress, makePinnedLookup, parseRobots, resolveTargets } from './web_fetch.ts';
 import { LearningQueue, candidatesFromPoints, checkAnchor } from './learning.ts';
 import { buildSearchQueries, pickSources } from './autolearn.ts';
 import { RevisionLog, markAuto, revisionBadge, shouldAutoRevise, unmarkAuto } from './autorevise.ts';
@@ -12969,6 +12969,205 @@ await test('recallEpisodesForWork：空查询 → 空；预算与条数上限', 
     assert.equal(i4?.body, '{"a":1}');
     // 确认 client.js 里没有绕过 fetchT 的 query 式 POST
     assert.ok(!/fetch\((?!T\b)[^)]*method:\s*['"]POST['"]/s.test(src), '不应有绕过 fetchT 的 POST 调用');
+  });
+
+  section('[156] 第 1 批：deploy bundles 自检 / DNS 钉 IP / /injected 已提交快照');
+
+  await test('deploy.mjs --check：profile bundles 缺 dsh-cognition-engine 时报错，补上后通过', () => {
+    const root = join(TEST_TMP, 'deploy-check');
+    const profile = join(root, 'profile');
+    const installed = join(profile, 'node_modules', 'dsh-cognition-engine');
+    mkdirSync(installed, { recursive: true });
+    const repo = process.cwd();
+    for (const f of ['package.json', 'dsh-package.json', 'client.js', 'cordis.patch.yml']) {
+      cpSync(join(repo, f), join(installed, f));
+    }
+    cpSync(join(repo, 'lib'), join(installed, 'lib'), { recursive: true });
+    const pkgFile = join(profile, 'package.json');
+    writeFileSync(
+      pkgFile,
+      JSON.stringify(
+        {
+          name: 'dsh-profile-test',
+          private: true,
+          dependencies: { 'dsh-cognition-engine': 'file:./x.tgz' },
+          dsh: { profile: { bundles: ['@deepseek-ai/dsh-base'] } },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    type RunOut = { code: number; out: string };
+    const runCheck = (): RunOut => {
+      try {
+        const out = execFileSync(process.execPath, ['scripts/deploy.mjs', '--check'], {
+          cwd: repo,
+          env: { ...process.env, DSH_PROFILE_DIR: profile },
+          encoding: 'utf8',
+          stdio: 'pipe',
+        });
+        return { code: 0, out: String(out) };
+      } catch (e) {
+        const x = e as { status?: number; stdout?: string; stderr?: string };
+        return { code: x.status ?? -1, out: String(x.stdout ?? '') + String(x.stderr ?? '') };
+      }
+    };
+    const missing = runCheck();
+    assert.notEqual(missing.code, 0, 'bundles 缺插件时 --check 必须非零退出');
+    assert.match(missing.out, /dsh\.profile\.bundles 缺少 dsh-cognition-engine/, '应明确指出缺 dsh-cognition-engine');
+    const untouched = JSON.parse(readFileSync(pkgFile, 'utf8')) as { dsh: { profile: { bundles: string[] } } };
+    assert.ok(!untouched.dsh.profile.bundles.includes('dsh-cognition-engine'), '--check 不能改 profile');
+    untouched.dsh.profile.bundles.push('dsh-cognition-engine');
+    writeFileSync(pkgFile, `${JSON.stringify(untouched, null, 2)}\n`, 'utf8');
+    const okRun = runCheck();
+    assert.equal(okRun.code, 0, 'bundles 齐全时 --check 应通过：' + okRun.out.slice(-400));
+    assert.match(okRun.out, /dsh\.profile\.bundles 已包含 dsh-cognition-engine/);
+  });
+
+  await test('DNS 钉 IP：resolveTargets 返回校验过的地址（混进内网整体拒绝）；makePinnedLookup 只回传这份列表', async () => {
+    const policy = { ...DEFAULT_POLICY, hosts: ['example.com'], allowLoopback: false };
+    type Lookup = (h: string, o: unknown, cb: (...a: unknown[]) => void) => void;
+    const callLookup = (fn: Lookup, opts: unknown) =>
+      new Promise<unknown[]>((resolve) => fn('rebind.example.com', opts, (...args) => resolve(args)));
+    const good = await resolveTargets(new URL('https://example.com/a'), policy, {
+      lookup: async () => [
+        { address: '93.184.216.34', family: 4 },
+        { address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 },
+      ],
+    });
+    assert.equal(good.ok, true);
+    assert.deepEqual(good.addresses, [
+      { address: '93.184.216.34', family: 4 },
+      { address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 },
+    ]);
+    const bad = await resolveTargets(new URL('https://example.com/a'), policy, {
+      lookup: async () => [
+        { address: '93.184.216.34', family: 4 },
+        { address: '127.0.0.1', family: 4 },
+      ],
+    });
+    assert.equal(bad.ok, false, '只要有一个地址是内网，整体拒绝');
+    assert.equal(bad.addresses.length, 0);
+    let dnsCalled = false;
+    const literal = await resolveTargets(new URL('http://127.0.0.1:8080/x'), { ...policy, allowLoopback: true }, {
+      lookup: async () => {
+        dnsCalled = true;
+        return [];
+      },
+    });
+    assert.equal(literal.ok, true);
+    assert.deepEqual(literal.addresses, [{ address: '127.0.0.1', family: 4 }]);
+    assert.equal(dnsCalled, false, 'IP 字面量不查 DNS');
+    assert.equal((await resolveTargets(new URL('http://127.0.0.1/x'), policy)).ok, false, '回环字面量默认拒绝');
+
+    const lookup = makePinnedLookup(good.addresses) as unknown as Lookup;
+    assert.deepEqual(await callLookup(lookup, { family: 0, hints: 32 }), [null, '93.184.216.34', 4]);
+    const all = await callLookup(lookup, { all: true });
+    assert.equal(all[0], null);
+    assert.deepEqual(all[1], good.addresses);
+    assert.deepEqual(await callLookup(lookup, { family: 6 }), [null, '2606:2800:220:1:248:1893:25c8:1946', 6]);
+    const empty = makePinnedLookup([]) as unknown as Lookup;
+    const fail = await callLookup(empty, { all: true });
+    assert.ok(fail[0] instanceof Error, '没有已校验地址时必须报错，不能悄悄回退到系统 DNS');
+  });
+
+  await test('DNS 钉 IP（真实网络路径）：node:http 经 pinned lookup 抓本机测试服务器；302 逐跳、超时中止仍生效', async () => {
+    const { createServer } = await import('node:http');
+    let hits = 0;
+    const server = createServer((req, res) => {
+      hits += 1;
+      if (req.url === '/start') {
+        res.writeHead(302, { location: '/next' });
+        res.end();
+        return;
+      }
+      if (req.url === '/hang') return; // 永不响应：验证 AbortSignal
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end('<html><body>钉住地址抓取成功</body></html>');
+    });
+    await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', () => resolveListen()));
+    try {
+      const port = (server.address() as { port: number }).port;
+      const base = 'http://127.0.0.1:' + port;
+      const policy = { ...DEFAULT_POLICY, hosts: ['127.0.0.1'], allowLoopback: true, minIntervalMs: 0, timeoutMs: 5000, maxRedirects: 2 };
+      const ok = await fetchOnce(base + '/start', policy);
+      assert.equal(ok.ok, true, '真实 pinned 路径应成功：' + ok.reason);
+      assert.ok(ok.text.includes('钉住地址抓取成功'));
+      assert.equal(ok.finalUrl, base + '/next');
+      assert.equal(hits, 2, '手动逐跳：/start 302 → /next 200');
+
+      const slow = await fetchOnce(base + '/hang', { ...policy, timeoutMs: 300 });
+      assert.equal(slow.ok, false);
+      assert.match(String(slow.reason), /超时/, '应走请求超时分支：' + slow.reason);
+
+      const denied = await fetchOnce(base + '/start', { ...policy, allowLoopback: false });
+      assert.equal(denied.ok, false);
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+    }
+  });
+
+  await test('/injected 只读已提交快照：未提交 → committed:false；提交后 live render 变化（新违规提醒）不污染快照；下一轮提交才更新', async () => {
+    const h = buildHostContractHarness({
+      name: 'injected-snapshot',
+      playbookEntries: [makeActiveRule()],
+      config: { autoFeedback: true },
+    });
+    try {
+      const before = await h.callRoute('/cognition-engine/injected');
+      assert.equal(before.status, 200);
+      assert.equal(before.json.committed, false, '还没提交过 → 未提交');
+      assert.equal(before.json.source, 'none');
+      assert.equal(before.json.chars, 0);
+      assert.equal(before.json.text, '');
+      assert.equal(before.json.turn, null);
+      assert.match(String(before.json.note), /尚未提交/);
+
+      await h.runStep('sess-snap', 1, 1, [h.userMessage('发版前要做什么？')]);
+      const first = await h.callRoute('/cognition-engine/injected');
+      assert.equal(first.json.committed, true);
+      assert.equal(first.json.turn, 1, '快照带提交时的 turn');
+      assert.equal(typeof first.json.at, 'number', '快照带提交时间');
+      assert.equal(first.json.source, 'playbook');
+      assert.equal(first.json.ruleCount, 1);
+      assert.ok(String(first.json.noteText).includes('发版前必须跑完整测试'), '动态段是提交那一刻的原文');
+      const combined = [first.json.systemText, first.json.noteText].filter((p: string) => p.length > 0).join('\n\n');
+      assert.equal(first.json.text, combined, '合并文本 = 稳定段 + 动态段');
+      assert.equal(first.json.chars, combined.length);
+      const rcs = h.messages('sess-snap').filter((m) => m.source.kind === 'runtime-context');
+      assert.ok(contractMessageText(rcs.at(-1)!).includes(String(first.json.noteText)), '快照文本与宿主实际收到的动态段同源');
+
+      // 之后 live render 变了：模拟上一轮硬违规 → 下一轮才该出现提醒
+      const session = { id: 'other-session', header: {} };
+      h.emit('session/event', session, { type: 'turn/start', data: { turn: 9 } });
+      h.emit('session/event', session, {
+        type: 'assistant/message',
+        data: { turn: 9, message: { content: [{ type: 'text', text: '已经执行完了。' }] } },
+      });
+      h.emit('session/event', session, { type: 'tool/call', data: { callId: 'c1', name: 'pwsh', arguments: '{"command":"git push origin main"}' } });
+      h.emit('session/event', session, { type: 'turn/end', data: { turn: 9 } });
+      const notice = '【上一轮违反了人格边界】';
+      assert.ok(h.logs.some((line) => line.includes('自查发现 1 条硬违规')), '上一轮硬违规已记账（下一轮 live render 会带提醒）');
+      assert.ok(!h.contextText().includes(notice), '本轮提交的 provider 文本已冻结，不会被中途塞进来的提醒改写');
+      for (let i = 0; i < 5; i += 1) {
+        const still = await h.callRoute('/cognition-engine/injected');
+        assert.equal(still.json.turn, 1, '未提交新轮次 → 快照仍是上一份');
+        assert.equal(still.json.noteText, first.json.noteText, 'live render 变化不能污染 /injected');
+        assert.ok(!String(still.json.noteText).includes(notice), '未提交的提醒不该出现在已提交快照里');
+      }
+      // 下一轮真的 enter：快照更新为带提醒的那份
+      await h.runStep('sess-snap', 2, 1, [h.userMessage('继续处理发版')]);
+      const second = await h.callRoute('/cognition-engine/injected');
+      assert.equal(second.json.committed, true);
+      assert.equal(second.json.turn, 2);
+      assert.ok(String(second.json.noteText).includes(notice), '新提交的快照带上了提醒（确实注入）');
+      const rcs2 = h.messages('sess-snap').filter((m) => m.source.kind === 'runtime-context');
+      assert.ok(contractMessageText(rcs2.at(-1)!).includes(String(second.json.noteText)), '新快照文本与宿主新物化的 runtime-context 同源');
+    } finally {
+      h.teardown();
+    }
   });
 
   console.log('');

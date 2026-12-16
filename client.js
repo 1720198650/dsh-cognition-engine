@@ -127,6 +127,8 @@ function createCognitionDock(ctx) {
     }, []);
     // 没数据 / 本轮没注入 → 整条不渲染（不占位、不吵）
     if (inj === null) return null;
+    // 只认「已提交」的注入快照；还没进模型（未提交）时不在输入框上方报数字
+    if (inj.committed !== true) return null;
     const chars = inj.chars != null ? Number(inj.chars) : 0;
     if (!(chars > 0)) return null;
     const rules = inj.ruleCount != null ? inj.ruleCount : '—';
@@ -139,7 +141,7 @@ function createCognitionDock(ctx) {
     },
       h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
         h('span', { style: { width: 5, height: 5, borderRadius: 3, background: C.brand, flexShrink: 0 } }),
-        h('span', null, '认知 · 本轮注入'),
+        h('span', null, '认知 · 本轮注入（已提交）'),
         h('span', { style: { color: C.label, fontVariantNumeric: 'tabular-nums' } }, '准则 ' + String(rules) + ' · ' + String(chars) + ' 字'),
         h('button', {
           type: 'button', onClick: () => setOpen(!open), 'aria-expanded': open,
@@ -414,13 +416,18 @@ function createNextPanel(ctx) {
       return () => { alive = false; };
     }, [tab]);
 
-    // 计数（拿不到就显示 —，不编）
-    const ruleCount = inj && inj.ruleCount != null ? inj.ruleCount : '—';
-    const chars = inj && inj.chars != null ? inj.chars : '—';
+    // 计数（拿不到就显示 —，不编）。本轮注入只认「已提交快照」：
+    // 服务端 /injected 不再现渲染，未提交时 committed=false（面板显示「未提交」）。
+    const committed = !!(inj && inj.committed === true);
+    const ruleCount = committed && inj.ruleCount != null ? inj.ruleCount : '—';
+    const chars = committed && inj.chars != null ? inj.chars : '—';
     const memCount = mem ? (mem.memory && mem.memory.total != null ? mem.memory.total : (mem.total != null ? mem.total : (Array.isArray(mem.facts) ? mem.facts.length : '—'))) : '—';
     const epCount = eps && eps.stats && eps.stats.total != null ? eps.stats.total : '—';
-    const noteLen = inj && typeof inj.noteText === 'string' ? inj.noteText.length : 0;
-    const sysLen = inj && typeof inj.systemText === 'string' ? inj.systemText.length : 0;
+    const noteLen = committed && typeof inj.noteText === 'string' ? inj.noteText.length : 0;
+    const sysLen = committed && typeof inj.systemText === 'string' ? inj.systemText.length : 0;
+    const committedAt = committed && typeof inj.at === 'number' ? new Date(inj.at) : null;
+    const committedAtText = committedAt ? (committedAt.toTimeString().slice(0, 8)) : '';
+    const committedText = committed ? ('已提交快照 · 第 ' + String(inj.turn) + ' 轮' + (committedAtText ? ' · ' + committedAtText : '')) : '尚未提交';
 
     // ---- 招牌：注入带（Overview）—— 只放「本轮真的注入了什么」；库存单列，别混 ----
     const stat = (name, n) => h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
@@ -435,7 +442,7 @@ function createNextPanel(ctx) {
     const ribbon = h('div', { style: { display: 'flex', flexDirection: 'column', gap: SP.sm } },
       h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: SP.sm } },
         h('div', { style: { fontSize: TY.md, fontWeight: 600, color: C.label } }, '本轮注入'),
-        h('div', { style: { fontSize: TY.xs, color: C.label2 } }, err ? ('读取失败：' + String(err).slice(0, 36)) : '实时 · 每 3s')),
+        h('div', { style: { fontSize: TY.xs, color: C.label2 } }, err ? ('读取失败：' + String(err).slice(0, 36)) : committedText)),
       h('div', { style: { display: 'flex', alignItems: 'stretch', gap: SP.lg } },
         stat('合计字数', chars), vsep,
         stat('准则条数', ruleCount), vsep,
@@ -451,7 +458,10 @@ function createNextPanel(ctx) {
         Btn(showDetail ? '收起细节' : '看全部', () => setShowDetail(!showDetail))));
 
     // ---- 注入页：Ribbon + details-on-demand ----
-    const detailBlocks = showDetail ? [
+    const detailBlocks = showDetail && !committed ? [
+      h('div', { key: 'none', style: { fontSize: TY.xs, color: C.label2, lineHeight: '18px' } },
+        '尚未提交：宿主接受本轮进入模型（enter）后，这里才会出现实际注入的稳定段/动态段原文。轮询不会改动状态。'),
+    ] : showDetail ? [
       h('div', { key: 'h', style: { fontSize: TY.xs, color: C.label2, margin: SP.sm + 'px 0 4px' } },
         '稳定段（进 system prompt，低频变、保 cache）：'),
       h('pre', { key: 's', style: { margin: 0, padding: SP.sm, borderRadius: RD.control, border: '1px solid ' + C.border1,
@@ -468,7 +478,7 @@ function createNextPanel(ctx) {
       Card(ribbon),
       detailBlocks ? Card(h('div', null, detailBlocks)) : null,
       h('div', { style: { fontSize: TY.xs, color: C.label2, lineHeight: '18px' } },
-        '一眼看到这一轮往上下文塞了多少、稳定段/动态段各占多少；库存单独列、不冒充注入。点「看全部」才展开稳定段/动态段。'));
+        '一眼看到这一轮往上下文塞了多少、稳定段/动态段各占多少；库存单独列、不冒充注入。数字来自最近一次「已提交」的注入快照（不是现渲染），尚未提交时显示 —。点「看全部」才展开稳定段/动态段。'));
 
 
     const curGroup = GROUPS.find((gg) => gg[1].some((mm) => mm[0] === tab)) || GROUPS[0];

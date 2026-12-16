@@ -17,6 +17,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { Readable } from 'node:stream';
 
 export interface FetchPolicy {
   /** 允许的域名（含子域）。空数组 = 一律拒绝。 */
@@ -342,6 +345,130 @@ export interface FetchDeps {
 
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
 
+/** 一个已校验地址（family 总是 4 或 6）。 */
+export interface ValidatedAddress {
+  address: string;
+  family: 4 | 6;
+}
+
+export interface ResolveOutcome {
+  ok: boolean;
+  addresses: ValidatedAddress[];
+  reason?: string;
+}
+
+/**
+ * 解析并校验本次要连接的地址（**钉住用的就是这份结果**）。
+ *
+ * 之前的版本只做 `resolutionReason`（查一遍、判一遍），真正 fetch 时还会再解析一次——
+ * 两次之间 TTL=0 的域名可以换答案（DNS rebinding TOCTOU）。现在把校验过的地址列表
+ * 直接交给连接的 `lookup`（见 makePinnedLookup），连接阶段不再问系统 DNS。
+ */
+export async function resolveTargets(url: URL, policy: FetchPolicy, deps: FetchDeps = {}): Promise<ResolveOutcome> {
+  const host = bareHost(url.hostname);
+  const literal = isIP(host);
+  if (literal !== 0) {
+    if (isPrivateAddress(host) && policy.allowLoopback !== true) {
+      return { ok: false, addresses: [], reason: '拒绝抓取本机/内网地址（' + host + '）' };
+    }
+    return { ok: true, addresses: [{ address: host, family: literal === 6 ? 6 : 4 }] };
+  }
+  let raw: Array<{ address: string; family?: number }>;
+  try {
+    raw = deps.lookup !== undefined ? await deps.lookup(host) : await dnsLookup(host, { all: true, verbatim: true });
+  } catch (error) {
+    return { ok: false, addresses: [], reason: `DNS 解析失败（${host}）：${error instanceof Error ? error.message : String(error)}` };
+  }
+  if (!Array.isArray(raw) || raw.length === 0) return { ok: false, addresses: [], reason: `DNS 没有解析结果（${host}）` };
+  const addresses: ValidatedAddress[] = [];
+  for (const item of raw) {
+    const address = String(item.address ?? '').trim();
+    const family = isIP(address);
+    if (family === 0) continue; // 非法地址不进入钉住列表（更不会落到后面的 DNS）
+    if (policy.allowLoopback !== true && isPrivateAddress(address)) {
+      return { ok: false, addresses: [], reason: `域名 ${host} 解析到本机/内网地址 ${address}，已拒绝` };
+    }
+    addresses.push({ address, family: family === 6 ? 6 : 4 });
+  }
+  if (addresses.length === 0) return { ok: false, addresses: [], reason: `DNS 没有可用地址（${host}）` };
+  return { ok: true, addresses };
+}
+
+/**
+ * 把「校验过的地址」做成 net/http 的 lookup 回调。
+ *
+ * Node 的 http(s).request / net.connect 用它来把主机名换成 IP。这里**不调用任何 DNS**，
+ * 只返回传入的白名单地址——连接的目标就是前面校验过的那个 IP，不存在二次解析。
+ * 兼容两种调用方式：`cb(err, address, family)` 与 `{all:true}` 时的 `cb(err, addresses)`。
+ */
+export function makePinnedLookup(
+  addresses: ReadonlyArray<ValidatedAddress>,
+): (
+  hostname: string,
+  optionsOrCallback: { all?: boolean; family?: number } | ((...args: unknown[]) => void),
+  maybeCallback?: (...args: unknown[]) => void,
+) => void {
+  return (hostname, optionsOrCallback, maybeCallback) => {
+    const options = typeof optionsOrCallback === 'function' ? {} : optionsOrCallback;
+    const callback = typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback;
+    if (callback === undefined) return;
+    const family = options.family === 4 || options.family === 6 ? options.family : 0;
+    const list = family === 0 ? addresses : addresses.filter((item) => item.family === family);
+    if (list.length === 0) {
+      const error = new Error(`没有可用的已校验地址（${hostname}）`) as NodeJS.ErrnoException;
+      error.code = 'ENOTFOUND';
+      callback(error);
+      return;
+    }
+    if (options.all === true) {
+      callback(null, list.map((item) => ({ address: item.address, family: item.family })));
+    } else {
+      callback(null, list[0]!.address, list[0]!.family);
+    }
+  };
+}
+
+/**
+ * 用 node:http(s) 发一次 GET：`lookup` 钉死为已校验地址，不交给全局 fetch 重新解析 DNS。
+ * （Node 自带的 fetch/undici 不接受自定义 lookup，也没有零依赖的公开入口改 dispatcher，
+ * 所以这里用标准库直接发请求；返回 WHATWG Response 让后续读取逻辑与测试假 fetch 共用。）
+ */
+function pinnedGet(url: URL, addresses: ReadonlyArray<ValidatedAddress>, headers: Record<string, string>, signal: AbortSignal): Promise<Response> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const requester = url.protocol === 'https:' ? httpsRequest : httpRequest;
+    const req = requester(
+      url,
+      {
+        method: 'GET',
+        headers,
+        signal,
+        lookup: makePinnedLookup(addresses) as never,
+      },
+      (res) => {
+        try {
+          const status = typeof res.statusCode === 'number' ? res.statusCode : 502;
+          const outHeaders = new Headers();
+          for (let i = 0; i + 1 < res.rawHeaders.length; i += 2) {
+            outHeaders.append(res.rawHeaders[i]!, res.rawHeaders[i + 1]!);
+          }
+          if (status === 204 || status === 205 || status === 304) {
+            res.resume();
+            resolvePromise(new Response(null, { status, headers: outHeaders }));
+            return;
+          }
+          const body = Readable.toWeb(res) as unknown as ReadableStream<Uint8Array>;
+          resolvePromise(new Response(body, { status, headers: outHeaders }));
+        } catch (error) {
+          res.destroy();
+          rejectPromise(error);
+        }
+      },
+    );
+    req.on('error', rejectPromise);
+    req.end();
+  });
+}
+
 function fetchFailure(finalUrl: string, reason: string, status = 0): FetchResult {
   return { ok: false, status, finalUrl, contentType: '', text: '', bytes: 0, reason };
 }
@@ -355,25 +482,8 @@ export async function resolutionReason(
   policy: FetchPolicy,
   deps: FetchDeps = {},
 ): Promise<string | undefined> {
-  const host = bareHost(url.hostname);
-  if (isIP(host) !== 0) {
-    return isPrivateAddress(host) && policy.allowLoopback !== true
-      ? '拒绝抓取本机/内网地址（' + host + '）'
-      : undefined;
-  }
-  let addresses: Array<{ address: string; family?: number }>;
-  try {
-    addresses = deps.lookup !== undefined ? await deps.lookup(host) : await dnsLookup(host, { all: true, verbatim: true });
-  } catch (error) {
-    return `DNS 解析失败（${host}）：${error instanceof Error ? error.message : String(error)}`;
-  }
-  if (!Array.isArray(addresses) || addresses.length === 0) return `DNS 没有解析结果（${host}）`;
-  for (const item of addresses) {
-    if (policy.allowLoopback !== true && isPrivateAddress(String(item.address))) {
-      return `域名 ${host} 解析到本机/内网地址 ${item.address}，已拒绝`;
-    }
-  }
-  return undefined;
+  const outcome = await resolveTargets(url, policy, deps);
+  return outcome.ok ? undefined : (outcome.reason ?? 'DNS 校验失败');
 }
 
 /**
@@ -394,14 +504,16 @@ export async function fetchOnce(url: string, policy: FetchPolicy, deps: FetchDep
       if (!checked.ok || checked.url === undefined) {
         return fetchFailure(current, checked.reason ?? '网址不允许抓取');
       }
-      const resolved = await resolutionReason(checked.url, policy, deps);
-      if (resolved !== undefined) return fetchFailure(current, resolved);
+      const targets = await resolveTargets(checked.url, policy, deps);
+      if (!targets.ok) return fetchFailure(current, targets.reason ?? 'DNS 校验失败');
 
-      const response = await callFetch(current, {
-        redirect: 'manual',
-        signal: controller.signal,
-        headers: { 'user-agent': policy.userAgent, accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5' },
-      });
+      const headers = { 'user-agent': policy.userAgent, accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5' };
+      // 生产路径（没有注入 deps.fetch）：连接只认上面校验过的地址（DNS 钉住）。
+      // 测试注入 deps.fetch 时仍走假 fetch（不发真请求），校验逻辑相同。
+      const response =
+        deps.fetch !== undefined
+          ? await callFetch(current, { redirect: 'manual', signal: controller.signal, headers })
+          : await pinnedGet(checked.url, targets.addresses, headers, controller.signal);
 
       const location = response.headers.get('location');
       if (REDIRECT_STATUS.has(response.status) && location !== null && location.length > 0) {
