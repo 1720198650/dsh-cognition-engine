@@ -623,6 +623,8 @@ You are a coding agent powered by the workbuddy/deepseek-v4.1-flash model.
 | 落盘文件 | `cognition-state.json`（记忆）、`tasks.json`（待办）、`cognition-playbook.json`（准则）、`cognition-topics.json`（主题）、`cognition-persona.json`（人格）、`cognition-audit.jsonl`（审计）、`cognition-injection.jsonl`（注入快照）、`cognition-style.jsonl`（风格统计量，**不存原文**）、`cognition-register.jsonl`（场合判定，**只存前 40 字摘要**）、`cognition-cpe.json` / `cognition-shadow.json` / `cognition-budget.json` / `cognition-gaps.json` / `cognition-recall.jsonl`、`.snapshots/`（快照） |
 | 0.14.0 新增落盘 | `cognition-stance.json`（立场：目标与判据）、`cognition-voice.json`（语感样本 + 出处）、`cognition-settings.json`（开关）、`cognition-learning.json`（学习候选）、`cognition-revisions.jsonl`（自动修订存档，**改前先写**）、`cognition-corrections.jsonl`（纠正审计）、`cognition-autolearn.jsonl`（联网学习记录）、`cognition-research.jsonl`（深研记录）、`cognition-sources.jsonl` + `cognition-source-blocks.jsonl` + `cognition-source-notes.json`（资料层） |
 | HTTP | 读：`/cognition-engine/{state,detail,injected,stance/list,voice/list,learn/list,autolearn/status,correction/list,research/list,sources/list,sediment/log,playbook,persona,style,cpe,budget,shadow,retrieval,gaps,events,tickets,register,usage,audit/dimensions}`；写：`POST /cognition-engine/{clear,model,lock,autolearn/toggle,learn/*,stance/*,voice/*,research/run,corrections/*,sources/*,playbook/*,persona/*,task/*,proactive/*,tickets/*,cpe/*,retrieval/*,register/label,snapshot/*,memory/repair}` |
+| POST 协议 | 写请求的参数**只走 JSON 对象请求体**（`content-type: application/json`）；POST 上带 query 参数一律 `400 QUERY_NOT_ALLOWED`。错误语义：`400` 参数/JSON 非法、`405` 方法不对、`413` 请求体 >8MB、`500` 只回 `{error:"internal error",code:"INTERNAL"}`（细节只写宿主日志，不回给客户端） |
+| 本轮注入（面板） | `GET /cognition-engine/injected` 只读**最近一次已提交**的注入快照（`turn`/`at`/`source`/`systemText`/`noteText`/`chars`），来自 pre-step 在宿主接受 enter 后冻结的原文；尚未提交时返回 `committed:false, source:"none", chars:0`。轮询、turn/end、live render 变化都不会改快照 |
 | 记忆读取锁 | 开启后**除 `state` 外**的所有路由都要求 `x-cognition-token`（默认拒绝；`/state` 是唯一公开只读计数端点）。未开锁时行为不变 |
 | 外部请求 | **默认零外部请求**。只有这三种情况会出网：① 打开「联网学习」（快学 / 深研）——走宿主检索服务，费用见面板；② 语感取样——只访问 `api.bilibili.com` 公开接口，**只读**，不登录；③ 资料库手动抓取——只抓白名单里的域名，遵守 robots。三者都关着时，插件不发任何外部请求 |
 
@@ -644,7 +646,7 @@ You are a coding agent powered by the workbuddy/deepseek-v4.1-flash model.
 
 **刻意不做的事**（避免和其他插件打架）：不修改全局 patch、不覆写系统提示、不接管 `tools/post-execute`、不声明 `peerDependencies`（避免 pnpm 的 `ERESOLVE`）。
 
-**已验证环境**：DSH **0.3.0-rc.2**（desktop profile）+ Node **22.23.2** + Windows（2026-12-14 修复批）。`npm test` **810** 条通过、`tsc --noEmit`、`npm run eval`、`npm ci --ignore-scripts` 均通过。Linux/macOS 与旧宿主本轮**未验证**。
+**已验证环境**：DSH **0.3.0-rc.2**（desktop profile）+ Node **22.23.2** + Windows（2026-12-17 修复批 v0.16.67）。`npm test` **817** 条通过、`tsc --noEmit`、`npm run eval`、`npm ci --ignore-scripts`、`npm run e2e:host`（真宿主 headless 两轮 + 工具调用 + 快照/id 唯一性断言）均通过。Linux/macOS 与旧宿主本轮**未验证**。
 
 **运行时依赖：0。** `lib/*.js` 的 import 全部是 `node:*`（path / fs / crypto / os / url）。
 
@@ -662,7 +664,7 @@ You are a coding agent powered by the workbuddy/deepseek-v4.1-flash model.
 | **上锁是共享口令** | 不是账号体系；口令泄露即失效。 | 不要把口令发给别人 |
 | **场合判定只记录** | 0.12.0 只攒样本，不改注入行为；阈值抄自 Rasa（英文意图分类），中文分布未验证。 | 人机味还在，等样本够了再调 |
 | **上锁不是加密** | `lockToken` 只是 HTTP 层的共享口令（`x-cognition-token`）；本地数据是明文，能读同一文件的同机进程仍可读。 | 不要把上锁当数据加密 |
-| **`index.ts` 偏大** | 单文件 11,395 行（2026-12-14），路由与装配混在一起。 | 维护成本，后续小步拆 |
+| **`index.ts` 偏大** | 单文件 11,525 行（2026-12-17），路由与装配混在一起。 | 维护成本，后续小步拆 |
 | **语感只能读 B 站** | 知乎/贴吧对匿名访问返回 403，**不做绕过**（2026-11-19 实测）。 | 语感样本来源单一 |
 | **语感样本少了没用** | 5 条样本被「同视频去重 + 长度 + 脏话」筛到只剩 1 条可注入；一句样本、120 字预算，对说话方式影响很小。 | 要真起作用得从多个不同类型的视频取样 |
 | **沉积层默认关** | 四维（retention/caution/openness/attachment）与五分类是自造概念，检索不到同构工作（`docs/audit-evidence.md` 判为弱支撑）。 | 关掉只停写新事件，已有哈希链不删 |
@@ -851,7 +853,7 @@ plugin_manager remove_bundle target=dsh-cognition-engine
 | `tool_risk` | 调用前风险分级（destructive / write / read） | GUARD-03 |
 | `tool_signals` | 工具结果 → 环境信号（环形缓冲，按会话） | E2 |
 | `cards` | 原生工具卡渲染 | — |
-| `web_fetch` | 白名单抓取（**唯一主动联网的模块之一**） | L2 白名单 |
+| `web_fetch` | 白名单抓取（**唯一主动联网的模块之一**）；逐跳校验，连接钉死 DNS 校验过的 IP（`makePinnedLookup`，不复用第二次解析） | L2 白名单 |
 | `deepresearch` | 「深研」：像子代理调研那样学，不压成摘要 | — |
 | `lookup_route` | 先查自己，再决定联网还是问人 | Self-RAG (2310.11511)、DiscoBench (2606.27669) |
 | `autolearn` | 「工作 → 不对 → 反思 → 联网学 → 解决」的确定性零件 | — |
@@ -930,6 +932,8 @@ plugin_manager remove_bundle target=dsh-cognition-engine
 
 这不是洁癖：历史上曾经有两套各写一遍的代码，结果**面板显示「正在注入准则本」，而模型实际只看到记忆摘要**。这类 bug 测试抓不到，只能靠同源根治。
 
+面板的「本轮注入」不现渲染：`/injected` 只返回 `commitInjectedStep` 在宿主接受 enter 时冻结的快照（含 `turn/at`、稳定段与动态段原文）。还没提交过就显示「未提交」、数字为 `—`，不会拿此刻的 live render 冒充上一轮实际注入的内容。
+
 ### 一条实测的坑
 
 `systemPrompt.text()` / `context.text()` 每次装配都会被调用（可能一轮多次）。v0.11.0 曾在这里写日志，结果**把注入表写成了轮询计数器**。所以渲染必须纯读；注入记账只在 pre-step 收到宿主 enter 之后的显式提交点写（`commitInjectedStep`），带上当轮 `payload.turn`。
@@ -939,17 +943,21 @@ plugin_manager remove_bundle target=dsh-cognition-engine
 ```sh
 npm install
 npm run build      # tsc → lib/
-npm test           # 810 项单元测试
+npm test           # 817 项单元测试
 npm run eval       # 评测用例 + token 预算门禁
+npm run e2e:host   # 真宿主多轮 E2E（本机 DSH 安装 + 临时 DSH_HOME + 本机 mock 模型，不碰真实数据）
 ```
 
 `npm run eval -- --update` 在确认变好之后重写基线。
 
 ### 质量门禁
 
-- 单元测试 **810 / 810**（含宿主契约、路由鉴权、SSRF、事件接线）
+- 单元测试 **817 / 817**（含宿主契约、路由鉴权、POST JSON 协议、SSRF 钉 IP、事件接线、已提交注入快照）
+- 真宿主 E2E：`npm run e2e:host`（两轮 + 工具调用 + 快照/id 唯一性断言）
 - TypeScript 全严格模式：`strict` + `noUncheckedIndexedAccess` + `noUnusedLocals` + `noUnusedParameters` + `verbatimModuleSyntax` + `erasableSyntaxOnly`
 - 工具 schema 固定开销与单次调用输出上限在 `npm run eval` 里卡
+
+本地安装/升级：`node scripts/deploy.mjs`（build → pack → 清 pnpm 缓存 → 装进 desktop profile → 逐文件 sha256 自检 → 检查 profile 的 `dsh.profile.bundles` 是否包含 `dsh-cognition-engine`，缺了自动补上；`--check` 只自检不改文件）。装完需重启 DSH 才加载新代码。
 
 发版前按六步走，不可跳步：**① 卸载验证 ② 兼容性检查 ③ 代码优化
 ④ README 覆盖检查 ⑤ 在真实入口点一遍 ⑥ 发布**。

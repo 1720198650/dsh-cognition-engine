@@ -1,4 +1,4 @@
-# cognition-engine uninstall cleanup
+﻿# cognition-engine uninstall cleanup
 # Removes the plugin's data files and the AGENTS.md section it added.
 # The plugin itself must still be removed through plugin_manager / dsh plugin.
 
@@ -78,4 +78,4 @@ if (Test-Path $agents) {
 Write-Host ''
 Write-Host 'Manual step left:' -ForegroundColor Yellow
 Write-Host '  In the DSH page console run: localStorage.removeItem("cognition-token")'
-Write-Host '  Then remove the bundle: plugin_manager remove_bundle @local/cognition-engine'
+Write-Host '  Then remove the bundle: plugin_manager remove_bundle dsh-cognition-engine'

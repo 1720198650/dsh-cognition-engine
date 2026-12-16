@@ -12738,7 +12738,7 @@ await test('recallEpisodesForWork：空查询 → 空；预算与条数上限', 
     assert.ok(readme.includes('**97 个**'), '模块数');
     assert.ok(readme.includes('**191 个**'), '路由数');
     assert.ok(readme.includes('**11 个**'), '工具数');
-    assert.ok(readme.includes('**810**'), '测试数');
+    assert.ok(readme.includes('**817**'), '测试数');
     assert.ok(readme.includes(indexLines.toLocaleString('en-US')), 'index.ts 行数：' + indexLines);
   });
 

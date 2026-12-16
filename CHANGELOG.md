@@ -1,5 +1,42 @@
 # 更新报告
 
+## v0.16.67（2026-12-17）— 第 0/1 批：凭据与可靠性收口 + 发版
+
+### 0.16.66 之后已修但未发的内容（本版一并发出）
+
+- **P0 注入主链路**：动态记忆改走 DSH 0.3 的 `systemPrompt.context`（宿主物化
+  runtime-context 快照），不再克隆消息；`renderInjectedContext()` 纯读，只在宿主接受
+  enter 后由 `commitInjectedStep` 提交记账；`turn/end` 不再重算渲染。
+- **P1**：11 个工具全部注册（含 `cognition_clarify`）；`autoArchive`/`episodesEnabled`
+  监听解耦 `petLink` 并纳入卸载清理；191 条 HTTP 路由无重复；默认拒绝鉴权（仅 `/state`
+  公开）；删 `vision-probe` 整屏截图；SSRF 逐跳 + DNS 校验；eval/lockfile 修复；
+  读真实用户目录的 4 个测试改固定合成 fixture。
+- **P2**：README/locale/manifest 数字与能力描述校正，去个人路径。
+
+### 本版新增（第 1 批可靠性尾巴）
+
+- **POST 参数统一走 JSON 请求体（#10）**：`route()` 对 POST 只接受 JSON 对象请求体；
+  query string 上带参数一律 `400 QUERY_NOT_ALLOWED`；空体按 `{}`。错误语义：
+  `400`（参数/语义/非法 JSON）、`405`（方法不对）、`413`（请求体 >8MB）、
+  `500` 只回 `{error:"internal error",code:"INTERNAL"}`，内部报错细节只进宿主日志。
+  面板 `client.js` 的 `fetchT` 把历史 `postAction('/x?a=1')` 写法统一转成 JSON body。
+- **`scripts/deploy.mjs` 自检 profile 的 `dsh.profile.bundles`**：缺
+  `dsh-cognition-engine` 时 `--check` 非零退出并明说原因；完整部署会自动补进 bundles
+  （2026-12-15 重启后插件没加载就是缺这一项；文件哈希自检发现不了）。
+- **SSRF DNS 钉 IP**：`resolveTargets()` 解析并校验**全部**地址（混进内网即整体拒绝），
+  生产路径改用 `node:http(s).request` + `makePinnedLookup()`，连接只认这份已校验列表，
+  不再做第二次系统 DNS 解析（堵 DNS rebinding TOCTOU）。重定向逐跳、超时、读上限不变。
+- **面板「本轮注入」改读已提交快照**：`/injected` 不再现渲染，返回最近一次
+  `commitInjectedStep` 冻结的 `turn/at/source/systemText/noteText/chars`；未提交返回
+  `committed:false, source:"none", chars:0`，面板显示「尚未提交」、数字 `—`。
+- **`scripts/e2e-host.mjs`（`npm run e2e:host`）**：真宿主多轮 E2E 入库——临时
+  `DSH_HOME` + shipped headless profile + junction 挂本仓库 + 本机 mock 模型（不出网）；
+  两轮同会话（第二轮 `--session-id`）、第 1 轮带一次 `cognition_state` 工具调用；
+  断言：主请求 3 次、每次 11 个插件工具齐全、准则正文在模型实际消息里且同一块只出现
+  一次、第 2 轮仍在、会话 `user/message` id 唯一、宿主物化 `runtime-context` 快照。
+- 测试 810 → **817**（新增 POST 协议 3 条、deploy bundles 1 条、DNS 钉 IP 2 条、
+  已提交注入快照 1 条）。
+
 ## v0.16.64（2026-12-06）— 清理旧面板死代码：client.js 5889 → 1157 行（-80%）
 
 ### 做法（不靠肉眼，靠编译器）

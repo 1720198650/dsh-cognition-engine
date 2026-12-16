@@ -70,6 +70,35 @@ export interface FetchDeps {
     }>>;
     fetch?: typeof fetch;
 }
+/** 一个已校验地址（family 总是 4 或 6）。 */
+export interface ValidatedAddress {
+    address: string;
+    family: 4 | 6;
+}
+export interface ResolveOutcome {
+    ok: boolean;
+    addresses: ValidatedAddress[];
+    reason?: string;
+}
+/**
+ * 解析并校验本次要连接的地址（**钉住用的就是这份结果**）。
+ *
+ * 之前的版本只做 `resolutionReason`（查一遍、判一遍），真正 fetch 时还会再解析一次——
+ * 两次之间 TTL=0 的域名可以换答案（DNS rebinding TOCTOU）。现在把校验过的地址列表
+ * 直接交给连接的 `lookup`（见 makePinnedLookup），连接阶段不再问系统 DNS。
+ */
+export declare function resolveTargets(url: URL, policy: FetchPolicy, deps?: FetchDeps): Promise<ResolveOutcome>;
+/**
+ * 把「校验过的地址」做成 net/http 的 lookup 回调。
+ *
+ * Node 的 http(s).request / net.connect 用它来把主机名换成 IP。这里**不调用任何 DNS**，
+ * 只返回传入的白名单地址——连接的目标就是前面校验过的那个 IP，不存在二次解析。
+ * 兼容两种调用方式：`cb(err, address, family)` 与 `{all:true}` 时的 `cb(err, addresses)`。
+ */
+export declare function makePinnedLookup(addresses: ReadonlyArray<ValidatedAddress>): (hostname: string, optionsOrCallback: {
+    all?: boolean;
+    family?: number;
+} | ((...args: unknown[]) => void), maybeCallback?: (...args: unknown[]) => void) => void;
 /**
  * 解析后的地址校验：DNS 可能把白名单域名解析到 127.0.0.1 / 10.x / ::ffff:169.254.169.254，
  * 只查 URL 字面量挡不住这个（DNS rebinding / 内网域名）。每一跳都要查。
