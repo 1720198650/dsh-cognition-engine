@@ -59,7 +59,7 @@ void shouldExposeClarify;
 import { decideLookupRoute } from './lookup_route.ts';
 import { VoiceStore } from './voice.ts';
 import { fetchComments, resolveAid } from './voice_source.ts';
-import { mergeAnswers, toClaimTable, researchStatus, buildAnswerPrompt, buildTriagePrompt, parseAnswer, parseTriage, SAME_THRESHOLD, type AnswerRecord, type ResearchRecord } from './deepresearch.ts';
+import { mergeAnswers, toClaimTable, researchStatus, buildAnswerPrompt, buildTriagePrompt, parseAnswer, parseTriage, SAME_THRESHOLD, type ResearchRecord } from './deepresearch.ts';
 import { buildCorrectionPrompt, classifyCorrection, detectCorrection, parseCorrectionResult } from './correction.ts';
 
 import { buildSearchQueries, pickSources, type AutoLearnRecord } from './autolearn.ts';
@@ -124,7 +124,7 @@ import type { ToolCallKind } from './tool_risk.ts';
 import { emptySpend, addSpend, judgeRoundBudget, describeSpend, DEFAULT_ROUND_BUDGET } from './round_budget.ts';
 import { EntityStore } from './entity.ts';
 import { extractEntityMentions } from './entity_extract.ts';
-import { renderEntityGroups, type EntityGroup } from './entity_inject.ts';
+import { renderEntityGroups } from './entity_inject.ts';
 import {
   countHits,
   summarize as summarizeAb,
@@ -160,6 +160,42 @@ import {
   } from './bias_audit.ts';
 import { installTurnTrackingImpl } from './turn_tracking.ts';
 import { registerRoutes } from './routes.ts';
+import { renderInjectedContextImpl } from './render_injected_context.ts';
+import { petReplyImpl } from './pet_reply.ts';
+import { patrolImpl } from './patrol.ts';
+import { runDeepResearchImpl } from './run_deep_research.ts';
+import { importFromSearchImpl } from './import_from_search.ts';
+import { applyFeedbackImpl } from './apply_feedback.ts';
+import { snapshotImpl } from './snapshot.ts';
+import { runDistillImpl } from './run_distill.ts';
+import { callRealModelImpl } from './call_real_model.ts';
+import { importFromWebImpl } from './import_from_web.ts';
+import { summarizeSegmentImpl } from './summarize_segment.ts';
+import type { SegmentCell } from './summarize_segment.ts';
+import { petObserveOnceImpl } from './pet_observe_once.ts';
+import { readActiveWindowImpl } from './read_active_window.ts';
+import { petChitchatImpl } from './pet_chitchat.ts';
+import { petWindowOnceImpl } from './pet_window_once.ts';
+import { distillSourceNoteImpl } from './distill_source_note.ts';
+import { buildProbeTurnsImpl } from './build_probe_turns.ts';
+import { commitInjectedStepImpl } from './commit_injected_step.ts';
+import { recordLastUserImpl } from './record_last_user.ts';
+import { drainPetInboxImpl } from './drain_pet_inbox.ts';
+import { launchPetWindowImpl } from './launch_pet_window.ts';
+import { trackSegmentImpl } from './track_segment.ts';
+import { writePetSayImpl } from './write_pet_say.ts';
+import { ensureElectronAppImpl } from './ensure_electron_app.ts';
+import { writePetWindowLauncherImpl } from './write_pet_window_launcher.ts';
+import { logSegmentOutcomeImpl } from './log_segment_outcome.ts';
+import { runProactiveScanImpl } from './run_proactive_scan.ts';
+import { readRobotsImpl } from './read_robots.ts';
+import { readPetMessagesImpl } from './read_pet_messages.ts';
+import { recordFeedbackImpl } from './record_feedback.ts';
+import { estimateMessagesCharsImpl } from './estimate_messages_chars.ts';
+import { detectCompactionImpl } from './detect_compaction.ts';
+import { resolveStanceLinkImpl } from './resolve_stance_link.ts';
+import { collectScanSourceImpl } from './collect_scan_source.ts';
+import { petWindowProcessExistsImpl } from './pet_window_process_exists.ts';
 
 /* ------------------------------------------------------------------ */
 /* 宿主最小接口（不引入任何运行时依赖）                                 */
@@ -202,7 +238,7 @@ interface LlmStreamChunk {
   reason?: { kind?: string };
 }
 
-interface LlmService {
+export interface LlmService {
   stream(options: Record<string, unknown>): AsyncIterable<LlmStreamChunk>;
   /**
    * 可选：解析模型能力。用来查这个模型支持哪些推理档位。
@@ -1150,27 +1186,12 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
    * 所以这里问的是「目标还在不在」，不是「目标好不好」。
    * **Provenance-Carrying Retrieval**：`Provenance must be a gate, never a score`。
    */
-  const resolveStanceLink = (kind: StanceLink['kind'], id: string): boolean => {
-    try {
-      switch (kind) {
-        case 'fact':
-          return memory.get(id) !== undefined;
-        case 'rule':
-          return playbook.get(id) !== undefined;
-        case 'source':
-          return sources.get(id) !== undefined;
-        case 'persona':
-          // 人格块是整块文本，**没有条目 id** —— 校验不了。
-          // 这里返回 true 是「无法证伪」，不是「确认有效」。要诚实：
-          // 用了 persona 这类链接时，报告里不会有 dangling，但也不代表它存在。
-          return true;
-        default:
-          return false;
-      }
-    } catch {
-      return false;
-    }
-  };
+  const resolveStanceLink = (kind: StanceLink['kind'], id: string): boolean => resolveStanceLinkImpl(
+    {
+      get memory() { return memory; },
+      playbook, sources,
+    }, kind, id,
+  )
 
 
   /**
@@ -1279,50 +1300,11 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
    * 练习样本：把「用户纠正/确认」的回合和当时的原话拼起来。
    * 原话只取 register 日志里的 excerpt（本来就只存片段），不额外保存对话正文。
    */
-  const buildProbeTurns = (limit = 60): ProbeTurn[] => {
-    const readJsonl = (path: string): Record<string, unknown>[] => {
-      try {
-        return readFileSync(path, 'utf8')
-          .replace(/^\uFEFF/, '')
-          .split('\n')
-          .map((line) => line.trim())
-          .filter((line) => line.length > 0)
-          .map((line) => {
-            try {
-              return JSON.parse(line.replace(/^\uFEFF/, '')) as Record<string, unknown>;
-            } catch {
-              return undefined;
-            }
-          })
-          .filter((row): row is Record<string, unknown> => row !== undefined);
-      } catch {
-        return [];
-      }
-    };
-    const inject = readJsonl(join(dataDir(), 'cognition-injection.jsonl'));
-    const register = readJsonl(join(dataDir(), 'cognition-register.jsonl'));
-    const excerptOf = new Map<string, string>();
-    for (const row of register) {
-      const key = `${String(row.sessionId ?? '')}#${String(row.turn ?? '')}`;
-      if (typeof row.excerpt === 'string' && row.excerpt.trim().length > 0) excerptOf.set(key, row.excerpt.trim());
-    }
-    const turns: ProbeTurn[] = [];
-    for (const row of inject) {
-      const verdict = String(row.verdict ?? '');
-      if (verdict !== 'correction' && verdict !== 'confirmation') continue;
-      const key = `${String(row.sessionId ?? '')}#${String(row.turn ?? '')}`;
-      const excerpt = excerptOf.get(key);
-      if (excerpt === undefined) continue;
-      turns.push({
-        sessionId: String(row.sessionId ?? ''),
-        turn: Number(row.turn ?? 0),
-        excerpt,
-        verdict,
-        ...(typeof row.at === 'number' ? { at: row.at } : {}),
-      });
-    }
-    return turns.slice(-limit);
-  };
+  const buildProbeTurns = (limit = 60): ProbeTurn[] => buildProbeTurnsImpl(
+    {
+      dataDir, join, readFileSync,
+    }, limit,
+  )
   const settings = new SettingsStore(join(dataDir(), 'cognition-settings.json'));
   let injectMode: InjectMode = resolveInjectMode({
     ...(config.injectMode === undefined ? {} : { configured: config.injectMode }),
@@ -1664,95 +1646,11 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
     prompt: string,
     maxTokens = 4000,
     purpose = 'other',
-  ): Promise<string> => {
-    const llm = ctx.get?.('llm') as LlmService | undefined;
-    if (llm === undefined || typeof llm.stream !== 'function') throw new Error('llm 服务不可用');
-    const { provider, model } = resolveModel();
-    if (provider === '' || model === '') {
-      throw new Error('未找到可用模型：请在 cordis.patch.yml 设 llmProvider / llmModel');
-    }
-
-    // BUDGET-03：按用途挑推理档位（判定类 high / 抽取类 low），不再一律压到 off。
-    // 依据见 src/effort.ts 的注释：SABER 说直接禁用推理会 severe drop，
-    // 而「What Effort Level Should I Choose?」说拉满 max 会 42x 成本且「frequently fails
-    // on tasks that lower effort solved」。
-    const reasoningEffort = await resolveEffort(llm, provider, model, purpose);
-
-    let text = '';
-    let reasoning = '';
-    let hitMaxTokens = false;
-    // 诊断用：记录收到过哪些 chunk 类型，空内容时能说清是模型没吐字还是字段名对不上。
-    const seen = new Map<string, number>();
-    for await (const chunk of llm.stream({
-      provider,
-      model,
-      maxTokens,
-      ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
-      // 单段最多等 90 秒，避免模型卡住把整个反思流程挂死
-      signal: AbortSignal.timeout(90_000),
-      messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
-    })) {
-      const type = String((chunk as { type?: unknown }).type ?? 'unknown');
-      seen.set(type, (seen.get(type) ?? 0) + 1);
-      if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text;
-      if (chunk.type === 'reasoning-delta' && typeof chunk.text === 'string') reasoning += chunk.text;
-      if (chunk.type === 'finish') {
-        if (chunk.reason?.kind === 'error') {
-          // 把 failure 里的 code / status / message 带出来。
-          // 原来只写「模型返回错误」，等于把唯一的诊断线索丢了——
-          // 实测就是这样：蒸馏失败时只看到这四个字，查不出是档位不支持、限流还是别的。
-          const failure = (chunk.reason as { failure?: { code?: string; status?: number; message?: string } })
-            .failure;
-          const detail = [
-            failure?.code,
-            failure?.status === undefined ? '' : `HTTP ${failure.status}`,
-            failure?.message,
-          ]
-            .filter((part): part is string => typeof part === 'string' && part.length > 0)
-            .join(' ');
-          throw new Error(detail.length > 0 ? `模型返回错误：${detail}` : '模型返回错误');
-        }
-        if (chunk.reason?.kind === 'max-tokens') hitMaxTokens = true;
-      }
-    }
-    if (text.trim().length === 0) {
-      // 只出推理不出正文 = 预算被思考过程吃光，不是模型故障。
-      if (reasoning.length > 0 || hitMaxTokens) {
-        throw new Error(
-          `模型只输出了推理过程（${reasoning.length} 字${hitMaxTokens ? '，已触及 maxTokens 上限' : ''}），` +
-            `正文被 token 预算截断。已尝试推理档位 ${reasoningEffort ?? '默认'}；调大 maxTokens（当前 ${maxTokens}）后重试。`,
-        );
-      }
-      const shapes = [...seen.entries()].map(([type, count]) => `${type}×${count}`).join(', ');
-      throw new Error(`模型返回空内容（收到 chunk：${shapes.length > 0 ? shapes : '无'}）`);
-    }
-    recordUsage(usageFile, {
-      at: Date.now(),
-      purpose,
-      promptChars: prompt.length,
-      outputChars: text.length,
-      // 用 resolveModel() 解析后的实际值。原来写的是 config.llmProvider ?? ''——
-      // 配置没设时就记成 ":"，等于把「哪个模型跑的」这个信息丢了。
-      model: `${provider}:${model}`,
-      // BUDGET-03：记下这次实际用的档位，否则「有没有按用途分档」无法事后核对。
-      effort: reasoningEffort ?? 'default',
-      // BUDGET-01：记下本次预算和是否触顶。
-      //
-      // 为什么必须记这个：判断「某用途的 maxTokens 够不够」只有两种可靠办法——
-      // ① 看输出是否触顶（hitMaxTokens）；② 看输出长度分布离上限多远。
-      // 没有这个字段，讨论「judge 该给 700 还是 3000」就只能靠猜。
-      //
-      // 依据 Mirage（arXiv:2506.04210, NeurIPS 2025）：
-      // `while extended thinking initially improves accuracy, continued reasoning beyond
-      // a threshold degrades performance—a phenomenon we term overthinking`；
-      // `these early gains are often illusory, stemming from increased response variance
-      // rather than genuine reasoning improvements`。
-      // **所以不是「预算越大越好」，而是「刚好够用」——必须先能量出来。**
-      maxTokens,
-      hitMaxTokens,
-    });
-    return text;
-  };
+  ): Promise<string> => callRealModelImpl(
+    {
+      ctx, recordUsage, resolveEffort, resolveModel, usageFile,
+    }, prompt, maxTokens, purpose,
+  )
 
   /**
    * 「放什么就自动学什么」的实现：切块（同步、确定性）+ 提炼摘要（异步、要模型）。
@@ -1768,59 +1666,14 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
     }
   };
 
-  const distillSourceNote = async (record: { id: string; title: string; content: string }): Promise<SourceNote> => {
-    const reason = distillSkipReason(record.content);
-    if (reason !== null) {
-      return library.saveNote({
-        sourceId: record.id,
-        at: Date.now(),
-        status: 'skipped',
-        title: record.title,
-        summary: record.content.trim().slice(0, 200),
-        points: [],
-        error: reason,
-      });
-    }
-    library.setPending(record.id, record.title);
-    const failed = (error: string): SourceNote =>
-      library.saveNote(fallbackNote({ sourceId: record.id, title: record.title, text: record.content, at: Date.now(), error }));
-    if (reflectionMode !== 'real') {
-      return failed('未开启真实模型：切块已建好，可检索；把设置页切到「真实模型」后可在收件页重新提炼');
-    }
-    try {
-      const built = buildSourceNotePrompt({
-        title: record.title,
-        text: record.content,
-        topics: topics.all().map((topic) => topic.name),
-        maxPoints: 5,
-      });
-      const raw = await callRealModel(built.prompt, 2000, 'source');
-      const parsed = parseSourceNote(raw);
-      /**
-       * 摘要洗白防护：模型写出来的 summary/points 也要再过一遍可疑句式扫描。
-       *
-       * 否则注入句会被"提炼"成结论，之后以「已提炼结论」的身份被检索返回，
-       * 相当于用我们自己的可信度给攻击者背书（docs/l2-security.md 第四节）。
-       */
-      const derived = scanFlags([parsed.summary, ...parsed.points].join('\n'));
-      const risky = derived.filter((flag) =>
-        ['instruction-override', 'summary-injection', 'wrapper-spoof', 'role-marker', 'tool-nl', 'tool-json', 'exfil-md', 'exfil-url', 'chat-template'].includes(flag),
-      );
-      return library.saveNote({
-        sourceId: record.id,
-        at: Date.now(),
-        status: risky.length === 0 ? 'ready' : 'suspicious',
-        title: record.title,
-        summary: parsed.summary,
-        points: parsed.points,
-        ...(parsed.quotes.some((quote) => quote.length > 0) ? { quotes: parsed.quotes } : {}),
-        ...(parsed.topic === undefined ? {} : { topic: parsed.topic }),
-        ...(risky.length === 0 ? {} : { flags: risky }),
-      });
-    } catch (error) {
-      return failed(messageOf(error));
-    }
-  };
+  const distillSourceNote = async (record: { id: string; title: string; content: string }): Promise<SourceNote> => distillSourceNoteImpl(
+    {
+      get reflectionMode() { return reflectionMode; },
+      set reflectionMode(value: typeof reflectionMode) { reflectionMode = value; },
+      buildSourceNotePrompt, callRealModel, distillSkipReason, fallbackNote, library, messageOf, parseSourceNote, scanFlags,
+      topics,
+    }, record,
+  )
 
   /** 导入一处来源后统一走这里：先建块索引，再后台提炼。 */
   const ingestSource = (record: { id: string; title: string; content: string }): void => {
@@ -1890,106 +1743,12 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
     routeReason?: string;
     localAnswer?: { id: string; content: string; similarity: number };
     hint?: string;
-  }> => {
-    const web = ctx.get?.('web') as
-      | {
-          search?: (request: { query: string; maxResults?: number; llmProvider?: string }, signal?: AbortSignal) => Promise<{ sources: Array<{ url: string; title?: string; snippet?: string; summary?: string }> }>;
-          fetch?: (request: { url: string }, signal?: AbortSignal) => Promise<{ statusCode: number; body: { kind: 'html' | 'text'; content: string } }>;
-        }
-      | undefined;
-    if (web === undefined || typeof web.search !== 'function' || typeof web.fetch !== 'function') {
-      throw new Error('宿主没有提供 web 服务（搜索/抓取），自动学习不可用');
-    }
-    const queries = buildSearchQueries(text);
-
-    // ── LRN-11：先查自己，再决定要不要联网 ──────────────────────────────
-    //
-    // DiscoBench（arXiv:2606.27669）：SearchThenAsk 93.4% 远高于 DirectGuess 56.5%
-    // 与 SearchHeavyGuess 51.9%；附录里 DirectAsk 只有 0.7——不搜就问人最差，
-    // 该问时一直搜也差。三档都要按情况选。
-    // Self-RAG（arXiv:2310.11511）的 ISREL：先判「本地这条 d 对问题 x 是否 relevant」。
-    try {
-      const localHits = memory.recall(text, { mode: 'strict', limit: 5 });
-      const decision = decideLookupRoute(
-        text,
-        localHits.map((hit) => ({ score: hit.similarity, content: hit.fact.content, validFrom: hit.fact.validFrom })),
-      );
-      if (decision.route === 'ask') {
-        return {
-          queries,
-          imported: [],
-          failed: [],
-          provider: null,
-          route: 'ask',
-          routeReason: decision.reason,
-          hint: '这句只有用户自己知道，不要联网猜——直接问用户。',
-        };
-      }
-      if (decision.route === 'local' && decision.hitIndex !== undefined) {
-        const chosen = localHits[decision.hitIndex];
-        if (chosen !== undefined) {
-          return {
-            queries,
-            imported: [],
-            failed: [],
-            provider: null,
-            route: 'local',
-            routeReason: decision.reason,
-            localAnswer: {
-              id: chosen.fact.id,
-              content: chosen.fact.content,
-              similarity: Number(chosen.similarity.toFixed(4)),
-            },
-            hint: '本地已有足够新且够像的记忆，没有联网。需要最新版本再明确要求联网。',
-          };
-        }
-      }
-      // route === web：继续走下面的联网流程（原有行为）
-    } catch {
-      /* 本地预检失败就照常联网，不让优化挡路 */
-    }
-
-    if (queries.length === 0) throw new Error('没有可检索的内容');
-    const imported: AutoLearnRecord['imported'] = [];
-    const failed: AutoLearnRecord['failed'] = [];
-    for (const query of queries) {
-      const { provider, model } = resolveModel();
-      const result = await web.search({ query, maxResults: 5, ...(provider === '' ? {} : { llmProvider: provider }) });
-      const picked = pickSources(result.sources ?? [], 2);
-      if (picked.length === 0) {
-        failed.push({ url: '(无结果)', reason: '这个检索词没搜到可用页面' });
-        continue;
-      }
-      for (const source of picked) {
-        try {
-          const page = await web.fetch({ url: source.url });
-          if (page.statusCode >= 400) {
-            failed.push({ url: source.url, reason: 'HTTP ' + page.statusCode });
-            continue;
-          }
-          const extracted = extractText(page.body.content, { maxChars: 20000 });
-          if (extracted.text.trim().length === 0) {
-            failed.push({ url: source.url, reason: '抽不出正文' });
-            continue;
-          }
-          const record = sources.append({
-            kind: 'web',
-            title: source.title ?? source.url,
-            content: extracted.text,
-            locator: source.url,
-          });
-          ingestSource(record);
-          imported.push({ sourceId: record.id, url: source.url, chars: extracted.text.length });
-        } catch (error) {
-          failed.push({ url: source.url, reason: messageOf(error) });
-        }
-      }
-      void model;
-      if (imported.length > 0) break; // 一个问题学到东西就停，别把检索词都跑一遍烧钱
-    }
-    recordAutoLearn({ at: Date.now(), reason, query: queries[0] ?? text.slice(0, 60), imported, failed });
-    return { queries, imported, failed, provider: null };
-  };
+  }> => importFromSearchImpl(
+    {
+      buildSearchQueries, ctx, decideLookupRoute, extractText, ingestSource, memory, messageOf, pickSources,
+      recordAutoLearn, resolveModel, sources,
+    }, text, reason,
+  )
 
   /**
    * 深研：带着一个问题去查多源，交叉核对后才留下结论。
@@ -1998,126 +1757,14 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
    * 不许拿单篇资料冒充"多源印证过的知识"。
    * 代价：一次 3 检索 + 3 抓取 + 3 次模型调用（约快学的 5~10 倍）。
    */
-  const runDeepResearch = async (question: string): Promise<ResearchRecord> => {
-    const web = ctx.get?.('web') as
-      | {
-          search?: (request: { query: string; maxResults?: number; llmProvider?: string }, signal?: AbortSignal) => Promise<{ sources: Array<{ url: string; title?: string; snippet?: string; summary?: string }> }>;
-          fetch?: (request: { url: string }, signal?: AbortSignal) => Promise<{ statusCode: number; body: { kind: 'html' | 'text'; content: string } }>;
-        }
-      | undefined;
-    if (web === undefined || typeof web.search !== 'function' || typeof web.fetch !== 'function') {
-      throw new Error('宿主没有 web 服务，深研不可用');
-    }
-    const at = Date.now();
-    const id = `res-${at.toString(36)}`;
-    // 检索词要多角度：原问法 + 方法向 + 论文向。只用一个词常常搜回同一批结果，
-    // 导致"多源核对"根本凑不出第二个来源（2026-11-18 首次实跑踩到：只读到 1 篇）。
-    const base = buildSearchQueries(question, 1)[0] ?? question;
-    const queries = [...new Set([base, base + ' 方法 实践', base + ' 论文 研究'])].slice(0, 3);
-    const answers: AnswerRecord[] = [];
-    const usedSources: ResearchRecord['sources'] = [];
-    const failures: ResearchRecord['failures'] = [];
-    const seenUrls = new Set<string>();
-
-    for (const query of queries) {
-      const { provider } = resolveModel();
-      let result: Awaited<ReturnType<NonNullable<typeof web.search>>>;
-      try {
-        result = await web.search({ query, maxResults: 6, ...(provider === '' ? {} : { llmProvider: provider }) });
-      } catch (error) {
-        failures.push({ url: '(检索失败) ' + query, reason: messageOf(error) });
-        continue;
-      }
-      for (const source of pickSources(result.sources ?? [], 3, 2)) {
-        if (seenUrls.has(source.url)) continue;
-        seenUrls.add(source.url);
-        try {
-          const page = await web.fetch({ url: source.url });
-          if (page.statusCode >= 400) {
-            failures.push({ url: source.url, reason: 'HTTP ' + page.statusCode });
-            continue;
-          }
-          const extracted = extractText(page.body.content, { maxChars: 12000 });
-          if (extracted.text.trim().length < 200) {
-            failures.push({ url: source.url, reason: '正文太短' });
-            continue;
-          }
-          const record = sources.append({ kind: 'web', title: source.title ?? source.url, content: extracted.text, locator: source.url, url: source.url });
-          indexSourceNow(record);
-          // BUDGET-01：1000 → 2500。实测这条路径 outputChars 最大 948 字（约 630 token），
-          // 已经贴近 1000 预算，有触顶风险。深研要读完长文再下判断，属于「多因素权衡」。
-          const raw = await callRealModel(buildAnswerPrompt({ question, title: source.title ?? source.url, text: extracted.text }), 2500, 'deepresearch');
-          const answer = { ...parseAnswer(raw), source: record.id };
-          // 引文必须在这篇原文的某一块里，否则这条回答不算
-          const lookup = {
-            blockText: (sid: string, block: number): string | undefined => library.blocksOf(sid).find((item) => item.ord === block)?.text,
-          };
-          const quoteOk = answer.relevant && library.blocksOf(record.id).some((block) => checkAnchor({ type: 'source', ref: record.id, block: block.ord, quote: answer.quote }, lookup).ok);
-          if (quoteOk) answers.push(answer);
-          usedSources.push({ sourceId: record.id, url: source.url, chars: extracted.text.length, claims: quoteOk ? 1 : 0 });
-        } catch (error) {
-          failures.push({ url: source.url, reason: messageOf(error) });
-        }
-        if (usedSources.length >= 5) break; // 封顶：一次深研最多读 5 篇，别失控
-      }
-      if (usedSources.length >= 4) break;
-    }
-
-    let merged = mergeAnswers(answers);
-    // 灰区一次性三分类（封顶 7 对、一次模型调用）；判 same 的并进去后重算
-    if (merged.greyPairs.length > 0) {
-      try {
-        // BUDGET-01：600 → 2500。实测同一 purpose 的 max outputChars 948 字，600 明显偏紧。
-      const raw = await callRealModel(buildTriagePrompt(merged.greyPairs), 2500, 'deepresearch');
-        const verdicts = parseTriage(raw, merged.greyPairs.length);
-        const sameCount = verdicts.filter((value) => value === 'same').length;
-        if (sameCount > 0) {
-          // 简化合并：把被判同一的对，让后一条并入前一条所在簇
-          merged = mergeAnswers(answers, SAME_THRESHOLD - 0.15);
-        }
-      } catch (error) {
-        ctx.logger?.warn?.(`cognition-engine: 灰区判定失败，按不合并处理 ${messageOf(error)}`);
-      }
-    }
-    const clusters = merged.clusters;
-    const record: ResearchRecord = {
-      id,
-      at,
-      question,
-      sources: usedSources,
-      clusters,
-      verified: clusters.filter((cluster) => cluster.verified).length,
-      total: clusters.length,
-      failures,
-      // 三种"没有一致结论"要分开报，不能都塞一句"未找到"
-      status: researchStatus({
-        verified: clusters.filter((cluster) => cluster.verified).length,
-        answeredSources: usedSources.filter((item) => item.claims > 0).length,
-        clusters: clusters.length,
-        hasContradiction: clusters.some((cluster) => cluster.agreement > 1),
-      }),
-      claims: toClaimTable(clusters),
-    };
-    try {
-      mkdirSync(dirname(researchFile), { recursive: true });
-      appendFileSync(researchFile, `${JSON.stringify(record)}\n`, 'utf8');
-    } catch (error) {
-      ctx.logger?.warn?.(`cognition-engine: 深研记录写入失败 ${messageOf(error)}`);
-    }
-    // 交叉核对通过的结论进准则候选（带出处，等你点采用）
-    for (const cluster of clusters) {
-      if (!cluster.verified) continue;
-      learning.add({
-        kind: 'rule',
-        content: cluster.answer,
-        anchor: { type: 'source', ref: cluster.sources[0] ?? 'unknown', block: 0, quote: cluster.quotes[0] ?? '' },
-        scope: 'world',
-        confidence: Math.min(0.9, 0.5 + cluster.sources.length * 0.1),
-        note: '深研交叉核对通过（' + cluster.sources.length + ' 个独立来源，一致率 ' + Math.round(cluster.ratio * 100) + '%）：' + cluster.sources.join('、'),
-      });
-    }
-    return record;
-  };
+  const runDeepResearch = async (question: string): Promise<ResearchRecord> => runDeepResearchImpl(
+    {
+      get researchFile() { return researchFile; },
+      appendFileSync, buildAnswerPrompt, buildSearchQueries, buildTriagePrompt, callRealModel, checkAnchor, ctx, dirname,
+      extractText, indexSourceNow, learning, library, mergeAnswers, messageOf, mkdirSync, parseAnswer,
+      parseTriage, pickSources, researchStatus, resolveModel, SAME_THRESHOLD, sources, toClaimTable,
+    }, question,
+  )
 
   // 深研记录（append-only，问题→来源→交叉核对结果）
   const researchFile = join(dataDir(), 'cognition-research.jsonl');
@@ -2134,212 +1781,37 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
     allowLoopback: false,
   });
 
-  const readRobots = async (origin: string, host: string, policy: FetchPolicy): Promise<RobotsRules> => {
-    const cached = robotsCache.get(host);
-    if (cached !== undefined) return cached;
-    const result = await fetchOnce(`${origin}/robots.txt`, { ...policy, maxBytes: 512 * 1024 });
-    const allowed = { crawlDelayMs: 0, matched: 'none' as const, allow: () => true };
-    const denied = {
-      crawlDelayMs: 0,
-      matched: 'none' as const,
-      allow: () => false,
-    };
-    let rules: RobotsRules;
-    if (result.status >= 400 && result.status < 500) {
-      // RFC 9309 §2.3.1.3：4xx 视为"没有限制"
-      rules = allowed;
-    } else if (!result.ok) {
-      // §2.3.1.4：服务端错误（5xx / 超时 / 网络失败）是 MUST 假定"整站不可抓"
-      rules = denied;
-    } else {
-      rules = parseRobots(result.text, policy.userAgent);
-    }
-    robotsCache.set(host, rules);
-    return rules;
-  };
+  const readRobots = async (origin: string, host: string, policy: FetchPolicy): Promise<RobotsRules> => readRobotsImpl(
+    {
+      fetchOnce, parseRobots, robotsCache,
+    }, origin, host, policy,
+  )
 
   /**
    * 抓一个网址进资料库：白名单 → 限速 → robots → 抓取 → 抽正文 → 来源账本 → 切块提炼。
    *
    * 任何一步不通过都抛错并说明原因，不静默降级——用户需要知道"为什么没抓到"。
    */
-  const importFromWeb = async (rawUrl: string): Promise<Record<string, unknown>> => {
-    const policy = fetchPolicy();
-    const checked = checkUrl(rawUrl, policy);
-    if (!checked.ok || checked.url === undefined || checked.host === undefined) {
-      throw new Error(checked.reason ?? '网址不允许抓取');
-    }
-    const url = checked.url;
-    const host = checked.host;
-    const origin = url.origin;
-
-    const rules = await readRobots(origin, host, policy);
-    if (!rules.allow(url.pathname + url.search)) {
-      throw new Error(`robots.txt 不允许抓这个位置：${url.pathname}${url.search}`);
-    }
-    const interval = Math.max(policy.minIntervalMs, rules.crawlDelayMs);
-    const wait = throttle.waitMs(host, interval);
-    if (wait > 5000) {
-      throw new Error(`对这个站点抓太快了：还要等 ${Math.ceil(wait / 1000)} 秒`);
-    }
-    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
-    throttle.mark(host);
-
-    const page = await fetchOnce(url.toString(), policy);
-    if (!page.ok) throw new Error('抓取失败：HTTP ' + page.status + (page.reason === undefined ? '' : '（' + page.reason + '）'));
-    // 重定向可能把我们带到白名单外（开放重定向/镜像站），落点必须重新校验
-    const landed = checkUrl(page.finalUrl, policy);
-    if (!landed.ok) {
-      throw new Error('重定向落点不在白名单内，已放弃：' + (landed.reason ?? page.finalUrl));
-    }
-    if (!/text|html|xml|json/i.test(page.contentType)) {
-      throw new Error('这个地址不是文本页面：' + page.contentType);
-    }
-    const extracted = extractText(page.text, { maxChars: 20000 });
-    if (extracted.text.trim().length === 0) throw new Error('抓到了，但抽不出正文（可能是纯脚本页面）');
-    const title = host + url.pathname;
-    const source = sources.append({
-      kind: 'web',
-      title,
-      content: extracted.text,
-      locator: page.finalUrl,
-    });
-    ingestSource(source);
-    const facts = memory
-      .all()
-      .filter((fact) => fact.deletedAt === undefined && fact.supersededBy === null && fact.archived !== true)
-      .map((fact) => ({ id: fact.id, content: fact.content }));
-    const cand = inbox.add(
-      {
-        content: extracted.text,
-        title,
-        url: page.finalUrl,
-        sourceId: source.id,
-        note:
-          '来自白名单抓取：' + page.finalUrl + '（' + page.bytes + ' 字节，抽取后 ' + extracted.text.length + ' 字）' +
-          (extracted.flags.length === 0 ? '' : '；含可疑句式（' + extracted.flags.join('、') + '）'),
-        source: 'web',
-      },
-      { facts },
-    );
-    return {
-      sourceId: source.id,
-      candidateId: cand.id,
-      url: page.finalUrl,
-      status: page.status,
-      bytes: page.bytes,
-      chars: extracted.text.length,
-      flags: extracted.flags,
-      truncated: page.reason ?? null,
-      // 抓到了但内容很少时要说清原因，别让用户以为抓失败
-      hint:
-        extracted.flags.includes('index-page')
-          ? '这页像目录/索引页，正文只有 ' + extracted.text.length + ' 字（链接被剔掉了）。抓具体文章页更有用。'
-          : extracted.text.length < 800
-            ? '正文只有 ' + extracted.text.length + ' 字：太短，只存原文供检索，不会提炼结论。'
-            : null,
-    };
-  };
+  const importFromWeb = async (rawUrl: string): Promise<Record<string, unknown>> => importFromWebImpl(
+    {
+      checkUrl, extractText, fetchOnce, fetchPolicy, inbox, ingestSource, memory, readRobots,
+      sources, throttle,
+    }, rawUrl,
+  )
 
   /**
    * 准则蒸馏：从未被覆盖的记忆里提炼候选，并给现有准则打标记。
    *
    * 不直接改准则——候选进 pending，标记直接生效（标记可以随时改回来，风险低）。
    */
-  const runDistill = async (options: { maxCandidates?: number } = {}): Promise<Record<string, unknown>> => {
-    if (reflectionMode === 'off') {
-      throw new Error('反思引擎未开启：准则蒸馏需要真实模型，请在设置页切到「真实模型」');
-    }
-    if (reflectionMode === 'local') {
-      throw new Error('本地占位引擎无法蒸馏准则：它只会输出固定模板，请切换到「真实模型」');
-    }
-
-    // 已被任何准则引用过的记忆不再重复喂给模型
-    const referenced = new Set(playbook.all().flatMap((entry) => entry.sourceIds));
-    const uncovered = memory
-      .all()
-      .filter((fact) => fact.deletedAt === undefined && fact.supersededAt === null && !fact.archived)
-      .filter((fact) => !referenced.has(fact.id))
-      .sort((a, b) => b.importance - a.importance || b.recordedAt - a.recordedAt)
-      .slice(0, 20)
-      .map((fact) => ({ id: fact.id, subject: fact.subject, content: fact.content }));
-
-    const prompt = buildDistillPrompt({
-      entries: playbook.all(),
-      memories: uncovered,
-      maxCandidates: options.maxCandidates ?? 5,
-      // 有缺口时蒸馏优先针对它们，而不是泛泛归纳
-      gaps: gaps.open().map((g) => ({ id: g.id, text: g.text })),
-    });
-
-    const raw = await callRealModel(prompt, 4000, 'distill');
-    const parsed = parseDistillResult(raw);
-
-    // 标记直接生效：helpful/harmful 可以再改，风险低
-    let marked = 0;
-    for (const item of parsed.marks) {
-      if (playbook.mark(item.id, item.mark)) marked += 1;
-    }
-
-    // 候选进 pending，必须人工审核
-    const submitted: Array<Record<string, unknown>> = [];
-    const blocked: Array<Record<string, unknown>> = [];
-    for (const candidate of parsed.candidates) {
-      // 「八类不学」硬过滤（S6）：无依据 / 含密钥 / 一次性事实 / 环境绑定 直接不进库。
-      // soft 命中的照常提交，只是把标记带出去让人看一眼——一刀切会误杀有用内容。
-      const verdict = shouldReject(candidate.content, {
-        hasUserEvidence: (candidate.sourceIds ?? []).length > 0,
-      });
-      if (verdict.reject) {
-        blocked.push({
-          content: candidate.content,
-          code: summarize(verdict.hits),
-          reason: verdict.hits.filter((hit) => hit.severity === 'hard').map((hit) => hit.reason).join('；'),
-        });
-        continue;
-      }
-      // 相对表达（"7d"）与 ISO 日期都由 parseMoment 归一成毫秒；解析不了就当长期有效。
-      const validTo = candidate.validUntil === undefined ? null : (parseMoment(candidate.validUntil) ?? null);
-      const outcome = playbook.submit({
-        section: candidate.section,
-        content: candidate.content,
-        when: candidate.when,
-        sourceIds: candidate.sourceIds,
-        validTo,
-      });
-      submitted.push({
-        content: candidate.content,
-        section: candidate.section ?? '未分类',
-        accepted: outcome.accepted,
-        ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
-        ...(outcome.entry === undefined ? {} : { id: outcome.entry.id }),
-        ...(validTo === null ? {} : { validTo }),
-        ...(outcome.entry?.conflictWith === undefined ? {} : { conflictWith: outcome.entry.conflictWith }),
-        // soft 标记：超粒度/平手冲突/口误/投机主题，提交了但要标注
-        ...(verdict.hits.length === 0 ? {} : { softFlags: summarize(verdict.hits) }),
-      });
-    }
-    await playbook.flush();
-
-    return {
-      reflection: parsed.reflection,
-      marked,
-      candidates: submitted,
-      /** 被「八类不学」拦下的候选（含命中原因），让人知道模型想学什么但被拒。 */
-      blocked,
-      uncoveredMemories: uncovered.length,
-      parseFailed: parsed.raw !== undefined,
-      // 解析失败时把模型原文前 600 字带出来，否则无法判断是格式问题还是内容问题。
-      ...(parsed.raw === undefined
-        ? {}
-        : {
-            rawLength: parsed.raw.length,
-            rawTail: parsed.raw.slice(-120),
-            rawPreview: parsed.raw.slice(0, 300),
-          }),
-      stats: playbook.stats(),
-    };
-  };
+  const runDistill = async (options: { maxCandidates?: number } = {}): Promise<Record<string, unknown>> => runDistillImpl(
+    {
+      get reflectionMode() { return reflectionMode; },
+      set reflectionMode(value: typeof reflectionMode) { reflectionMode = value; },
+      buildDistillPrompt, callRealModel, gaps, memory, parseDistillResult, parseMoment, playbook, shouldReject,
+      summarize,
+    }, options,
+  )
 
   /**
    * 三道约束里的「拦截」与「审计」。
@@ -2642,69 +2114,11 @@ installToolGate();
    * **不截图**：贵一个数量级，且涉隐私。窗口标题够判断「在干什么」了——
    * 这也是 Coco（arXiv:2611.13457）的做法：把高频观察压成紧凑结构化表示。
    */
-  const readActiveWindow = async (): Promise<string> => {
-    try {
-      const { execFile } = await import('node:child_process');
-      const script = [
-        'Add-Type -TypeDefinition @"',
-        'using System;',
-        'using System.Runtime.InteropServices;',
-        'using System.Text;',
-        'public class CogWin {',
-        '  [DllImport("user32.dll")] public static extern IntPtr GetTopWindow(IntPtr h);',
-        '  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);',
-        '  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);',
-        '  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int c);',
-        '}',
-        '"@',
-        // 按 Z 序从最上层往下找第一个「我们自己的窗口」除外的可见有标题窗口。
-        // 原来用 GetForegroundWindow()：悬浮窗自己是前台时读到的是它自己（实测回「认知对话」），
-        // 而一旦把它过滤掉又什么都读不到——用户看到的就是「我只能看到你窗口标题是啥」。
-        '$GW_HWNDNEXT = 2',
-        '$h = [CogWin]::GetTopWindow([IntPtr]::Zero)',
-        '$sb = New-Object System.Text.StringBuilder 256',
-        '$found = ""',
-        'while ($h -ne [IntPtr]::Zero) {',
-        '  if ([CogWin]::IsWindowVisible($h)) {',
-        '    [void]$sb.Clear()',
-        '    [void][CogWin]::GetWindowText($h, $sb, 256)',
-        '    $t = $sb.ToString().Trim()',
-        '    if ($t.Length -gt 0 -and $t -notlike "*认知对话*") { $found = $t; break }',
-        '  }',
-        '  $h = [CogWin]::GetWindow($h, $GW_HWNDNEXT)',
-        '}',
-        '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
-        '$found',
-      ].join('\n');
-      return await new Promise<string>((resolve) => {
-        try {
-          execFile(
-            'powershell.exe',
-            ['-NoProfile', '-NonInteractive', '-Command', script],
-            { timeout: 8_000, windowsHide: true, encoding: 'utf8' },
-            (error, stdout) => {
-              if (error) {
-                resolve('');
-                return;
-              }
-              const raw = String(stdout ?? '').trim();
-              // 排除我们自己的窗口：悬浮窗在前台时 GetForegroundWindow() 读到的就是它自己，
-              // 2026-11-30 实测回的是「认知对话」——那不是用户在用的东西，别拿去当桌面观察结果。
-              if (raw.includes('认知对话')) {
-                resolve('');
-                return;
-              }
-              resolve(raw);
-            },
-          );
-        } catch {
-          resolve('');
-        }
-      });
-    } catch {
-      return '';
-    }
-  };
+  const readActiveWindow = async (): Promise<string> => readActiveWindowImpl(
+    {
+
+    },
+  )
 
   // ── 桌面对话窗（自建，不依赖 dsh-pet）────────────────────────────
   //
@@ -2757,35 +2171,12 @@ installToolGate();
   const electronDir = (): string => join(dataDir(), 'electron');
 
   /** 把内联源码写到 dataDir（内容变了才写，用户改过就保留）。 */
-  const ensureElectronApp = (): string | undefined => {
-    try {
-      const dir = electronDir();
-      mkdirSync(dir, { recursive: true });
-      const files: Array<[string, string]> = [
-        ['main.js', PET_WINDOW_MAIN_JS],
-        ['preload.js', PET_WINDOW_PRELOAD_JS],
-        ['index.html', PET_WINDOW_HTML],
-        [
-          'package.json',
-          JSON.stringify({ name: 'cog-chat-window', version: '1.0.0', main: 'main.js' }, null, 2),
-        ],
-      ];
-      for (const [name, content] of files) {
-        const target = join(dir, name);
-        let same = false;
-        try {
-          same = existsSync(target) && readFileSync(target, 'utf8') === content;
-        } catch {
-          same = false;
-        }
-        if (!same) writeFileSync(target, content, 'utf8');
-      }
-      return join(dir, 'main.js');
-    } catch (error) {
-      ctx.logger?.warn?.(`cognition-engine: 写 Electron 窗源码失败 ${messageOf(error)}`);
-      return undefined;
-    }
-  };
+  const ensureElectronApp = (): string | undefined => ensureElectronAppImpl(
+    {
+      ctx, electronDir, existsSync, join, messageOf, mkdirSync, PET_WINDOW_HTML, PET_WINDOW_MAIN_JS,
+      PET_WINDOW_PRELOAD_JS, readFileSync, writeFileSync,
+    },
+  )
 
   /**
    * 找 electron 可执行文件：环境变量 DSH_ELECTRON_EXE 可显式指定；
@@ -2843,62 +2234,23 @@ installToolGate();
    * "cognition-engine\electron\main.js"，这个特征足够独特。
    * 只在启动/切换时调用（不是热路径），几百毫秒可以接受。
    */
-  const petWindowProcessExists = (): boolean => {
-    try {
-      // 同步查：调用点都在 async 上下文里且不频繁
-      const { execFileSync } = require('node:child_process') as typeof import('node:child_process');
-      const script =
-        'Get-CimInstance Win32_Process -Filter "Name=\'electron.exe\'" | ' +
-        'Where-Object { $_.CommandLine -like \'*cognition-engine*main.js*\' } | ' +
-        'Select-Object -ExpandProperty ProcessId';
-      const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-        timeout: 6_000,
-        windowsHide: true,
-        encoding: 'utf8',
-      });
-      return String(out ?? '').trim().length > 0;
-    } catch {
-      // 查不到就当「没有」：宁可多起一个，也不要该起的时候不起
-      // （多起的那个会被下一次 petWindowRunning 的第一级挡住）
-      return false;
-    }
-  };
+  const petWindowProcessExists = (): boolean => petWindowProcessExistsImpl(
+    {
+
+    },
+  )
 
   /** 正在启动中：防两次快速点击各起一个。 */
   let petWindowLaunching = false;
 
   /** 启动桌面对话窗（已在跑就跳过）。 */
-  const launchPetWindow = async (): Promise<void> => {
-    if (petWindowLaunching) return;
-    petWindowLaunching = true;
-    try {
-      if (petWindowRunning()) return;
-      const mainJs = ensureElectronApp();
-      if (mainJs === undefined) return;
-      const exe = findElectronExe();
-      if (exe === undefined) {
-        ctx.logger?.warn?.(
-          'cognition-engine: 找不到 electron.exe（可设 DSH_ELECTRON_EXE，或放到 ~/.dsh/electron/electron.exe），桌面对话窗未启动',
-        );
-        return;
-      }
-      const { spawn } = await import('node:child_process');
-      const env = { ...process.env };
-      // **必须删**：宿主带着 ELECTRON_RUN_AS_NODE 时 Electron 会用纯 Node 模式跑
-      delete env['ELECTRON_RUN_AS_NODE'];
-      // 参数只有 main.js 一个，不加 --no-sandbox、不传目录
-      const child = spawn(exe, [mainJs], { env, detached: true, stdio: 'ignore' });
-      child.unref();
-      if (typeof child.pid === 'number') {
-        writeFileSync(petWindowPidPath(), String(child.pid), 'utf8');
-      }
-      ctx.logger?.info?.('cognition-engine: 桌面对话窗已启动');
-    } catch (error) {
-      ctx.logger?.warn?.(`cognition-engine: 启动桌面对话窗失败 ${messageOf(error)}`);
-    } finally {
-      petWindowLaunching = false;
-    }
-  };
+  const launchPetWindow = async (): Promise<void> => launchPetWindowImpl(
+    {
+      get petWindowLaunching() { return petWindowLaunching; },
+      set petWindowLaunching(value: typeof petWindowLaunching) { petWindowLaunching = value; },
+      ctx, ensureElectronApp, findElectronExe, messageOf, petWindowPidPath, petWindowRunning, writeFileSync,
+    },
+  )
   // ── Electron 桌面对话窗结束 ─────────────────────────────────────────
 
   /**
@@ -2917,33 +2269,11 @@ installToolGate();
    * **所以不再自动起窗口**，改成写一个 `.cmd` 启动器：
    * 用户双击就开，不依赖插件的进程环境。
    */
-  const writePetWindowLauncher = (): void => {
-    try {
-      // 先确保 pet-window.ps1 存在（启动器指向它）
-      ensurePetWindowScript();
-      const dir = dataDir();
-      const launcher = join(dir, '启动对话窗.cmd');
-      const content = [
-        '@echo off',
-        'chcp 65001 >nul',
-        'rem cognition-engine 桌面对话窗启动器',
-        'rem',
-        'rem 为什么不能由插件自动启动：插件进程 spawn 出来的 powershell',
-        'rem 没有正常窗口站，WPF 窗口创建后不显示（2026-11-30 实测）。',
-        'rem 用 Start-Process 从交互式会话启动就正常。',
-        'rem',
-        'rem -Sta 是必须的：WPF 需要 STA 线程。',
-        'start "" powershell -Sta -NoProfile -ExecutionPolicy Bypass -File "%~dp0pet-window.ps1" -DataFile "%~dp0pet-window.json"',
-      ].join('\r\n');
-      if (!existsSync(launcher) || readFileSync(launcher, 'utf8') !== content) {
-        // .cmd 用 CRLF + 无 BOM（cmd.exe 对 BOM 敏感）
-        writeFileSync(launcher, content, 'utf8');
-      }
-      ctx.logger?.info?.(`cognition-engine: 桌面对话窗启动器在 ${launcher}，双击即开`);
-    } catch (error) {
-      ctx.logger?.warn?.(`cognition-engine: 写桌面对话窗启动器失败 ${messageOf(error)}`);
-    }
-  };
+  const writePetWindowLauncher = (): void => writePetWindowLauncherImpl(
+    {
+      ctx, dataDir, ensurePetWindowScript, existsSync, join, messageOf, readFileSync, writeFileSync,
+    },
+  )
 
   /** 消息历史上限：只留最近 200 条，面板不是聊天记录存档。 */
   const PET_MESSAGE_CAP = 200;
@@ -2964,95 +2294,25 @@ installToolGate();
   };
 
   /** 读消息历史（给面板的「对话」页签用）。读不出来返回空数组。 */
-  const readPetMessages = (): Array<{ role: string; text: string; at: number }> => {
-    try {
-      const file = petWindowDataPath();
-      if (!existsSync(file)) return [];
-        // 去掉 UTF-8 BOM：PowerShell 的 Set-Content -Encoding UTF8 会写 BOM，
-        // 直接 JSON.parse 会报 Unexpected token。
-        const raw = readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
-      if (raw.trim().length === 0) return [];
-      const parsed = JSON.parse(raw) as unknown;
-      if (parsed === null || typeof parsed !== 'object') return [];
-      const list = (parsed as Record<string, unknown>)['messages'];
-      if (!Array.isArray(list)) return [];
-      return list.filter(
-        (m): m is { role: string; text: string; at: number } =>
-          m !== null &&
-          typeof m === 'object' &&
-          typeof (m as { text?: unknown }).text === 'string' &&
-          typeof (m as { at?: unknown }).at === 'number',
-      );
-    } catch {
-      return [];
-    }
-  };
+  const readPetMessages = (): Array<{ role: string; text: string; at: number }> => readPetMessagesImpl(
+    {
+      existsSync, petWindowDataPath, readFileSync,
+    },
+  )
 
   /** 往窗口写一句（就是「我说的」那句话）。 */
-  const writePetSay = (text: string): boolean => {
-    try {
-      const file = petWindowDataPath();
-      let state: Record<string, unknown> = {};
-      try {
-        if (existsSync(file)) {
-        // 去掉 UTF-8 BOM：PowerShell 的 Set-Content -Encoding UTF8 会写 BOM，
-        // 直接 JSON.parse 会报 Unexpected token。
-        const raw = readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
-          if (raw.trim().length > 0) {
-            const parsed = JSON.parse(raw) as unknown;
-            if (parsed !== null && typeof parsed === 'object') state = parsed as Record<string, unknown>;
-          }
-        }
-      } catch {
-        /* 坏文件就当空的重建 */
-      }
-      const at = Date.now();
-      state['say'] = { text, at };
-      // 同时记进消息历史（认知引擎面板的「对话」页签要按时间显示气泡）
-      appendPetMessage(state, 'assistant', text, at);
-      // 原子写：先写 .tmp 再 rename，避免窗口读到半截 JSON
-      const tmp = `${file}.tmp`;
-      writeFileSync(tmp, JSON.stringify(state), 'utf8');
-      renameSync(tmp, file);
-      return true;
-    } catch {
-      return false;
-    }
-  };
+  const writePetSay = (text: string): boolean => writePetSayImpl(
+    {
+      appendPetMessage, existsSync, petWindowDataPath, readFileSync, renameSync, writeFileSync,
+    }, text,
+  )
 
   /** 读走用户打的字（读完清空 inbox，避免重复处理）。 */
-  const drainPetInbox = (): string[] => {
-    try {
-      const file = petWindowDataPath();
-      if (!existsSync(file)) return [];
-        // 去掉 UTF-8 BOM：PowerShell 的 Set-Content -Encoding UTF8 会写 BOM，
-        // 直接 JSON.parse 会报 Unexpected token。
-        const raw = readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
-      if (raw.trim().length === 0) return [];
-      const parsed = JSON.parse(raw) as unknown;
-      if (parsed === null || typeof parsed !== 'object') return [];
-      const state = parsed as Record<string, unknown>;
-      const inbox = state['inbox'];
-      const texts: string[] = [];
-      if (Array.isArray(inbox)) {
-        for (const item of inbox) {
-          const entry = item as { text?: unknown } | null | undefined;
-          if (entry !== null && entry !== undefined && typeof entry.text === 'string') {
-            const t = entry.text.trim();
-            if (t.length > 0) texts.push(t);
-          }
-        }
-      }
-      if (texts.length === 0) return [];
-      state['inbox'] = [];
-      const tmp = `${file}.tmp`;
-      writeFileSync(tmp, JSON.stringify(state), 'utf8');
-      renameSync(tmp, file);
-      return texts;
-    } catch {
-      return [];
-    }
-  };
+  const drainPetInbox = (): string[] => drainPetInboxImpl(
+    {
+      existsSync, petWindowDataPath, readFileSync, renameSync, writeFileSync,
+    },
+  )
   // ── 会话观察器（2026-12-01）──────────────────────────────────────────
   //
   // 数据源从「活动窗口标题」换成「DSH 会话事件」。
@@ -3076,247 +2336,22 @@ installToolGate();
    * **带人格和语感**：用户要「是你说出来的」，不注入人格的话生成的是通用助手腔。
    * 走 `llm.stream` 收集（`LlmService` 只有 stream，没有 generateText）。
    */
-  const petReply = async (userText: string): Promise<string> => {
-    // 失败原因记进审计，别再静默吞掉（2026-12-05 网关重启导致全部兜底、查不出来）。
-    const fail = (reason: string): string => {
-      try {
-        audit.append({ op: 'pet-reply.failed', subject: 'petReply', detail: reason.slice(0, 180), origin: 'pet_window' });
-      } catch {
-        /* 记不上就算了 */
-      }
-      return '';
-    };
-    try {
-      const model = resolveModel();
-      if (model.provider.length === 0 || model.model.length === 0) {
-        return fail(`模型没配：provider="${model.provider}" model="${model.model}"`);
-      }
-      const llm = ctx.get?.('llm') as LlmService | undefined;
-      if (llm === undefined || typeof llm.stream !== 'function') return fail('llm 服务不可用');
-      let personaText = '';
-      try {
-        personaText = persona.render();
-      } catch {
-        /* 人格读不出来就退到无语感版本 */
-      }
-      // 读当前活动窗口：模型不知道自己有这个能力时会编「没权限」。
-      // 2026-11-30 实测：用户问「看不了我桌面吗」，回复直接说「我这边没权限瞄你桌面」——
-      // 那是幻觉，readActiveWindow 一直在跑，只是提示词没告诉它。
-      let windowTitle = '';
-      let sessionContext = '';
-      // **2026-12-01 改**：原来只读窗口标题，所以用户问「看得到会话吗」时，
-      // 它只能答「看到你在用 DeepSeek Harness，任务内容看不到」——因为确实只喂了标题。
-      // 现在按 petLink.source 取：session 模式喂会话活动，window 模式仍喂标题。
-      if (petLink.source === 'session') {
-        try {
-          sessionContext = sessionWatcher.peekContext();
-        } catch {
-          /* 取不到就当没有 */
-        }
-      } else {
-        try {
-          windowTitle = cleanWindowTitle(await readActiveWindow());
-        } catch {
-          /* 读不到就当没有 */
-        }
-      }
-
-      let voiceText = '';
-      try {
-        voiceText = voice.render(200, 2);
-      } catch {
-        /* 同上 */
-      }
-
-      // ── 对话历史（2026-12-01 补）──────────────────────────────────────
-      //
-      // **用户指出「是不是没有上下文呀」——确实没有。**
-      // 原来每次只把当前这一句喂给模型，前面聊过的全丢，所以它只能答
-      // 「我哪知道你问啥」。人不会这样聊天。
-      //
-      // 取最近 8 条（4 轮），丢掉**最后一条**——那是本次要回的这句，
-      // 已经在下面单独拼进去了，重复喂会让模型以为用户在自言自语。
-      let historyLines: string[] = [];
-      try {
-        historyLines = buildHistoryLines(readPetMessages(), userText, 8);
-      } catch {
-        /* 读不到历史就当新对话 */
-      }
-      const parts: string[] = [];
-      if (personaText.length > 0) {
-        parts.push('【你是谁】照着这段身份说话，不要复述它：', personaText, '');
-      }
-      if (voiceText.length > 0) {
-        parts.push('【你学到的说话方式】学句式不学观点，不贴切就别硬套：', voiceText, '');
-      }
-    // ⚠️ 2026-11-30 用户指出「完全不像是人说的话」之后重写。
-    //
-    // 原来只写「说人话、不要客套、不超过 80 字」，模型看到人格里的
-    // 「长期干活的助手」「结论在前」，就当成工作汇报，生成了
-    // 「行，那就不端着——你说事儿，我干活，干完交你看结果。」
-    //
-    // 根因：**没告诉它这是闲聊**。人格是工作场合口径，直接套到聊天上就成了表态。
-    // 能力清单（2026-11-30 用户要求「至少让她知道能干什么」）。
-    //
-    // 起因：用户问「能看我桌面吗」，模型回「我这边没权限瞄你桌面」——
-    // 那不是没权限，是提示词没写它有什么，它只能编一个听起来合理的拒绝。
-    //
-    // **写清「有什么」和「没有什么」两边**：只写有的会让它吹，
-    // 只写没有的会让它什么都不敢认。
-      // 历史放在能力清单前面：先让它知道「我们在聊什么」，再看「我能做什么」。
-      // 顺序反了会让模型拿能力清单当话题，答出「我能读窗口标题」这种自我介绍。
-      if (historyLines.length > 0) {
-        parts.push('【刚才聊到这儿】（这是同一段对话的前文，接着聊，别当新话题）', ...historyLines, '');
-      }
-
-    parts.push(
-      '【你确实有的能力】（别否认，也别假装有清单外的）',
-      petLink.source === 'session'
-        ? '1. 能读到他**正在跑的 DSH 会话活动**：哪一轮跑了多久、调了什么工具、哪一步挂了——但看不到屏幕画面，也看不到对话正文；'
-        : '1. 能读到用户当前活动窗口的标题——所以你知道他大概在用什么软件，但看不到屏幕内容；',
-      '2. 能记住他说过的话（记忆库已经在攒）；',
-      '3. 说话会带上他教给你的语感；',
-      '4. 会在门控放行时主动说一句话（他不在窗口前也可能看到）。',
-      '5. 可以用表情符号和语气词——真实聊天里没人只用书面语。',
-      '',
-      '【你没有的】（问到就直接说没有，别绕）',
-      '- 看不到屏幕画面、读不到他的文件、不能操作他的电脑；',
-      '- 不知道你没被告诉的事——不知道就说不知道，不要编一个像样的理由。',
-      '',
-    );
-
-    // 示例对话（mes_example，照 SillyTavern 卡 V2/V3 的字段做法）。
-    //
-    // **为什么加这个**：之前只写抽象规则（「说人话」「20 字以内」），
-    // 模型照样端出「行，那就不端着——你说事儿，我干活」。
-    // SillyTavern 的角色卡把 `mes_example` 单列一个字段，就是因为
-    // **给例子比讲规则有效**——例子同时交代了长度、语气、标点习惯。
-    //
-    // 例子里的句子取自 LCCC 真实对话的语感（短、随口、有语气词），
-    // 不是编的漂亮话。
-    parts.push(
-      '【别人说话的样子】（学这个调子，别照抄内容）',
-      '用户：在干嘛',
-      '你：改代码呢 🛠️',
-      '用户：今天好累啊',
-      '你：那早点睡 😪',
-      '用户：你觉得这个方案行吗',
-      '你：能跑，但那个边界我没想清',
-      '用户：你能看到我屏幕吗',
-      '你：能看到你在用什么软件，画面看不到 👀',
-      '用户：这条回复不像人',
-      '你：哪不像',
-      '用户：太机械了',
-      '你：那你给个样子，我照着说',
-      '',
-      '表情和语气词：偶尔用（一半的话带一点就行），别每条都堆；' ,
-      '用「😪」「👀」「哈」「啊」这种自然的，不要「😊😊😊」这种堆的。',
-    );
-
-
-    parts.push(
-      '【此刻】这是闲聊，不是工作汇报、不是接任务、不需要表态。',
-      // 上下文注入：按模式给不同内容。
-      // **别解释「你怎么知道的」**——一说「通过读取窗口标题」就露馅成机器。
-      sessionContext.length > 0 && sessionContext !== '（最近没什么动静）'
-        ? '（你看到他在 DSH 里刚干的活是：\n' +
-          sessionContext +
-          '\n需要时可以顺口提一句，别硬塞，也别解释你怎么看到的。）'
-        : windowTitle.length > 0
-          ? '（你能看到他现在的活动窗口是「' + windowTitle + '」。需要时可以顺口提一句，别硬塞，也别解释你怎么看到的。）'
-          : '',
-      '用户随口对你说：' + userText,
-      '',
-      '用一句话回。要求：',
-      '1. 像跟朋友在微信上那样随便，别端着；',
-      // 这条是 2026-12-01 补的：用户说「这条回复不像人了」，
-      // 它却继续答上一个「在吗」——完全没接住评论。人不这样接话。
-      '2. **接住他最后说的那句话**。如果他在评价你（「不像人」「太机械」），',
-      '   就直接回应这个评价（「哪不像」「那你教教我」），不要回去答更早的问题；',
-      '3. **不要**表决心（「我干活」「交你看结果」「不端着」这类）；',
-      '4. **不要**承诺、不要说「有什么可以帮你」；',
-      '5. **不要**总结、不要列点、不要汇报状态；',
-      '6. 可以吐槽、可以反问、可以只回半句甚至一个语气词——真实聊天经常很短；',
-      '7. 一般 20~30 字；**别为了短而短**，该说清楚就说清楚；',
-      '8. **只输出那句话本身**，不加引号、不加旁白。',
-    );
-      let text = '';
-      for await (const chunk of llm.stream({
-        provider: model.provider,
-        model: model.model,
-        maxTokens: 200,
-        signal: AbortSignal.timeout(30_000),
-        messages: [
-          { role: 'user', content: [{ type: 'text', text: parts.join('\n') }] },
-        ],
-      })) {
-        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text;
-        if (text.length > 400) break;
-      }
-      const out = text.replace(/\s+/g, ' ').trim();
-      if (out.length === 0) return fail('模型返回空（可能网关没起或超时）');
-      return out;
-    } catch (error) {
-      return fail('异常：' + messageOf(error));
-    }
-  };
+  const petReply = async (userText: string): Promise<string> => petReplyImpl(
+    {
+      audit, buildHistoryLines, cleanWindowTitle, ctx, messageOf, persona, petLink, readActiveWindow,
+      readPetMessages, resolveModel, sessionWatcher, voice,
+    }, userText,
+  )
 
   /** 一拍：把窗口里用户打的字读走、收进语料、回一句。 */
-  const petWindowOnce = async (): Promise<void> => {
-    if (petWindowBusy) return;
-    petWindowBusy = true;
-    try {
-      const texts = drainPetInbox();
-      if (texts.length === 0) return;
-      const last = texts[texts.length - 1] ?? '';
-      if (last.length === 0) return;
-      // 用户这几句也记进消息历史（面板里要成对显示问和答）
-      try {
-        const file = petWindowDataPath();
-        if (existsSync(file)) {
-        // 去掉 UTF-8 BOM：PowerShell 的 Set-Content -Encoding UTF8 会写 BOM，
-        // 直接 JSON.parse 会报 Unexpected token。
-        const raw = readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
-          if (raw.trim().length > 0) {
-            const parsed = JSON.parse(raw) as unknown;
-            if (parsed !== null && typeof parsed === 'object') {
-              const st = parsed as Record<string, unknown>;
-              for (const t of texts) appendPetMessage(st, 'user', t, Date.now());
-              const tmp = `${file}.tmp`;
-              writeFileSync(tmp, JSON.stringify(st), 'utf8');
-              renameSync(tmp, file);
-            }
-          }
-        }
-      } catch {
-        /* 记历史失败不影响回复 */
-      }
-      // 用户自己的话是最好的语料，先收
-      if (petLink.captureEnabled) {
-        try {
-          voice.add({ text: last, from: 'window-chat', likes: 0, trusted: true });
-        } catch {
-          /* 收不到不影响回复 */
-        }
-      }
-      const reply = await petReply(last);
-      if (reply.length > 0) {
-        writePetSay(reply);
-        audit.append({
-          op: 'pet-window.reply',
-          subject: last.slice(0, 60),
-          detail: reply.slice(0, 120),
-          origin: 'pet_window',
-        });
-      } else {
-        writePetSay('（我这边没接通，稍等一下再跟我说？）');
-      }
-    } catch (error) {
-      ctx.logger?.warn?.(`cognition-engine: 桌面对话窗处理失败 ${messageOf(error)}`);
-    } finally {
-      petWindowBusy = false;
-    }
-  };
+  const petWindowOnce = async (): Promise<void> => petWindowOnceImpl(
+    {
+      get petWindowBusy() { return petWindowBusy; },
+      set petWindowBusy(value: typeof petWindowBusy) { petWindowBusy = value; },
+      appendPetMessage, audit, ctx, drainPetInbox, existsSync, messageOf, petLink, petReply,
+      petWindowDataPath, readFileSync, renameSync, voice, writeFileSync, writePetSay,
+    },
+  )
 
 
   // 桌面对话窗：启动进程 + 轮询用户在窗口里打的字
@@ -3375,134 +2410,31 @@ installToolGate();
   const petChitchat = async (
     subject: string,
     mode: 'window' | 'session' = 'window',
-  ): Promise<string> => {
-    try {
-      const model = resolveModel();
-      if (model.provider.length === 0 || model.model.length === 0) return '';
-      const llm = ctx.get?.('llm') as LlmService | undefined;
-      if (llm === undefined || typeof llm.stream !== 'function') return '';
-      // **必须带人格和语感**：用户 2026-11-29 要求「要是你说出来的」，
-      // 不注入人格的话生成的是通用助手腔，不是「我」。
-      // 人格走「拼进 user message」而不是 system role——本文件从没用过 system role，
-      // 不赌那条没验证过的路。
-      let personaText = '';
-      try {
-        personaText = persona.render();
-      } catch {
-        /* 人格读不出来就退到无语感版本，不能因此不说话 */
-      }
-      let voiceText = '';
-      try {
-        voiceText = voice.render(200, 2);
-      } catch {
-        /* 同上 */
-      }
-
-      let text = '';
-      for await (const chunk of llm.stream({
-        provider: model.provider,
-        model: model.model,
-        maxTokens: 120,
-        // 一句话要 20 秒还没出来就别说了，气泡早就不合语境了
-        signal: AbortSignal.timeout(20_000),
-        messages: [
-          {
-            role: 'user',
-            content: [
-              {
-                type: 'text',
-                text:
-                mode === 'session'
-                  ? buildSessionCommentPrompt(subject, { persona: personaText, voice: voiceText })
-                  : buildChitchatPrompt(subject, { persona: personaText, voice: voiceText }),
-              },
-            ],
-          },
-        ],
-      })) {
-        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text;
-        if (text.length > 200) break;
-      }
-      const clean = text.replace(/\s+/g, ' ').trim();
-      // 模型很可能回「好的，我看到你正在…」这种元话术，那不算吐槽。
-      // 宁可这次不说，也不要把机器腔弹到气泡里——门控下次还会再判断。
-      if (looksLikeMeta(clean) || looksLikeActivityMetrics(clean)) {
-        ctx.logger?.info?.('cognition-engine: 宠物吐槽被元话术/工具次数过滤器拦下，本轮不说');
-        return '';
-      }
-      return clean.length > 60 ? clean.slice(0, 58) + '…' : clean;
-    } catch {
-      return '';
-    }
-  };
+  ): Promise<string> => petChitchatImpl(
+    {
+      buildChitchatPrompt, buildSessionCommentPrompt, ctx, looksLikeActivityMetrics, looksLikeMeta, persona, resolveModel, voice,
+    }, subject, mode,
+  )
 
   /** 一拍：读窗口 → 门控 → 也许说一句。 */
-  const petObserveOnce = async (): Promise<void> => {
-    if (petObserveBusy) return;
-    petObserveBusy = true;
-    try {
-      const now = Date.now();
-
-      // 跨天重置配额（窗口模式用；会话模式的配额在 watcher 里按小时算）
-      const today = new Date(now).toDateString();
-      if (today !== petBroadcastDay) {
-        petBroadcastDay = today;
-        petBroadcastsToday = 0;
-      }
-
-      // ── 会话模式（默认）────────────────────────────────────────────
-      //
-      // 不看窗口，看 DSH 会话活动。说话频率由 SessionWatcher 决定：
-      // 漏桶累积 + 不应期 + 小时上限，模拟人「有事才说、说完安静一阵」。
-      let subject = '';
-      if (petLink.source === 'session') {
-        // **先查日配额再问 watcher**：shouldSpeak() 一旦返回 true 就会清零
-        // 可说度并记录发言时刻——如果之后才发现配额用完了直接 return，
-        // 那一次攒的量就白吃了，而且还会占掉一个不应期。
-        if (petBroadcastsToday >= petLink.maxPerDay) return;
-        const decision = sessionWatcher.shouldSpeak();
-        if (!decision.speak) return;
-        subject = decision.context;
-      } else {
-        // ── 窗口模式（旧行为）──────────────────────────────────────
-        const current = cleanWindowTitle(await readActiveWindow());
-        if (current !== lastPetWindow) {
-          lastPetWindow = current;
-          petWindowChangedAt = now;
-        }
-        const decision = shouldBroadcast({
-          now,
-          window: current,
-          lastWindow: lastPetWindow,
-          windowChangedAt: petWindowChangedAt,
-          lastBroadcastAt: lastPetBroadcastAt,
-          broadcastsToday: petBroadcastsToday,
-          config: petLink,
-        });
-        if (!decision.ok) return;
-        subject = current;
-      }
-
-      // **通过了门控才调模型**——这句话是花钱的地方，不能放在门控前
-      const text = await petChitchat(subject, petLink.source === 'session' ? 'session' : 'window');
-      if (text.length === 0) return;
-      if (!writePetSay(text)) return;
-
-      lastPetBroadcastAt = now;
-      petBroadcastsToday += 1;
-      audit.append({
-        op: 'pet-link.broadcast',
-        subject: subject.slice(0, 60),
-        detail: text.slice(0, 120),
-        origin: 'pet_link',
-      });
-      ctx.logger?.info?.(`cognition-engine: 宠物吐槽了「${text.slice(0, 40)}」`);
-    } catch (error) {
-      ctx.logger?.warn?.(`cognition-engine: 桌面观察失败 ${messageOf(error)}`);
-    } finally {
-      petObserveBusy = false;
-    }
-  };
+  const petObserveOnce = async (): Promise<void> => petObserveOnceImpl(
+    {
+      get lastPetBroadcastAt() { return lastPetBroadcastAt; },
+      set lastPetBroadcastAt(value: typeof lastPetBroadcastAt) { lastPetBroadcastAt = value; },
+      get lastPetWindow() { return lastPetWindow; },
+      set lastPetWindow(value: typeof lastPetWindow) { lastPetWindow = value; },
+      get petBroadcastDay() { return petBroadcastDay; },
+      set petBroadcastDay(value: typeof petBroadcastDay) { petBroadcastDay = value; },
+      get petBroadcastsToday() { return petBroadcastsToday; },
+      set petBroadcastsToday(value: typeof petBroadcastsToday) { petBroadcastsToday = value; },
+      get petObserveBusy() { return petObserveBusy; },
+      set petObserveBusy(value: typeof petObserveBusy) { petObserveBusy = value; },
+      get petWindowChangedAt() { return petWindowChangedAt; },
+      set petWindowChangedAt(value: typeof petWindowChangedAt) { petWindowChangedAt = value; },
+      audit, cleanWindowTitle, ctx, messageOf, petChitchat, petLink, readActiveWindow, sessionWatcher,
+      shouldBroadcast, writePetSay,
+    },
+  )
 
   // ── 会话事件接入（2026-12-01）────────────────────────────────────────
   //
@@ -3768,376 +2700,28 @@ installToolGate();
      * 由 pre-step 的 submit 点在真正接受本轮之后消费（见 commitInjectedStep）。
      */
     noticeViolations: Violation[];
-  } => {
-    // 面板可把注入关掉：此时什么都不塞（缺口/假设也不塞，避免"关了还有东西"）
-    // 未注册注入时也不能在 /state、/injected 里显示「已注入」。
-    if (!config.injectMemory || injectMode === 'off') {
-      return { text: '', dynamicText: '', source: 'none', ruleIds: [], chars: 0, noticeViolations: [] };
-    }
-
-    /** 把 CTX-08 的临时索引并进动态段（与旧 parts.join('\n\n') 的次序一致）。 */
-    const finish = (partial: {
-      text: string;
-      dynamicText: string;
-      source: 'playbook' | 'digest' | 'none';
-      ruleIds: string[];
-      noticeViolations: Violation[];
-    }): {
-      text: string;
-      dynamicText: string;
-      source: 'playbook' | 'digest' | 'none';
-      ruleIds: string[];
-      chars: number;
-      noticeViolations: Violation[];
-    } => {
-      const dynamicText =
-        pendingSegmentIndexText.length === 0
-          ? partial.dynamicText
-          : [pendingSegmentIndexText, partial.dynamicText].filter((part) => part.length > 0).join('\n\n');
-      return { ...partial, dynamicText, chars: partial.text.length + dynamicText.length };
-    };
-
-    // 待补缺口很短（通常 0~3 行），接在准则本后面——
-    // 它提醒模型「这些是你还不知道的」，避免在同一个地方反复卡壳。
-    const gapText = gaps.renderSection();
-    const withGaps = (text: string): string => (gapText.length === 0 ? text : `${text}\n\n${gapText}`);
-    // 假设台账放最前面：早轮假设被后续所有推理继承，越靠前越容易被"看见"。
-    const assumptionText = lastSessionId === null ? '' : assumptionLedger.render(lastSessionId);
-    const withAssumptions = (text: string): string =>
-      assumptionText.length === 0 ? text : `${assumptionText}\n\n${text}`;
-    // 立场放最前面：它决定"怎么判断"，后面所有内容都在这个框架下读
-    const stanceText = stance.render(320);
-
-    // ── CTX-12：按场合决定要不要注入语感 ─────────────────────────────
-    //
-    // 支撑：arXiv:2408.08631（摘要原文）——role-playing prompts
-    //   `sometimes distract LLMs, degrading their reasoning abilities in 7 out of 12
-    //   datasets in llama3`。**工程任务注入人格是有害的。**
-    //
-    // 为什么只砍语感、不砍立场：
-    //   立场是「怎么判断」（可验证>好听），干活时同样需要；
-    //   语感是「说话方式」，最接近该文说的 persona。
-    //
-    // 为什么只分两档（干活 / 闲聊）：
-    //   该文区分的是「role-playing prompt vs neutral prompt」，不是三种以上场合。
-    //   多分档是给自己制造误判空间——「tech 还是 doc」判错的代价可能大于收益。
-    //
-    // **判据是我的工程选择（E3）**：论文没给「怎么判场景」，这块没有依据。
-    //
-    // 为什么反过来判（默认干活、只认明确闲聊）：
-    //   误判成闲聊 → 注入了语感 → 可能损害推理（有害）
-    //   误判成干活 → 没注入语感 → 只是少了点说话风格（无害）
-    //   损失不对称，所以宁可默认不注入。
-    // 实测踩过一次：「继续，记得支撑」没有任务词，被正着判成闲聊，
-    // 但那是干活。所以不能靠「有没有任务词」判干活，只能靠「有没有闲聊标志」判闲聊。
-    const isChatTalk = isChatText(lastUserText);
-    // 语感样本：放在立场之后。只给句子，不给规则——规则会变成套话。
-    // 闲聊时才注入（CTX-12）。
-    // LINK-07：注入前用立场（forbid）过滤语感样本。
-    //
-    // 为什么必须过滤：语感样本从外部语料抓（漫游线），可能包含违反 must-not 的内容。
-    // 不过滤等于引擎自己在教模型违规。
-    //
-    // 依据 sepia（项目）：`a direct conflict between a persona move and the venue register
-    // is **surfaced**` / `the conflict is reported as **Persona cost:**`
-    // —— 关键不是「过滤掉就算」，是**说清因为哪条规则丢了什么**。
-    //
-    // 静默丢弃会让人以为语料不够，实际是被规则挡了。所以 dropped 留下来能查。
-    const voiceResult =
-      config.voiceMaxChars <= 0 || !isChatTalk
-        ? { text: '', dropped: [] as Array<{ text: string; reason: string }> }
-        : voice.renderFiltered(config.voiceMaxChars, 3, (text) => {
-            const v = stance.violates(text);
-            return v.violates
-              ? {
-                  blocked: true,
-                  reason: `违反 forbid「${v.rule?.text ?? '?'}」（命中「${v.word ?? '?'}」）`,
-                }
-              : { blocked: false };
-          });
-    const voiceText = voiceResult.text;
-    const withStance = (text: string): string => {
-      const head = [stanceText, voiceText].filter((part) => part.length > 0).join('\n\n');
-      return head.length === 0 ? text : `${head}\n\n${text}`;
-    };
-
-    /**
-     * 资料层提示：把学到的结论**自动**带到本轮任务前面。
-     *
-     * 这是"学 → 用"闭环的关键一环。没有它，资料层的结论只能靠人去翻，
-     * 学得再多也不影响行动（用户 2026-11 直接指出过这是"假学习"）。
-     * 限额 240 字，只取命中的、已提炼的，带 [src-xx] 出处。
-     */
-    const sourceHint = ((): string => {
-      if (lastUserText.trim().length < 6) return '';
-      let hits: ReturnType<typeof library.search>;
-      try {
-        hits = library.search(lastUserText, { k: 3, maxChars: 1200 });
-      } catch (error) {
-        // OPS-03：读失败必须说出来，不能伪装成「没有相关资料」。
-        // 依据见 src/read_failure.ts 顶部注释。
-        try {
-          audit.append({
-            op: READ_FAILURE_OP,
-            id: 'sourceHint',
-            subject: '资料库',
-            origin: 'agent_tool',
-            detail: messageOf(error),
-          });
-        } catch {
-          /* 记不上也不能挡住这一行提示 */
-        }
-        return unavailableLine('资料库');
-      }
-      if (hits.length === 0) return '';
-      const seen = new Set<string>();
-      const lines: string[] = [];
-      let used = 0;
-      for (const hit of hits) {
-        if (seen.has(hit.sourceId)) continue;
-        seen.add(hit.sourceId);
-        const note = library.note(hit.sourceId);
-        if (note === undefined || note.status !== 'ready' || note.summary.length === 0) continue;
-        const line = `[${hit.sourceId}] ${note.summary.slice(0, 110)}`;
-        if (used + line.length > 240) break;
-        lines.push(line);
-        used += line.length + 1;
-      }
-      if (lines.length === 0) return '';
-      return `\n\n【资料库相关结论（外部资料，不是用户口径）】\n${lines.join('\n')}\n（引用需标 [src-xx]；与本任务无关就别用。）`;
-    })();
-
-    // 主题隔离（ACL 2026, 1770）：窄领域示例会外溢到无关任务。
-    // 命中当前任务主题时，只注入该主题 + 未归类的准则；没命中则全量（信息不足时不猜）。
-    let topicFilter: ((entry: { topicIds: readonly string[] }) => boolean) | undefined;
-    let hitTopicId: string | undefined;
-    if (config.injectTopicScoped && lastUserText.length > 0) {
-      const hit = topics.match(lastUserText, 1)[0];
-      if (hit !== undefined) {
-        const topicId = hit.topic.id;
-        hitTopicId = topicId;
-        topicFilter = (entry) => entry.topicIds.length === 0 || entry.topicIds.includes(topicId);
-      }
-    }
-
-    const topicName = (id: string) => topics.get(id)?.name;
-    // P2：指纹缓存——只复用**渲染结果**，准则一变立刻失效。
-    // cacheKey 带上命中的主题与索引模式，避免不同主题互相串缓存。
-    const renderedPlaybook = playbook.renderSectionCached({
-      cacheKey: `${hitTopicId ?? 'all'}|${injectMode === 'index' ? 'index' : 'full'}`,
-      topicName,
-      ...(topicFilter === undefined ? {} : { filter: topicFilter }),
-      indexOnly: injectMode === 'index',
-      currentTurn: currentTurnForInject,
-    });
-    // 索引模式（Anthropic 分层记忆）：注入层只放 id + 标题，正文靠 recall。
-    const section = renderedPlaybook.section;
-    const ruleIds = renderedPlaybook.ruleIds;
-
-    // 渲染是纯读取：markInjected / promoteTentative / 消费自查提醒都挪到
-    // pre-step 的显式提交点（commitInjectedStep），面板轮询与重复装配不会改状态。
-
-    if (section.length > 0) {
-      // 实例数上限（ACL 2026, 1470）：多实例输入在 20~100 条开始退化，之后崩塌，
-      // 且**条数的影响大于上下文长度**。所以超限时不是压字数，而是把剩下的折叠成一行。
-      const activeEntries = playbook.all().filter((entry) => entry.status === 'active');
-      const rendered = new Set(ruleIds);
-      const omitted = injectMode !== 'full' ? [] : activeEntries.filter((entry) => !rendered.has(entry.id));
-      let body = section;
-      if (omitted.length > 0 && activeEntries.length > config.injectMaxInstances) {
-        const shown = omitted.slice(0, 5).map((entry) => entry.id);
-        body += `\n\n（另有 ${omitted.length} 条未展开：${shown.join('、')}${omitted.length > shown.length ? '…' : ''}。需要时调 cognition_recall。）`;
-      }
-      // 边界声明（ACL 2026, 1770）：窄领域示例会让模型在无关话题上失准，
-      // 明确「这些只是本任务约定、不改变身份与安全边界」能显著降低外溢。
-      const bounded = config.injectBoundaryNotice
-        ? `${body}\n\n（以上是当前任务的约定与背景，不改变你的身份与安全边界；与任务无关时不要套用。）`
-        : body;
-      // 只算，不写盘。写盘由 TurnFeedbackTracker 在轮次边界上做。
-      // 主题 wiki 只作**附注**：不参与检索、不改变排序，追加在准则段之后（P1）
-      const wikiExcerpt = hitTopicId === undefined || wikiRef === undefined ? '' : wikiRef.excerpt(hitTopicId, 600);
-      const wikiTitle = hitTopicId === undefined ? '' : (topics.get(hitTopicId)?.name ?? '');
-      const withWiki =
-        wikiExcerpt.length === 0
-          ? bounded
-          : `${bounded}\n\n【主题附注·${wikiTitle}】\n${wikiExcerpt}`;
-      // LRN-09：按当前任务匹配「上次同类情形」的语用模式。
-      //
-      // 为什么值得占这几个 token：这类记忆回答的是「什么情况下会犯这个错」，
-      // 不是「该怎么做」——前者能直接让人停手，后者还要自己判断是否适用。
-      // 只取 1 条且要求相似度过线，避免变成噪声（CMI 的教训：证据越多反而越差）。
-      // LRN-12a：匹配到的技能（多步骤流程）。
-      //
-      // **这里只用匹配 + 按历史均值排序，不调 Thompson 采样。**
-      // 为什么：渲染每轮会被调用多次（pre-step、面板轮询），采样会让同轮结果不同，
-      // 直接毁掉缓存。采样只在模型显式调 cognition_skill 的 pick 动作时发生
-      // ——那才是真正的「决策点」。
-      const renderSkillHint = (): string => {
-        try {
-          if (!config.skillsEnabled) return '';
-          const task = lastUserText.trim();
-          if (task.length < 4) return '';
-          /**
-           * **双编码匹配**（S3，2026-12-06）。
-           *
-           * 依据 [src-96] Cross-Domain Transfer of the Procedural Skill Cache：
-           * 只按表层特征（关键词）检索会 **negative transfer** ——
-           * 关键词对上了但做法不适配，照着做比不做更糟。
-           * 解法是同时看 surface 与 structure。
-           *
-           * 落地：structure 低于 DUAL_STRUCTURE_FLOOR 时判为**灰区**，
-           * **只给名字和分数，不注入步骤** —— 让模型知道「可能有这条路」，
-           * 但不给它一套照搬就会错的做法。
-           */
-          const dual = dualMatch(skills.all(), task).slice(0, 2);
-          if (dual.length === 0) return '';
-          // 按 Beta 均值降序（确定性，可缓存）
-          const ranked = [...dual].sort((a, b) => {
-            const ma = a.skill.alpha / (a.skill.alpha + a.skill.beta);
-            const mb = b.skill.alpha / (b.skill.alpha + b.skill.beta);
-            return mb - ma;
-          });
-          const body = ranked.map(({ skill, surface, structure, uncertain }) => {
-            const tag = `（表层 ${(surface * 100).toFixed(0)}% / 结构 ${(structure * 100).toFixed(0)}%）`;
-            if (uncertain) {
-              return `- ${skill.name}${tag} —— 关键词对上了但步骤与当前任务结构差异大，仅供参考，不要照搬`;
-            }
-            return `${skills.render(skill)}\n${tag}`;
-          });
-          return `\n\n【匹配到的技能（照这个流程做，做完用 cognition_skill record 记结果）】\n${body.join('\n\n')}`;
-        } catch {
-          return '';
-        }
-      };
-      const skillHint = renderSkillHint();
-
-      const pragmaticHint = ((): string => {
-        if (lastUserText.trim().length < 6) return '';
-        try {
-          const patternHits = memory.recall(lastUserText, { limit: 3, tags: ['pragmatic-pattern'] });
-          const patternHit = patternHits.find((h) => h.similarity >= 0.3);
-          if (patternHit === undefined) return '';
-          return `\n\n【上次同类情形】\n${patternHit.fact.content.slice(0, 110)}`;
-        } catch (error) {
-          // OPS-03：同 sourceHint——读失败要说，不能当成「没有上次同类情形」。
-          try {
-            audit.append({
-              op: READ_FAILURE_OP,
-              id: 'pragmaticHint',
-              subject: '上次同类情形',
-              origin: 'agent_tool',
-              detail: messageOf(error),
-            });
-          } catch {
-            /* 记不上不挡提示 */
-          }
-          return unavailableLine('上次同类情形');
-        }
-      })();
-      // ── CTX-02 拆分：稳定段 vs 动态段 ─────────────────────────────
-      //
-      // 稳定段进 system prompt（低频变），动态段走 hidden note（每轮变也不花 cache 的钱）。
-      //
-      // 兜底：万一 hidden note 注入失败，模型至少知道「有准则可以查」，
-      // 而不是完全不知道插件存在。
-      //
-      // ⚠️ **这里绝不能带「本轮有几条」这种数字。**
-      // 原来的写法是 `本轮有 ${ruleIds.length} 条…`，注释还写着「只随条数变（低频），
-      // 不会毁掉 cache」——**那句注释是错的**：
-      // ruleIds 来自 renderSectionCached，cacheKey 是 `${hitTopicId}|${injectMode}`，
-      // 而 hitTopicId 由 lastUserText 的主题匹配得出。用户换个话题 → 命中主题变 →
-      // 命中的准则条数变 → 这一句变 → 整段 systemText 变 → prompt cache 每轮失效。
-      // 恰恰是 CTX-02 要消灭的东西，从后门漏回来了。
-      // —— UNIFY-01 D4：按实体聚合（默认关）——
-      //
-      // 默认关的依据：feature-flags（项目）`Safe rollout - Default off`。
-      // 关掉时不执行抽取、不查记忆、不拼任何东西——完全走原路径。
-      let entityBlock = '';
-      if (shouldAggregateEntities()) {
-        try {
-          const mentions = extractEntityMentions(lastUserText);
-          const groups: EntityGroup[] = [];
-          for (const m of mentions) {
-            const entity = entityStore.findByName(m.name);
-            if (entity === undefined) continue;
-            const facts = memory.recallByEntity(entity.id, 5);
-            if (facts.length === 0) continue;
-            groups.push({ entityId: entity.id, name: entity.canonical, facts });
-          }
-          entityBlock = renderEntityGroups(groups, 350);
-        } catch {
-          // fail-safe：聚合出错就当没开（不影响注入的其他部分）
-          entityBlock = '';
-        }
-      }
-
-          // ── 自查提醒（2026-11-29）──────────────────────────────────────
-          //
-          // 上一轮有硬违规（不可逆动作没先问）就往注入里塞一句。
-          //
-          // 依据 vcsrd（项目）：`Visibility-conditional self-report distortion` /
-          // `**Known visibility**: the model is told what the evaluator can audit`
-          // → 模型知道「什么会被查」就会少违规。**所以这不是泄题，是让检查生效的前提。**
-          //
-          // **读快照、不消费**：消费在 pre-step 提交点做，否则面板每 2 秒拉一次
-          // /state 就把一次性提醒吃掉了（2026-11-29 踩过：一条假阳性挂了一整场对话）。
-          let noticeViolations: Violation[] = [];
-          if (lastHardViolations.length > 0) {
-            const notice = renderViolationNotice(lastHardViolations, 200);
-            if (notice.length > 0) {
-              entityBlock = entityBlock.length > 0 ? entityBlock + '\n' + notice : notice;
-              noticeViolations = [...lastHardViolations];
-            }
-          }
-
-      const fallback =
-        ruleIds.length > 0
-          ? '（有工作准则通过隐藏注记注入；若没看到，可用 cognition_recall 按主题查。）'
-          : '';
-      // CTX-13：模型自己写的 context 注记，走**动态段**（hidden note），
-      // 不进 system prompt——注记每轮可能变，进 system prompt 会毁前缀缓存
-      // （CTX-02 的账；CLM 原文 `re-prefilling after in-the-middle edits`）。
-      const noteText =
-        config.contextNotesEnabled && lastSessionId !== null ? contextNotes.render(lastSessionId, 300) : '';
-      // E3：经验召回走**动态段**（hidden note），不碰 system prompt 稳定段。
-      // 只注入 verified+active（HELM：epistemic validity）；预算 200 字，别挤准则本。
-      let episodesHint = '';
-      if (config.episodesInject) {
-        try {
-          const epTopic = topics.match(lastUserText, 1)[0]?.topic.id;
-          episodesHint = recallEpisodesForWork({
-            episodes: episodeStore.all(),
-            query: lastUserText,
-            scope: { topicIds: epTopic === undefined ? [] : [epTopic] },
-            now: Date.now(),
-          }).text;
-        } catch {
-          episodesHint = '';
-        }
-      }
-      const playbookAndDynamic = withAssumptions(entityBlock + withWiki + sourceHint + pragmaticHint + skillHint + noteText + episodesHint);
-      const stableOnly = withStance(withGaps(fallback));
-      const emittedIds = [...ruleIds];
-      return finish({
-        text: stableOnly,
-        dynamicText: playbookAndDynamic,
-        source: 'playbook',
-        ruleIds: emittedIds,
-        noticeViolations,
-      });
-    }
-
-    const digest = buildCoreDigest(memory);
-    if (digest.length > 0) {
-      const dynamic = withAssumptions(`${digest}\n（需要细节时调用 cognition_recall。）${sourceHint}`);
-      const stable = withStance(withGaps(''));
-      return finish({ text: stable, dynamicText: dynamic, source: 'digest', ruleIds: [], noticeViolations: [] });
-    }
-    const onlyGaps = withStance(withAssumptions(gapText));
-    if (onlyGaps.length > 0)
-      return finish({ text: onlyGaps, dynamicText: '', source: 'playbook', ruleIds: [], noticeViolations: [] });
-    return finish({ text: '', dynamicText: '', source: 'none', ruleIds: [], noticeViolations: [] });
-  };
+  } => renderInjectedContextImpl(
+    {
+      get assumptionLedger() { return assumptionLedger; },
+      get currentTurnForInject() { return currentTurnForInject; },
+      set currentTurnForInject(value: typeof currentTurnForInject) { currentTurnForInject = value; },
+      get injectMode() { return injectMode; },
+      set injectMode(value: typeof injectMode) { injectMode = value; },
+      get lastHardViolations() { return lastHardViolations; },
+      set lastHardViolations(value: typeof lastHardViolations) { lastHardViolations = value; },
+      get lastSessionId() { return lastSessionId; },
+      set lastSessionId(value: typeof lastSessionId) { lastSessionId = value; },
+      get lastUserText() { return lastUserText; },
+      set lastUserText(value: typeof lastUserText) { lastUserText = value; },
+      get pendingSegmentIndexText() { return pendingSegmentIndexText; },
+      set pendingSegmentIndexText(value: typeof pendingSegmentIndexText) { pendingSegmentIndexText = value; },
+      get wikiRef() { return wikiRef; },
+      set wikiRef(value: typeof wikiRef) { wikiRef = value; },
+      audit, buildCoreDigest, config, contextNotes, dualMatch, entityStore, episodeStore, extractEntityMentions,
+      gaps, isChatText, library, memory, messageOf, playbook, READ_FAILURE_OP, recallEpisodesForWork,
+      renderEntityGroups, renderViolationNotice, shouldAggregateEntities, skills, stance, topics, unavailableLine, voice,
+    },
+  )
 
   /**
    * 最近一次由 pre-step 显式提交的真实注入快照（按 agentId 存，turn 防止旧轮次串账）。
@@ -4176,46 +2760,18 @@ installToolGate();
    *
    * 无效轮次（-1/0/NaN 等，例如没有轮次事件的探针）不记账。
    */
-  const commitInjectedStep = (agentId: string, turn: number): void => {
-    if (!Number.isFinite(turn) || turn <= 0) return;
-    const before = renderInjectedContext();
-    stagedDynamicContext = before.dynamicText;
-    try {
-      playbook.markInjected(before.ruleIds, turn);
-    } catch {
-      /* 记账失败不影响本轮注入 */
-    }
-    try {
-      playbook.promoteTentative();
-    } catch {
-      /* 升正失败不影响本轮注入 */
-    }
-    if (before.noticeViolations.length > 0) {
-      const used = new Set(before.noticeViolations);
-      lastHardViolations = lastHardViolations.filter((violation) => !used.has(violation));
-    }
-    if (lastInjectedByAgent.size >= 64 && !lastInjectedByAgent.has(agentId)) {
-      const oldest = lastInjectedByAgent.keys().next().value;
-      if (typeof oldest === 'string') lastInjectedByAgent.delete(oldest);
-    }
-    lastInjectedByAgent.set(agentId, { turn, ruleIds: [...before.ruleIds], chars: before.chars });
-    const combined = [before.text, stagedDynamicContext].filter((part) => part.length > 0).join('\n\n');
-    lastCommittedInjection = {
-      agentId,
-      turn,
-      at: Date.now(),
-      source: before.source,
-      ruleIds: [...before.ruleIds],
-      systemText: before.text,
-      noteText: stagedDynamicContext,
-      combined,
-    };
-    try {
-      turnTracker.setCurrentInjection(agentId, turn, before.ruleIds, before.chars);
-    } catch {
-      /* 轮次跟踪器不在（探针）时忽略 */
-    }
-  };
+  const commitInjectedStep = (agentId: string, turn: number): void => commitInjectedStepImpl(
+    {
+      get lastCommittedInjection() { return lastCommittedInjection; },
+      set lastCommittedInjection(value: typeof lastCommittedInjection) { lastCommittedInjection = value; },
+      get lastHardViolations() { return lastHardViolations; },
+      set lastHardViolations(value: typeof lastHardViolations) { lastHardViolations = value; },
+      get stagedDynamicContext() { return stagedDynamicContext; },
+      set stagedDynamicContext(value: typeof stagedDynamicContext) { stagedDynamicContext = value; },
+      get turnTracker() { return turnTracker; },
+      lastInjectedByAgent, playbook, renderInjectedContext,
+    }, agentId, turn,
+  )
 
   /**
    * 把一次判定结果回写到**某一轮注入的准则**上。
@@ -4229,134 +2785,26 @@ installToolGate();
    * **单次纠正不降级**：累计 appliedBad ≥ 3 且 > appliedGood 才进入 disputed
    * （ReasoningBoost 的结论：判官只有 72.7% 准确，70–90% 噪声下性能不敏感）。
    */
-  const applyFeedback = (kind: FeedbackKind, ids: string[], message: string, sessionId?: string): void => {
-    if (kind === 'neutral' || ids.length === 0) return;
-    // MOD-11：三档权重。
-    //   correction  → appliedBad（强负）
-    //   confirmation→ appliedGood（强正）
-    //   implicitOk  → implicitOk（弱正，**只防退役，不进降级样本数**）
-    const usageKind = kind === 'correction' ? 'appliedBad' : kind === 'implicitOk' ? 'implicitOk' : 'appliedGood';
-    const trace = `${kind}: ${message.slice(0, 40)}`;
-    for (const id of ids) {
-      try {
-        playbook.markUsage(id, usageKind, trace, 'user');
-        ruleEvents.append({ type: 'RuleUsageRecorded', ruleId: id, usage: usageKind, trace, by: 'system' });
-      } catch {
-        /* 单条失败不影响其余 */
-      }
-    }
-  // MAGE-02：用户明确认可时，把「这次任务 + 那次输出 + 生效准则」存成一条成功轨迹。
-  //
-  // 依据 AWM：`only induces workflows from *successful* trajectories`——
-  // 只从成功轨迹提炼。MAGE 附录 F：success memory 要带子步骤分解，
-  // 否则它跟普通 few-shot 例子没区别。
-  //
-  // **只对 confirmation 记**：implicitOk 是「用户没纠正」这种弱信号，
-  // 拿它当成功样板会把噪声放大成参照（跟 classifyFeedback 当初那个坑同源）。
-  // FEED-01：按反馈强弱分级记轨迹。
-  //
-  // **为什么要分级**（不是洁癖）：
-  //   MeRL（Google, ICML 2019）：从未指定（没区分有意义的成功和偶然的成功）
-  //   的反馈里学习，代理**会收到虚假的正反馈，导致奖励黑客**。
-  //   Noisy-TV（Zenodo 2026）：不可预测的观测也能持续拿高分。
-  //   Graft（项目先例）：STRONG 永远赢过 WEAK，且 WEAK 需要更高门槛。
-  //
-  // **我们自己的教训**：classifyFeedback 早期把「可以/好的/行/嗯」当确认，
-  // 把 appliedGood 洗白了。所以「没被纠正」只能当弱证据。
-  //
-  // 分级规则：
-  //   confirmation → strong（用户明确说「对」）
-  //   implicitOk   → weak  （用户没纠正、继续说了别的）
-  //
-  // **weak 的边界**：可以喂「重复工作模式检测」（那只是找重复，不产生奖励），
-  // 但**不能**单独驱动技能生成，也**不能**影响准则评分（后者在 applyFeedback 里
-  // 已经保证：implicitOk 只防退役，不进 appliedGood）。
-  const traceStrength = kind === 'confirmation' ? 'strong' : kind === 'implicitOk' ? 'weak' : undefined;
-  if (traceStrength !== undefined) {
-    try {
-      const lastAssistant = lastAssistantTexts.get(sessionId ?? '');
-      const trace = successTraces.record({
-        sessionId: sessionId ?? '',
-        turn: lastAssistant?.turn ?? 0,
-        // 取「上一轮用户说的话」——lastUserText 在本轮 user/message 里是之后才赋值的，
-        // 直接用会拿到「上上轮」甚至空串（诊断打点证实 task= 空）。
-        task: lastTurnUserText.get(sessionId ?? '') ?? lastUserText,
-        answer: lastAssistant?.text ?? '',
-        approval: message,
-        ruleIds: ids,
-        strength: traceStrength,
-        // 上一轮实际调用过的工具序列（没有就退回文本抽取）
-        toolSequence: lastTurnToolSeq.get(sessionId ?? '') ?? lastTurnToolSeq.get('__restored__') ?? [],
-      });
-      if (trace !== undefined) {
-        audit.append({
-          op: 'success-trace.recorded',
-          id: trace.id,
-          subject: trace.ruleIds.join(','),
-          origin: 'agent_tool',
-          detail:
-            `${traceStrength} / 步骤 ${trace.steps.length} 条：` +
-            `${trace.steps.slice(0, 2).join(' / ')}`,
-        });
-      }
-    } catch {
-      /* 记轨迹失败绝不能挡住打分 */
-    }
-  }
-    // 跨会话经验台账（E1-3b）：只在「显式确认/纠正」落 episode（事件驱动、高信号）。
-    // implicitOk 不落——Nemori 反对每轮被动抽取；CueBank 只让显式批准的记忆进召回。
-    if (config.episodesEnabled && (kind === 'confirmation' || kind === 'correction')) {
-      try {
-        const la = lastAssistantTexts.get(sessionId ?? '');
-        // E2：优先用最近的环境验证信号（测试/文件/命令），没有才退回用户确认。
-        const env = toolSignals.bestEnvSignal(sessionId ?? '', Date.now());
-        episodeStore.ingest(
-          episodeFromFeedback({
-            kind,
-            task: lastTurnUserText.get(sessionId ?? '') ?? lastUserText,
-            message,
-            ...(sessionId === undefined ? {} : { sessionId }),
-            turn: la?.turn ?? 0,
-            ruleIds: ids,
-            ...(env === undefined ? {} : { envSignal: env }),
-            now: Date.now(),
-          }),
-        );
-      } catch {
-        /* 采集失败绝不能挡住打分 */
-      }
-    }
-    void playbook.flush();
-  };
+  const applyFeedback = (kind: FeedbackKind, ids: string[], message: string, sessionId?: string): void => applyFeedbackImpl(
+    {
+      get lastAssistantTexts() { return lastAssistantTexts; },
+      get lastUserText() { return lastUserText; },
+      set lastUserText(value: typeof lastUserText) { lastUserText = value; },
+      audit, config, episodeFromFeedback, episodeStore, lastTurnToolSeq, lastTurnUserText, playbook, ruleEvents,
+      successTraces, toolSignals,
+    }, kind, ids, message, sessionId,
+  )
 
   /**
    * 手动回写（`POST /cognition-engine/feedback`）：不依赖轮次事件，直接打到最近一轮。
    *
    * 正常的自动闭环走 `session/event`；这个路由留给「事件没挂上」和手工排查两种场景。
    */
-  const recordFeedback = (message: string): { kind: string; scored: string[] } => {
-    const kind = classifyFeedback(message);
-    if (kind === 'neutral') return { kind, scored: [] };
-    const latest = injectionLog.latest();
-    if (latest === undefined) return { kind, scored: [] };
-    const verdict = injectionLog.markVerdict(latest.sessionId, latest.turn, kind);
-    // OPS-04：判定没落上要留痕，不能安静当成成功。
-    if (verdict.outcome === 'missing') {
-      try {
-        audit.append({
-          op: 'injection.verdict-missed',
-          id: `${latest.sessionId}#${latest.turn}`,
-          subject: kind,
-          origin: 'agent_tool',
-          detail: '这一轮的判定没落上，注入记录会停在 pending',
-        });
-      } catch {
-        /* 留痕失败不挡主流程 */
-      }
-    }
-    applyFeedback(kind, verdict.ruleIds, message, latest.sessionId);
-    return { kind, scored: verdict.ruleIds };
-  };
+  const recordFeedback = (message: string): { kind: string; scored: string[] } => recordFeedbackImpl(
+    {
+      applyFeedback, audit, classifyFeedback, injectionLog,
+    }, message,
+  )
 
   // 自动反馈闭环：宿主轮次 → 注入快照 → 用户下一轮的反应 → 回写准则证据
   const turnTracker = new TurnFeedbackTracker(injectionLog, {
@@ -4431,14 +2879,6 @@ const cacheFile = join(dataDir(), 'cognition-cache.jsonl');
   //   『reasoning is preserved during execution and only compacted once its utility is realized』。
   //   所以除『话题切换 / 累计 20 轮』外，再加『任务边界』：活跃任务切换、或状态推进
   //   （PENDING→IN_PROGRESS→COMPLETED）时就是一次天然段落结束。轮数留作兜底，防某阶段过长。
-  interface SegmentCell {
-    turnFrom: number;
-    topic?: string;
-    /** 起段时活跃任务的 id / 状态，用于判『任务边界』。 */
-    taskId?: string;
-    taskStatus?: string;
-    texts: Array<{ turn: number; text: string }>;
-  }
   const segmentCells = new Map<string, SegmentCell>();
   const SEGMENT_MAX_TURNS = 20;
   const SEGMENT_MAX_TEXTS = 40;
@@ -4469,87 +2909,18 @@ const cacheFile = join(dataDir(), 'cognition-cache.jsonl');
       | 'ingest-error';
     reason?: string;
     rawHead?: string;
-  }): void => {
-    try {
-      const file = join(dataDir(), 'cognition-segment-outcomes.jsonl');
-      mkdirSync(dirname(file), { recursive: true });
-      appendFileSync(file, `${JSON.stringify({ at: Date.now(), ...rec })}\n`, 'utf8');
-    } catch {
-      /* 落盘失败不影响摘要主流程 */
-    }
-  };
+  }): void => logSegmentOutcomeImpl(
+    {
+      appendFileSync, dataDir, dirname, join, mkdirSync,
+    }, rec,
+  )
 
-    const summarizeSegment = async (sessionId: string, cell: SegmentCell): Promise<void> => {
-      const turnFrom = cell.turnFrom;
-      const turnTo = cell.texts[cell.texts.length - 1]?.turn ?? turnFrom;
-      const base = { sessionId, turnFrom, turnTo, texts: cell.texts.length };
-      if (cell.texts.length < SEGMENT_MIN_TEXTS) {
-        logSegmentOutcome({ ...base, outcome: 'skip-short', reason: `只有 ${cell.texts.length} 条 < ${SEGMENT_MIN_TEXTS}` });
-        return;
-      }
-      if (turnTo <= turnFrom) {
-        logSegmentOutcome({ ...base, outcome: 'skip-range', reason: `turnTo ${turnTo} <= turnFrom ${turnFrom}` });
-        return;
-      }
-      const transcript = cell.texts
-        .map((item) => `[第${item.turn}轮] ${item.text}`)
-        .join('\n')
-        .slice(0, 24000);
-      if (transcript.trim().length < 40) {
-        logSegmentOutcome({ ...base, outcome: 'skip-transcript', reason: `转写只有 ${transcript.trim().length} 字` });
-        return;
-      }
-      let digestRaw = '';
-      try {
-        digestRaw = await callRealModel(
-          buildSegmentPrompt({
-            turnFrom,
-            turnTo,
-            transcript,
-            ...(cell.topic === undefined ? {} : { topic: cell.topic }),
-          }),
-          2000,
-          'segment',
-        );
-      } catch (error) {
-        logSegmentOutcome({ ...base, outcome: 'llm-error', reason: messageOf(error).slice(0, 200) });
-        ctx.logger?.warn?.(`cognition-engine: 段落摘要调用失败 ${messageOf(error)}`);
-        return;
-      }
-      const digest = parseSegmentDigest(digestRaw);
-      if (digest === null) {
-        // 解析不出 observation 就丢弃——存个没信息量的东西只会污染记忆库
-        logSegmentOutcome({ ...base, outcome: 'parse-failed', reason: '抠不出 observation', rawHead: digestRaw.slice(0, 500) });
-        ctx.logger?.warn?.('cognition-engine: 段落摘要解析失败，已丢弃');
-        return;
-      }
-    const content = renderSegment(digest, turnFrom, turnTo);
-    const tags = ['segment', `turn-from:${turnFrom}`, `turn-to:${turnTo}`];
-    if (cell.topic !== undefined) tags.push(`topic:${cell.topic}`);
-    try {
-      memory.ingest({
-        content,
-        subject: `段落:${cell.topic ?? '未分组'}`,
-        tags,
-        importance: 0.7,
-        source: 'segment',
-        // links 指回原始轮次（TierMem: linked to their raw sources）。
-        // MemoryAnchor 只能放一个锚，所以 anchor 存起始轮（可被 checkAnchor 校验），
-        // 范围另存在 tags 的 turn-from / turn-to 里。
-        anchor: {
-          type: 'turn',
-          ref: `turn:${turnFrom}`,
-          quote: cell.texts[0]?.text.slice(0, 200) ?? '',
-        },
-        ...(sessionId.length > 0 ? { scope: 'session' as const, sessionId } : {}),
-      });
-      void stateStore.flush();
-      logSegmentOutcome({ ...base, outcome: 'ok' });
-    } catch (error) {
-      logSegmentOutcome({ ...base, outcome: 'ingest-error', reason: messageOf(error).slice(0, 200) });
-      ctx.logger?.warn?.(`cognition-engine: 段落摘要入库失败 ${messageOf(error)}`);
-    }
-  };
+    const summarizeSegment = async (sessionId: string, cell: SegmentCell): Promise<void> => summarizeSegmentImpl(
+    {
+      buildSegmentPrompt, callRealModel, ctx, logSegmentOutcome, memory, messageOf, parseSegmentDigest, renderSegment,
+      SEGMENT_MIN_TEXTS, stateStore,
+    }, sessionId, cell,
+  )
 
   /** S4：当前活跃任务（未完成、最近更新的那条），用于判段落边界。 */
   const currentActiveTask = (): { id: string; status: string } | undefined => {
@@ -4562,37 +2933,13 @@ const cacheFile = join(dataDir(), 'cognition-cache.jsonl');
     }
   };
 
-  const trackSegment = (sessionId: string, text: string): void => {
-    const turn = registerTurns.get(sessionId) ?? 0;
-    const topic = topics.match(text, 1)[0]?.topic.name;
-    const taskNow = currentActiveTask();
-    const taskMark = taskNow === undefined ? {} : { taskId: taskNow.id, taskStatus: taskNow.status };
-    let cell = segmentCells.get(sessionId);
-    if (cell === undefined) {
-      segmentCells.set(sessionId, { turnFrom: turn, ...(topic === undefined ? {} : { topic }), ...taskMark, texts: [] });
-      cell = segmentCells.get(sessionId)!;
-    }
-    const topicChanged = cell.topic !== undefined && topic !== undefined && topic !== cell.topic;
-    const tooManyTurns = turn - cell.turnFrom >= SEGMENT_MAX_TURNS;
-    // S4：任务边界（任务切换或状态推进）也是段落结束点。
-    const taskBoundary = isTaskBoundary({ id: cell.taskId, status: cell.taskStatus }, taskNow);
-    if (cell.texts.length > 0 && (topicChanged || tooManyTurns || taskBoundary)) {
-      const closing = cell;
-      segmentCells.set(sessionId, { turnFrom: turn, ...(topic === undefined ? {} : { topic }), ...taskMark, texts: [] });
-      // 一次只跑一个摘要，避免并发调用模型把预算打满
-      if (!segmentBusy) {
-        segmentBusy = true;
-        void summarizeSegment(sessionId, closing)
-          .catch(() => undefined)
-          .finally(() => {
-            segmentBusy = false;
-          });
-      }
-      cell = segmentCells.get(sessionId)!;
-    }
-    cell.texts.push({ turn, text: text.slice(0, 2000) });
-    if (cell.texts.length > SEGMENT_MAX_TEXTS) cell.texts.shift();
-  };
+  const trackSegment = (sessionId: string, text: string): void => trackSegmentImpl(
+    {
+      get segmentBusy() { return segmentBusy; },
+      set segmentBusy(value: typeof segmentBusy) { segmentBusy = value; },
+      currentActiveTask, isTaskBoundary, registerTurns, SEGMENT_MAX_TEXTS, SEGMENT_MAX_TURNS, segmentCells, summarizeSegment, topics,
+    }, sessionId, text,
+  )
 
   /** 最近一次用户轮次开始时间，用于主动闸门的「静默多久」信号。 */
   let lastTurnAtMs = Date.now();
@@ -4754,105 +3101,26 @@ void lastUserTextAccessor;
   };
 
   /** 页面可视化用的快照（纯 JSON，客户端每 2 秒拉一次）。 */
-  const snapshot = (): Record<string, unknown> => {
-    return {
-      memory: memory.stats(),
-      /** 标记为 test 的事实条数：页面上用来提醒「这些不是真事」。 */
-      samples: memory.all().filter((fact) => fact.source === 'test').length,
-      tasks: {
-        pending: taskManager.get_pending_tasks().length,
-        due: taskManager.check_due_tasks().length,
-      },
-      /** 沉积层总开关（默认关；关着只是不再写新事件，已有链不删） */
-      sediment: { enabled: config.sedimentEnabled === true },
-      proactive: {
-        pending: proactiveStore.pending().length,
-        recordOnly: proactiveStore.phase === 'P1',
-        phase: proactiveStore.phase,
-        adoptionRate: proactiveStore.adoptionRate(),
-        samples: proactiveStore.document.stats.adopted + proactiveStore.document.stats.dismissed,
-        rules: proactiveStore.document.rules.filter((rule) => rule.active).length,
-      },
-      model: (() => {
-        const resolved = resolveModel();
-        return {
-          enabled: reflectionMode !== 'off',
-          mode: reflectionMode,
-          autoReflect,
-          effort: reflectionEffort,
-          efforts: availableEfforts,
-          provider: resolved.provider,
-          model: resolved.model,
-          available: resolved.provider !== '' && resolved.model !== '',
-        };
-      })(),
-      locked: lockToken !== null,
-      storageFile: basename(stateStore.path),
-      playbook: {
-        ...playbook.stats(),
-        /** 当前注入的是准则本、原始记忆摘要，还是都不注入（与注入段同源）。 */
-        injectSource: renderInjectedContext().source,
-      },
-      /**
-       * 自动反馈闭环的体检数据。
-       *
-       * `tracking` 是关键：false 说明这个进程没收到过 session/event——
-       * 要么宿主没有事件能力，要么挂载点变了。观察期先看这一项。
-       */
-      feedback: {
-        enabled: config.autoFeedback === true,
-        tracking: turnTrackingSeen,
-        ...injectionLog.statistics(),
-      },
-      persona: {
-        present: persona.present,
-        chars: persona.usage().rendered,
-        revision: persona.document?.revision ?? 0,
-        pending: persona.pending().length,
-      },
-      style: {
-        enabled: config.styleEnabled,
-        turns: styleStore.sampleSummary().turns,
-        status: styleStore.sampleSummary().sufficient ? styleStore.compare().status : 'insufficient',
-        chars: styleStore.sampleSummary().chars,
-      },
-      cpe: {
-        cases: cpe.document.holdout.cases.length,
-        frozenAt: cpe.document.holdout.frozenAt,
-        baseline: cpe.document.baseline?.passRate ?? null,
-        status: cpe.document.lastCheck?.status ?? 'insufficient',
-      },
-      budget: (() => {
-        budget.syncActiveRules(playbook.stats().active);
-        const status = budget.status();
-        return {
-          week: status.week,
-          quota: status.quota,
-          used: status.used,
-          remaining: status.remaining,
-          paused: status.paused,
-          pauseReason: status.pauseReason,
-        };
-      })(),
-      shadow: shadow.stats(),
-      retrieval: (() => {
-        const overview = recallLog.overview();
-        const evaluated = retrievalEval.evaluate(recallIdsOf);
-        return {
-          logged: overview.total,
-          zeroRate: overview.zeroRate,
-          cases: evaluated.cases,
-          top1: evaluated.top1,
-          top3: evaluated.top3,
-          status: evaluated.status,
-        };
-      })(),
-      topics: topics.stats(),
-      storageWarning: stateStore.warning,
-      rules: memory.getRules(),
-      updatedAt: Date.now(),
-    };
-  };
+  const snapshot = (): Record<string, unknown> => snapshotImpl(
+    {
+      get autoReflect() { return autoReflect; },
+      set autoReflect(value: typeof autoReflect) { autoReflect = value; },
+      get availableEfforts() { return availableEfforts; },
+      set availableEfforts(value: typeof availableEfforts) { availableEfforts = value; },
+      get lockToken() { return lockToken; },
+      set lockToken(value: typeof lockToken) { lockToken = value; },
+      get recallIdsOf() { return recallIdsOf; },
+      get reflectionEffort() { return reflectionEffort; },
+      set reflectionEffort(value: typeof reflectionEffort) { reflectionEffort = value; },
+      get reflectionMode() { return reflectionMode; },
+      set reflectionMode(value: typeof reflectionMode) { reflectionMode = value; },
+      get turnTrackingSeen() { return turnTrackingSeen; },
+      set turnTrackingSeen(value: typeof turnTrackingSeen) { turnTrackingSeen = value; },
+      basename, budget, config, cpe, injectionLog, memory, persona, playbook,
+      proactiveStore, recallLog, renderInjectedContext, resolveModel, retrievalEval, shadow, stateStore, styleStore,
+      taskManager, topics,
+    },
+  )
 
   /** 面板展开时按需拉取的明细（不走模型上下文，只给页面看）。 */
   // 准则本指标也放进 detail：页面页签的数字统一从 detail 取，
@@ -4903,27 +3171,11 @@ void lastUserTextAccessor;
    * 故意不在这里做任何模型调用：主动闸门每 patrolIntervalHours 跑一次，
    * 一旦掺进 LLM，光是「观察」就变成持续烧 token。
    */
-  const collectScanSource = (): ScanSource => {
-    // 用 withAge() 而不是 check_due_tasks()：后者的 overdueMs 只对**逾期**任务有意义，
-    // 这里要的是「所有未完成任务的真实年龄」，口径和 /detail 完全一致。
-    const due = taskManager
-      .withAge()
-      .filter((task) => task.status !== 'COMPLETED' && task.overdue)
-      .map((task) => ({
-        id: task.id,
-        description: task.description,
-        overdueHours: Math.max(0, Math.round(task.ageMs / 3_600_000)),
-      }));
-    const openGaps = gaps.open().map((gap) => ({ id: gap.id, text: gap.text }));
-    const active = playbook.all().filter((entry) => entry.status === 'active');
-    const brokenRules = active
-      .filter((entry) => entry.evidence?.status === 'orphaned')
-      .map((entry) => ({ id: entry.id, content: entry.content }));
-    const expiredRules = active
-      .filter((entry) => playbook.isExpired(entry))
-      .map((entry) => ({ id: entry.id, content: entry.content }));
-    return { dueTasks: due, gaps: openGaps, brokenRules, expiredRules };
-  };
+  const collectScanSource = (): ScanSource => collectScanSourceImpl(
+    {
+      gaps, playbook, taskManager,
+    },
+  )
 
   const runProactiveScan = (): {
     score: number;
@@ -4931,24 +3183,13 @@ void lastUserTextAccessor;
     items: unknown[];
     canSpeak: { speak: boolean; reason: string };
     phase: string;
-  } => {
-    const source = collectScanSource();
-    const scored = scoreScan({
-      pendingDue: source.dueTasks.length,
-      unresolvedGaps: source.gaps.length,
-      brokenEvidence: source.brokenRules.length,
-      expiredRules: source.expiredRules.length,
-      silenceMs: Math.max(0, Date.now() - lastTurnAtMs),
-    });
-    const items = proactiveStore.recordScan(source, scored.score);
-    return {
-      score: scored.score,
-      parts: scored.parts,
-      items,
-      canSpeak: proactiveStore.canSpeak(scored.score),
-      phase: proactiveStore.phase,
-    };
-  };
+  } => runProactiveScanImpl(
+    {
+      get lastTurnAtMs() { return lastTurnAtMs; },
+      set lastTurnAtMs(value: typeof lastTurnAtMs) { lastTurnAtMs = value; },
+      collectScanSource, proactiveStore, scoreScan,
+    },
+  )
 
   /**
    * 检索评测用的「现算召回」：必须用**当前**记忆库。
@@ -5523,145 +3764,21 @@ void lastUserTextAccessor;
    * 后台巡视：每隔 patrolIntervalHours 检查 tasks.json，
    * 用 ReflectionWorker 在后台宏任务里复盘最久没动的任务，全程不阻塞主线程。
    */
-  const patrol = async (): Promise<void> => {
-    try {
-      await tasksReady;
-
-      // 主动闸门扫描（S7）：放在最前面——即使没有逾期任务也要记录 wouldDo
-      try {
-        runProactiveScan();
-      } catch (error) {
-        ctx.logger?.warn?.(`cognition-engine: 主动扫描失败 ${messageOf(error)}`);
-      }
-
-      // P1 记忆生命周期：长期没被想起的记忆退出 strict 召回（不删数据）
-      const archived = memory.autoArchive({ idleDays: 180, maxActivation: 1 });
-      if (archived.length > 0) refreshEvidence();
-      if (archived.length > 0) {
-        ctx.logger?.info?.(`cognition-engine: 已归档 ${archived.length} 条长期未访问的记忆`);
-        touch();
-      }
-
-      // E4：经验台账巡检——推进生命周期（候选→生效→过期→剪枝）+ 有界淘汰。
-      // 复用 patrol 这个既有后台节拍（memory.autoArchive 也挂这里），**不新增定时器**。
-      // 依据 ReMe（2512.10696）acquire→reuse→refine 生命周期；HELM（EMNLP 2026）按 freshness 收敛过期证据。
-      if (config.episodesEnabled) {
-        try {
-          const swept = episodeStore.sweep();
-          if (swept.pruned.length > 0) {
-            ctx.logger?.info?.(`cognition-engine: 经验台账巡检剪枝 ${swept.pruned.length} 条`);
-            audit.append({ op: 'episode.swept', subject: 'episodeStore', origin: 'agent_tool', detail: `pruned ${swept.pruned.length}` });
-          }
-        } catch (error) {
-          ctx.logger?.warn?.(`cognition-engine: 经验台账巡检失败 ${messageOf(error)}`);
-        }
-      }
-
-      // P3-2 到期下沉：过期未完成的任务转 EXPIRED，并写一条普通记忆（不删任务）
-      const expiredTasks = await taskManager.expireDue(Date.now());
-      if (expiredTasks.length > 0) {
-        for (const task of expiredTasks) {
-          try {
-            memory.ingest({
-              content:
-                `任务到期未完成：${task.description}` +
-                (task.expiresAt === undefined ? '' : `（原定 ${new Date(task.expiresAt).toISOString().slice(0, 10)}）`) +
-                `。最后线索：${task.context.slice(-2).join('；') || '无'}`,
-              subject: '未完成事项',
-              source: 'agent',
-              importance: 0.4,
-            });
-          } catch (error) {
-            ctx.logger?.warn?.(`cognition-engine: 过期任务下沉失败 ${messageOf(error)}`);
-          }
-        }
-        refreshEvidence();
-        touch();
-        ctx.logger?.info?.(`cognition-engine: ${expiredTasks.length} 个任务到期，已下沉为记忆`);
-      }
-
-      // wiki 增量巡检（默认关）：只刷"变化条数达到阈值"的主题；没有变化不写盘
-      if (config.wikiIncremental && wikiRef !== undefined && wikiSourcesRef !== undefined) {
-        for (const topic of topics.all()) {
-          try {
-            const sources = wikiSourcesRef(topic.id);
-            const result = updateWikiIncrementally({
-              prev: wikiRef.read(topic.id),
-              topicId: topic.id,
-              topicName: topic.name,
-              facts: sources.facts as never,
-              tasks: sources.tasks as never,
-              rules: sources.rules as never,
-            });
-            if (result.changed && result.diff.total >= config.wikiIncrementalMinChanges) {
-              wikiRef.save(result.page);
-            }
-          } catch (error) {
-            ctx.logger?.warn?.(`cognition-engine: wiki 增量失败 ${messageOf(error)}`);
-          }
-        }
-      }
-
-      // patrol 自动跑 dreaming（离线整合）：只写一份报告、不改任何数据。
-      // 原来 runDream 只在 HTTP 路由里，等于「有功能但要人点」——用户要求不能有不自动模块，挂进这个后台节拍。
-      try {
-        const dreamReport = runDreaming({
-          facts: memory.all().map((fact) => ({
-            id: fact.id,
-            subject: fact.subject,
-            content: fact.content,
-            supersededAt: fact.supersededAt,
-            deletedAt: fact.deletedAt,
-            archived: fact.archived,
-          })),
-          rules: playbook.all().map((entry) => ({
-            id: entry.id,
-            section: entry.section,
-            content: entry.content,
-            status: entry.status,
-            topicIds: entry.topicIds,
-            evidenceStatus: entry.evidence?.status,
-          })),
-          topicCount: topics.all().length,
-        });
-        writeFileSync(join(dataDir(), 'cognition-dream.json'), JSON.stringify(dreamReport, null, 2) + '\n', 'utf8');
-      } catch (error) {
-        ctx.logger?.warn?.(`cognition-engine: 离线整合失败 ${messageOf(error)}`);
-      }
-
-      const due = taskManager.check_due_tasks();
-      const target = due[0];
-      if (target === undefined) return;
-      const overdueHours = Math.round(target.overdueMs / 3_600_000);
-
-      // 自动复盘要花 3 次模型调用（≈3100 tokens），默认不跑。
-      // 关掉时仍然写一条提示，「提醒」这个功能保留，只是不烧 token。
-      if (!autoReflect || reflectionMode !== 'real') {
-        ctx.logger?.info?.(
-          `cognition-engine: 巡视发现 ${due.length} 个待催办任务，已记录提示（未开启自动复盘）`,
-        );
-        await taskManager.update_task_progress(
-          target.id,
-          target.status,
-          `自动巡视：已超期 ${overdueHours} 小时，待处理`,
-        );
-        return;
-      }
-
-      ctx.logger?.info?.(
-        `cognition-engine: 巡视发现 ${due.length} 个待催办任务，后台复盘 ${target.id}`,
-      );
-      const result = await worker.submit(
-        `长程任务「${target.description}」已 ${overdueHours} 小时没有更新，下一步应该推进什么`,
-      );
-      const firstLine = (result.synthesis.split(/\r?\n/)[0] ?? '').slice(0, 200);
-      await taskManager.update_task_progress(target.id, target.status, `自动巡视：${firstLine}`);
-    } catch (error) {
-      ctx.logger?.warn?.(
-        `cognition-engine: 巡视失败 ${messageOf(error)}`,
-      );
-    }
-  };
+  const patrol = async (): Promise<void> => patrolImpl(
+    {
+      get autoReflect() { return autoReflect; },
+      set autoReflect(value: typeof autoReflect) { autoReflect = value; },
+      get reflectionMode() { return reflectionMode; },
+      set reflectionMode(value: typeof reflectionMode) { reflectionMode = value; },
+      get wikiRef() { return wikiRef; },
+      set wikiRef(value: typeof wikiRef) { wikiRef = value; },
+      get wikiSourcesRef() { return wikiSourcesRef; },
+      set wikiSourcesRef(value: typeof wikiSourcesRef) { wikiSourcesRef = value; },
+      audit, config, ctx, dataDir, episodeStore, join, memory, messageOf,
+      playbook, refreshEvidence, runDreaming, runProactiveScan, taskManager, tasksReady, topics, touch,
+      updateWikiIncrementally, worker, writeFileSync,
+    },
+  )
 
   // 启动后探测一次模型能力，让设置页能列出可选推理档位
   void refreshEfforts();
@@ -5701,43 +3818,11 @@ void lastUserTextAccessor;
   // TOOLS-01：装配访问钩子（Map 就绪后即可被注册阶段的 when 使用）
   lastUserTextAccessor = (agentId: string): string | undefined => lastUserTexts.get(agentId)?.text;
   const LAST_USER_MAX = 64;
-  const recordLastUser = (agentId: string, messages: unknown, turn: number): void => {
-    if (!Array.isArray(messages) || messages.length === 0) return;
-    // 从后往前找最后一条 user 消息
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      const m = messages[i] as { role?: string; content?: unknown } | null;
-      if (!m || m.role !== 'user') continue;
-      let text = '';
-      if (typeof m.content === 'string') {
-        text = m.content;
-      } else if (Array.isArray(m.content)) {
-        text = m.content
-          .map((part) => (typeof part === 'string' ? part : (part as { text?: string })?.text ?? ''))
-          .join(' ');
-      }
-      text = text.trim();
-      if (text.length === 0) return;
-      if (lastUserTexts.size >= LAST_USER_MAX && !lastUserTexts.has(agentId)) {
-        // 简单淘汰最旧的一条，避免无界增长
-        const oldest = lastUserTexts.keys().next().value;
-        if (typeof oldest === 'string') lastUserTexts.delete(oldest);
-      }
-      lastUserTexts.set(agentId, { text: text.slice(0, 2000), turn, at: Date.now() });
-      // 验证用：把最近一次捕获落盘（覆盖写，不是 append），确认 pre-step 真的在触发。
-      try {
-        const probe = join(dataDir(), 'cognition-ctx-last.json');
-        writeFileSync(
-          `${probe}.tmp`,
-          JSON.stringify({ agentId, turn, at: Date.now(), chars: text.length, preview: text.slice(0, 160) }),
-          'utf8',
-        );
-        renameSync(`${probe}.tmp`, probe);
-      } catch {
-        /* 验证落盘失败不影响主流程 */
-      }
-      return;
-    }
-  };
+  const recordLastUser = (agentId: string, messages: unknown, turn: number): void => recordLastUserImpl(
+    {
+      dataDir, join, LAST_USER_MAX, lastUserTexts, renameSync, writeFileSync,
+    }, agentId, messages, turn,
+  )
 
   let disposeCtxProbe: (() => void) | undefined;
 
@@ -5757,28 +3842,11 @@ void lastUserTextAccessor;
   const COMPACTION_MIN_CHARS = 4000;
 
   /** 估算 messages 的字符总量（只有 text 块算数，图片/工具结果不计）。 */
-  const estimateMessagesChars = (messages: unknown): number => {
-    if (!Array.isArray(messages)) return 0;
-    let total = 0;
-    for (const m of messages) {
-      if (m === null || typeof m !== 'object') continue;
-      const content = (m as { content?: unknown }).content;
-      if (typeof content === 'string') {
-        total += content.length;
-        continue;
-      }
-      if (!Array.isArray(content)) continue;
-      for (const part of content) {
-        if (typeof part === 'string') {
-          total += part.length;
-        } else if (part !== null && typeof part === 'object') {
-          const text = (part as { text?: unknown }).text;
-          if (typeof text === 'string') total += text.length;
-        }
-      }
-    }
-    return total;
-  };
+  const estimateMessagesChars = (messages: unknown): number => estimateMessagesCharsImpl(
+    {
+
+    }, messages,
+  )
 
   /**
    * 判断这一轮有没有发生压缩；返回本次记录（发生了才返回）。
@@ -5791,24 +3859,12 @@ void lastUserTextAccessor;
     agentId: string,
     messages: unknown,
     turn: number,
-  ): { before: number; after: number; drop: number } | null => {
-    const chars = estimateMessagesChars(messages);
-    const prev = ctxChars.get(agentId);
-    ctxChars.set(agentId, chars);
-    if (prev === undefined) return null;
-    if (prev < COMPACTION_MIN_CHARS) return null;
-    const drop = 1 - chars / prev;
-    if (drop < COMPACTION_DROP) return null;
-    const record = { before: prev, after: chars, drop: Math.round(drop * 100) / 100 };
-    try {
-      const file = join(dataDir(), 'cognition-compactions.jsonl');
-      mkdirSync(dirname(file), { recursive: true });
-      appendFileSync(file, `${JSON.stringify({ at: Date.now(), agentId, turn, ...record })}\n`, 'utf8');
-    } catch {
-      /* 留痕失败不影响检测 */
-    }
-    return record;
-  };
+  ): { before: number; after: number; drop: number } | null => detectCompactionImpl(
+    {
+      appendFileSync, COMPACTION_DROP, COMPACTION_MIN_CHARS, ctxChars, dataDir, dirname, estimateMessagesChars, join,
+      mkdirSync,
+    }, agentId, messages, turn,
+  )
 
   if (typeof ctx.on === 'function') {
     try {

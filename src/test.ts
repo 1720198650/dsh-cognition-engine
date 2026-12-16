@@ -188,6 +188,14 @@ import {
 /** 测试产物一律写系统临时目录：不能在插件包根/工作目录留垃圾，否则又会诱发「清理仓库时误删」。 */
 const TEST_TMP = mkdtempSync(join(tmpdir(), 'dsh-cognition-test-'));
 
+/** 2026-12-17：index.ts 的装配逻辑拆成多个模块后，源码文本断言统一读全部运行时源码（不含 test/eval 自身）。 */
+const runtimeSourceText = (): string =>
+  readdirSync('src')
+    .filter((f) => f.endsWith('.ts') && f !== 'test.ts' && f !== 'eval.ts')
+    .sort()
+    .map((f) => readFileSync(join('src', f), 'utf8'))
+    .join('\n');
+
 /** 造一批风格行（测试用）。 */
 function makeStyleRows(count: number, overrides: Partial<StyleRow> = {}): StyleRow[] {
   const rows: StyleRow[] = [];
@@ -1078,7 +1086,7 @@ await test('playbook.json 带 UTF-8 BOM 也能加载，不能读成空', async (
 // 回归（2026-12-02）：段落摘要原来失败只 warn 不落盘，3 次抢救只成 1 次却查不出原因。
 // 现在每种出口都要落盘，这条测试防「以后有人把埋点删了」。
 await test('段落摘要每个出口都有落盘埋点（可诊断性回归）', () => {
-  const src = readFileSync(join(import.meta.dirname, 'index.ts'), 'utf8');
+  const src = runtimeSourceText();
   const outcomes = ['skip-short', 'skip-range', 'skip-transcript', 'llm-error', 'parse-failed', 'ingest-error', 'ok'];
   for (const o of outcomes) {
     assert.ok(src.includes(`outcome: '${o}'`), `缺少 outcome=${o} 的落盘埋点`);
@@ -7272,7 +7280,7 @@ await test('recordScan：同一条反复扫到时分数真的降下来（实数�
   await test('[FEED-05] 调用方默认开：源码里不能出现 reflectWaitAb', () => {
     // A/B 分流已删，改成 waitPromptEnabled（默认 true）。
     // 用源码断言兜底，防止以后有人把 A/B 加回来。
-    const src = readFileSync('src/index.ts', 'utf8');
+    const src = runtimeSourceText();
     // 只在**代码行**里查，注释里允许提历史
     const codeLines = src
       .split(String.fromCharCode(10))
@@ -7283,7 +7291,7 @@ await test('recordScan：同一条反复扫到时分数真的降下来（实数�
   });
 
   await test('[FEED-05] /usage/ab 路由已删', () => {
-    const src = readFileSync('src/index.ts', 'utf8');
+    const src = runtimeSourceText();
     const codeLines = src
       .split(String.fromCharCode(10))
       .filter((l) => !l.trim().startsWith('//') && !l.trim().startsWith('*'));
@@ -8431,7 +8439,7 @@ await test('recordScan：同一条反复扫到时分数真的降下来（实数�
     // 这条测的是设计意图：implicitOk 映射到 implicitOk，不是 appliedGood。
     // 我们没法在这里直接调 applyFeedback（它在 index.ts 内部），
     // 所以用「源码里不许出现 implicitOk → appliedGood」来兜底。
-    const src = readFileSync('src/index.ts', 'utf8');
+    const src = runtimeSourceText();
     // ⚠️ 不能简单搜「同一行里同时出现两个词」——三元表达式天然会把它们放一行：
     //   kind === 'implicitOk' ? 'implicitOk' : 'appliedGood'
     // 这是对的（implicitOk 走 implicitOk，其他才走 appliedGood）。
@@ -9614,7 +9622,7 @@ await test('recordScan：同一条反复扫到时分数真的降下来（实数�
   await test('[三态] entityAggregation：true→on / false→off / 默认→auto', () => {
     // 用户 2026-11-28 要求：覆盖率达到 10% 自动打开。
     // 所以默认从 false 改成 'auto'——但 auto 只在达阈值时才真启用。
-    const src = readFileSync('src/index.ts', 'utf8');
+    const src = runtimeSourceText();
     // 归一化后是 entityAggregationMode
     assert.ok(src.includes('entityAggregationMode'), '要有归一化后的三态字段');
     assert.ok(src.includes("('on' as const)"), 'true → on');
@@ -10326,7 +10334,7 @@ await test('recordScan：同一条反复扫到时分数真的降下来（实数�
     // 设计文档说「不再是有 subject 的普通记忆」，但注入依赖记忆层。
     // 现在两手都写，用 tags 指回来——这条必须写在源码里，别让人以为已经切干净。
     // 2026-12-17：路由块拆到 src/routes.ts，源码文本断言要同时看两个文件
-    const src = readFileSync('src/index.ts', 'utf8') + readFileSync('src/routes.ts', 'utf8');
+    const src = runtimeSourceText();
     assert.ok(src.includes('persona.upsertFact'), '人格层要写');
     assert.ok(src.includes('persona-fact:'), '记忆层要指回人格条目');
   });
@@ -10646,7 +10654,7 @@ await test('recordScan：同一条反复扫到时分数真的降下来（实数�
     // 最终：挂到已有的 session/event handler 上（post-commit append feed，
     // 每条已提交的日志都发，而且插件早就在用它做自动反馈闭环）。
     // 2026-12-17：轮次跟踪拆到 src/turn_tracking.ts，源码文本断言要同时看两个文件
-    const src = readFileSync('src/index.ts', 'utf8') + readFileSync('src/turn_tracking.ts', 'utf8');
+    const src = runtimeSourceText();
     assert.equal(
       src.includes("'agent/assistant-stream'"),
       false,
@@ -10833,7 +10841,7 @@ await test('recordScan：同一条反复扫到时分数真的降下来（实数�
     //   ② `config.port` —— 没这个字段，端口要从 webServer.getOrigin() 拿
     //   ③ `voice.add({ text, source })` —— 实际是 { text, from, likes }
     //   ④ dsh-pet 的 broadcast：text 在 JSON body 里、surface 必填
-    const src = readFileSync('src/index.ts', 'utf8');
+    const src = runtimeSourceText();
     assert.ok(src.includes("ctx.get?.('petApi7340')"), '要接 dsh-pet 的 memory provider');
     assert.ok(src.includes('getOrigin'), '**端口只能从 webServer.getOrigin() 拿**');
     assert.equal(src.includes('llm.generateText'), false, '**LlmService 没有 generateText**');
@@ -10844,7 +10852,7 @@ await test('recordScan：同一条反复扫到时分数真的降下来（实数�
   await test('[PET-WINDOW] 桌面窗自建，不依赖 dsh-pet', () => {
     // 用户 2026-11-29：**「这个窗口我觉得还是独立出来在桌面比较好，不要依赖别人的插件」**。
     // 原来借 dsh-pet 的 /broadcast 写气泡，气泡里还混着宠物自己的碎碎念，分不清谁说的。
-    const src = readFileSync('src/index.ts', 'utf8');
+    const src = runtimeSourceText();
     assert.ok(src.includes('PET_WINDOW_PS1'), '要内联窗口脚本');
     assert.ok(src.includes('writePetSay'), '要能往窗口写话');
     assert.ok(src.includes('drainPetInbox'), '要能读用户打的字');
@@ -10900,13 +10908,10 @@ await test('recordScan：同一条反复扫到时分数真的降下来（实数�
 
   await test('[LINK-PET] 不能有预设文案兜底', () => {
     // 用户要求「不能是预设」。所以生成失败必须静默不发，不能回落模板。
-    const src = readFileSync('src/index.ts', 'utf8');
+    // 2026-12-17：petChitchat 拆到 src/pet_chitchat.ts，这个模块就是它自己的函数体
+    const src = readFileSync(join(import.meta.dirname, 'pet_chitchat.ts'), 'utf8');
     assert.ok(src.includes('looksLikeMeta(clean)'), '元话术要过滤');
-    // 只看 petChitchat 自己的函数体——全文件扫 catch 会误伤别的模块
-    const from = src.indexOf('const petChitchat =');
-    const to = src.indexOf('const petObserveOnce =');
-    assert.ok(from > 0 && to > from, '要能定位到 petChitchat');
-    const body = src.slice(from, to);
+    const body = src;
     assert.ok(body.includes("return '';"), '失败必须返回空串');
     assert.equal(
       /return '[^']{4,}'/.test(body),
@@ -10922,7 +10927,7 @@ await test('recordScan：同一条反复扫到时分数真的降下来（实数�
     // 同步 `ctx.get('petApi7340')` 拿到 undefined，整块静默跳过——
     // **表现是 capture 一条语料都收不到，而且没有任何日志**。
     // 用户跟宠物聊了好几句，语料库还是 5 条 11-19 的 B 站样本。
-    const src = readFileSync('src/index.ts', 'utf8');
+    const src = runtimeSourceText();
     assert.ok(src.includes('tryRegisterProvider'), '必须有重试函数');
     assert.ok(src.includes('tryRegisterProvider(0)'), '必须启动重试');
     assert.ok(
@@ -11217,7 +11222,7 @@ await test('吐槽提示词：禁止数次数，要谈工作内容/用户行为'
 // 2026-12-05：网关重启时 petReply 静默返回空，用户只看到「没想出话」兜底，查不出原因。
 // 现在失败要落审计（pet-reply.failed），且兜底文案要说「没接通」而不是「不想说」。
 await test('petReply 失败要可诊断：落审计 + 兜底文案不说「没想出话」', () => {
-  const src = readFileSync(join(import.meta.dirname, 'index.ts'), 'utf8');
+  const src = runtimeSourceText();
   assert.ok(src.includes("op: 'pet-reply.failed'"), '失败要写审计');
   assert.ok(src.includes('return fail('), '各失败分支应走 fail()');
   assert.ok(!src.includes('我这会儿没想出话'), '兜底不该再说「没想出话」');
@@ -11285,7 +11290,7 @@ await test('对话历史：只取最近 N 条', () => {
 });
 
 await test('闲聊提示词：要求接住用户的评价，不回去答更早的问题', () => {
-  const src = readFileSync(join(import.meta.dirname, 'index.ts'), 'utf8');
+  const src = runtimeSourceText();
   // 2026-12-01 实测：用户说「这条回复不像人了」，模型却继续答「在吗」。
   // 提示词里必须有「接住最后那句话」这条，否则它会一直答偏。
   assert.ok(src.includes('接住他最后说的那句话'), '必须要求接住最后一句');
@@ -12736,8 +12741,8 @@ await test('recallEpisodesForWork：空查询 → 空；预算与条数上限', 
     const readme = readFileSync('README.md', 'utf8');
     const tsModules = readdirSync('src').filter((name) => name.endsWith('.ts')).length;
     const indexLines = readFileSync('src/index.ts', 'utf8').split('\n').length;
-    assert.equal(tsModules, 99);
-    assert.ok(readme.includes('**99 个**'), '模块数');
+    assert.equal(tsModules, 134);
+    assert.ok(readme.includes('**134 个**'), '模块数');
     assert.ok(readme.includes('**191 个**'), '路由数');
     assert.ok(readme.includes('**11 个**'), '工具数');
     assert.ok(readme.includes('**817**'), '测试数');
