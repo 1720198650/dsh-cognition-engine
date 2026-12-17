@@ -74,7 +74,7 @@ CHANGELOG 顶部新增 v0.16.67 条目（同时列出 0.16.66 之后未发的内
 - `npm publish --registry=https://registry.npmjs.org` → `+ dsh-cognition-engine@0.16.67`，exit 0；package 871.1 kB / unpacked 2.5 MB / 200 files；shasum `eb6c8a3c0f6a8968acb0e068cc3b6eb1c9cc8faf`
 - registry 复核（发布后头几十秒查还是 404/latest 0.16.66，等传播完成后才写入）：`npm view dsh-cognition-engine@0.16.67 version` → `0.16.67`；`dist-tags` → `{ latest: '0.16.67' }`；registry JSON `time['0.16.67'] = 2026-12-16T16:29:36.254Z`（上海时间 12-17 00:29）
 - `git push origin main`（发布提交）→ `b53058e..4fd4338 main -> main` 成功
-- 发布提交之后 main 上还有第 2/3 批的 8 个本地提交（见 `docs/review-2026-12-17.md`）：`git push` 卡在 GitHub 凭据交互认证（GCM 掉登录；`GCM_INTERACTIVE=never` 报 `could not read Username`；`gh auth status` 未登录），**未推送**。不影响 0.16.67 的 npm 发布。
+- 发布提交之后 main 上还有第 2/3/4 批的 9 个提交（见 `docs/review-2026-12-17.md`）：2026-12-17 21:57 用户重新登录 GitHub 后 `git push origin main` 成功（`4fd4338..c35bee7 main -> main`）；同一次推送触发的 GitHub Actions run `50069545952` 结论 `success`。这些提交不在 0.16.67 的 npm 包里。
 
 ## 未做 / 边界
 
