@@ -15,7 +15,7 @@
 
 // ⚠️ 构建标记：用于肉眼确认「面板加载的是哪一版 client.js」。
 // 调试用——每次 build 后这个时间戳会变，面板上能看到就说明是这一版。
-const CLIENT_BUILD = "2026-12-17 00:45";
+const CLIENT_BUILD = "2026-12-18 00:05";
 
 // U1b 无障碍（frontend-design 底线）：focus-visible 焦点环 + prefers-reduced-motion。
 // 伪类/媒体查询内联 style 写不了，注入一次 <style>；用 .cog-ui 作用域，避免影响宿主 UI。

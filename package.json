@@ -1,6 +1,6 @@
 {
   "name": "dsh-cognition-engine",
-  "version": "0.16.67",
+  "version": "0.16.68",
   "type": "module",
   "description": "DSH cognition engine: bitemporal memory, reviewed playbook, source ledger, dialectical reflection and long-horizon tasks",
   "license": "MIT",
