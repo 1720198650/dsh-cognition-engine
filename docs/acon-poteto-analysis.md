@@ -3,6 +3,8 @@
 > **来源 1**：*ACON: Optimizing Context Compression for Long-horizon LLM Agents* — Minki Kang, Wei-Ning Chen, Dongge Han, Huseyin A Inan, Lukas Wutschitz, Yanzhi Chen, Robert Sim, Saravan Rajmohan。ICML 2026（第 43 届），PMLR 306:55321–55375。arXiv:2510.00615v2（2025-10-17）。代码 https://github.com/microsoft/acon 。读法：PMLR 摘要页 + `arxiv.org/html/2510.00615v2` 官方 HTML 转文本（152,795 字符）+ 官方仓库 16 个 prompt/配置文件下载后读了其中 5 个。
 > **来源 2**：lauren（@poteto，Lauren Tan）《Automate Anything with Grok Bot》，X article/status `2123159537016533493`（2026-11-18）。读法：x.com 直连超时，读的是同帖 ID 的英文镜像 `xtracticle.com/api/markdown/2123159537016533493`（12,305 字节全文）。
 > 资料库已有 ACON 摘要（src-151）。本轮**只读 + 落想法，没有改插件代码**。
+>
+> **2026-12-17 晚更新**：用户点了 **ACON-01** 与 **POT-01** 落地——`segment.ts` 提示词已按 §2.2/§2.3 补强（失败尝试保留、无损失接着干验收句、结构化 artifacts、可选 `previousSummary`）；新增 `src/handover.ts` 并接入 `cognition_clarify`（一次问一个缺的字段 → 字段齐了给复述卡等确认，确认前不执行）。测试 817 → 824、eval 16/16、check-docs 通过；详见 CHANGELOG「未发布（main，2026-12-17）— ACON-01 / POT-01」。
 
 ---
 

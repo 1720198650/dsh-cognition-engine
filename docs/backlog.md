@@ -526,15 +526,15 @@
 
 ## 三十三、ACON + 自动化交接（2026-12-17）
 > 来源：ACON（ICML 2026，PMLR 306:55321–55375，arXiv:2510.00615v2）+ lauren @poteto《Automate Anything with Grok Bot》（2026-11-18，X `2123159537016533493`）。
-> 分析见 `docs/acon-poteto-analysis.md`。等级按本文 §5.2（B=方向支撑，C=工程整理）。**先登记，未开工。**
+> 分析见 `docs/acon-poteto-analysis.md`。等级按本文 §5.2（B=方向支撑，C=工程整理）。**ACON-01、POT-01 已完成（2026-12-17 晚）；其余未开工。**
 
 | id | 事项 | 依据 | 级 | 成本 | 状态 |
 |---|---|---|---|---|---|
-| **ACON-01** | `buildSegmentPrompt` 按 ACON 结构补强：保留错误/失败尝试、加「无损失接着干」验收句、artifacts 用结构化格式、可选 `previousSummary` 接力 | ACON §3.2 官方 prompt `prompt_history_v2.jinja`（REASONING/COMPLETED；PRIORITIZE 5 条） | B | 小 | 待做 |
+| **ACON-01** | `buildSegmentPrompt` 按 ACON 结构补强：保留错误/失败尝试、加「无损失接着干」验收句、artifacts 用结构化格式、可选 `previousSummary` 接力 | ACON §3.2 官方 prompt `prompt_history_v2.jinja`（REASONING/COMPLETED；PRIORITIZE 5 条） | B | 小 | ✅ 已完成（2026-12-17 晚；提示词补强，测试 `[80b]`，CHANGELOG 未发布节） |
 | **ACON-02** | 摘要保真检查：转写里数字/编号/路径/站名等硬引用是否在摘要或 unresolved 中存活（确定性扫描，只告警不重试） | ACON 诊断 schema 的 `critical_refs` | C | 小-中 | 待做（先测误报率） |
 | **ACON-03** | 摘要指南的对照式迭代：记录「摘要漏了什么→用户纠正」的对照，按 ACON schema（keep/remove_or_shorten/summarize_rules/critical_refs）改指南 | ACON §3.3（ūt 用全文成功/压缩失败的成对轨迹；o3+对照 51.2 vs 去对照 50.6） | B | 中-大 | 待做（缺评分函数，S1 前不做） |
 | **ACON-04** | 为省 token 压缩历史 | ACON §4.5 自认：历史压缩因 KV-cache 几乎不省钱；两种一起压准确率明显掉 | ✗ | — | 已否（与既有「不做压缩」一致） |
-| **POT-01** | 自动化交接卡 + 一次一问访谈：字段含目标/流程/留意点/工具/怎么验完成/信息来源/反馈来源/冲突信谁/待定状态/失败例；`cognition_clarify` 识别自动化类请求时返回下一个该问的字段，先复述待确认 | poteto《Automate Anything with Grok Bot》§Start with the goal / The process / Teach your bot how you think（文章无实验数据） | B | 中 | 待做（纯函数 `handover.ts` + clarify 扩展） |
+| **POT-01** | 自动化交接卡 + 一次一问访谈：字段含目标/流程/留意点/工具/怎么验完成/信息来源/反馈来源/冲突信谁/待定状态/失败例；`cognition_clarify` 识别自动化类请求时返回下一个该问的字段，先复述待确认 | poteto《Automate Anything with Grok Bot》§Start with the goal / The process / Teach your bot how you think（文章无实验数据） | B | 中 | ✅ 已完成（2026-12-17 晚；`src/handover.ts` + `cognition_clarify` 扩展，测试 `[80c]` + `[152]` 接线） |
 | **POT-02** | 新建 skill 前对照交接卡：缺「验证判据 / 信息来源」不放行；给 Skill 加可选字段 | 同上 §The process、§Teach your bot how you think | B | 中 | 待做（依赖 POT-01；先查与资产验证闸门是否重叠） |
 | **POT-03** | 「哪些我还没告诉你」缺口提问生成（一次一个） | 同上 §Teach your bot how you think | C | 小 | 待做 |
 | **POT-04** | 跨源关联的唯一 ID 约定（客户 ID/邮箱/订单号…） | 同上 §Let your bots improve themselves | C | — | 仅文档口径（已有 memory id/anchor/sessionId） |

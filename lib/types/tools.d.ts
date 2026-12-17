@@ -567,6 +567,10 @@ export declare function createTools(deps: ToolDeps): {
                 text: {
                     type: string;
                 };
+                brief: {
+                    type: string;
+                    description: string;
+                };
             };
         };
         output: {

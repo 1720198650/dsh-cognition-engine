@@ -1794,6 +1794,8 @@ const cacheFile = join(dataDir(), 'cognition-cache.jsonl');
   //   所以除『话题切换 / 累计 20 轮』外，再加『任务边界』：活跃任务切换、或状态推进
   //   （PENDING→IN_PROGRESS→COMPLETED）时就是一次天然段落结束。轮数留作兜底，防某阶段过长。
   const segmentCells = new Map<string, SegmentCell>();
+  // ACON-01：每个会话上一段成功入库的段落摘要（只存内存，不落盘；进程重启后第一段就没有上一段）。
+  const lastSegmentSummaries = new Map<string, string>();
   const SEGMENT_MAX_TURNS = 20;
   const SEGMENT_MAX_TEXTS = 40;
   /** 太短的段落不值得花一次模型调用。 */
@@ -1832,7 +1834,7 @@ const cacheFile = join(dataDir(), 'cognition-cache.jsonl');
     const summarizeSegment = async (sessionId: string, cell: SegmentCell): Promise<void> => summarizeSegmentImpl(
     {
       buildSegmentPrompt, callRealModel, ctx, logSegmentOutcome, memory, messageOf, parseSegmentDigest, renderSegment,
-      SEGMENT_MIN_TEXTS, stateStore,
+      SEGMENT_MIN_TEXTS, stateStore, lastSegmentSummaries,
     }, sessionId, cell,
   )
 

@@ -12,6 +12,13 @@
  *   ① 四字段结构（Deep Personalization arXiv:2611.13457 §3.1）
  *   ② **带 turnFrom/turnTo** 指回原始轮次（TierMem: linked to their raw sources）
  *   ③ **未决问题逐字保留**（我加的，标 E3：未决问题最容易被摘要抹平）
+ *
+ * ACON-01（2026-12-17）按 ACON（ICML 2026, PMLR 306:55321–55375, arXiv:2510.00615v2）
+ * 官方历史压缩 prompt 的 PRIORITIZE 五条，补了原来缺的四条（都只是提示词要求，不改解析/存储）：
+ *   ④ 错误/失败尝试及原因必须保留，防重复犯错
+ *   ⑤ 验收句：只看这份摘要就能无信息损失地接着干
+ *   ⑥ artifacts 用可复用的结构化格式记（路径=…；版本=…）
+ *   ⑦ 可带上一段摘要（previousSummary）接力，别丢掉还没做完的事
  */
 
 /**
@@ -45,6 +52,14 @@ export interface SegmentPromptInput {
   transcript: string;
   /** 主题（如果能判出来）。 */
   topic?: string;
+  /**
+   * 上一段的摘要（ACON-01；可选）。
+   *
+   * 为什么：ACON 的历史压缩 prompt 会带 `[PREVIOUS SUMMARY]`——新摘要要接着上一段写，
+   * 否则每一段都只看自己那段正文，跨段还没做完的事就断了。
+   * 没传就与旧行为完全一致（不多一节、不多字）。
+   */
+  previousSummary?: string;
 }
 
 /**
@@ -58,6 +73,7 @@ export interface SegmentPromptInput {
 export function buildSegmentPrompt(input: SegmentPromptInput): string {
   const range = `第 ${input.turnFrom}–${input.turnTo} 轮`;
   const topicLine = input.topic === undefined ? '' : `主题：${input.topic}\n`;
+  const previousSummary = (input.previousSummary ?? '').trim().slice(0, 4000);
   return [
     `下面是一段对话（${range}），请把它摘要成一个 JSON 对象。`,
     topicLine,
@@ -71,10 +87,23 @@ export function buildSegmentPrompt(input: SegmentPromptInput): string {
     '4. outcome：做完了什么，或者做到哪了（一句话）。',
     '5. unresolved：**还没决定、还没做完的事，逐字列出**。没有就给空数组 []。',
     '   为什么单独列：未决问题最容易被概括成「讨论了 X」，然后下次就不知道还在等决定。',
+    '6. 失败尝试：试过但没成的做法、报错原文和失败原因必须保留下来（没有就跳过）。',
+    '   为什么要抠这个：下次最怕的就是把同一个坑再踩一遍。',
+    '7. 验收标准：**只看这份摘要，就能接着把活干完，不缺信息**。',
+    '   关键 artifacts（文件路径、版本号、照片编号、命令或接口名）用可复用的固定结构记，',
+    '   比如「路径=…；版本=…；编号=…」，不要散成一句话让人猜。',
     '',
     '另外：具体名词（人名/站名/文件名/编号）原样保留，不要写成「那个站」「某份文件」——',
     '这些词是以后检索的抓手，换成代称就找不回来了。',
     '',
+    ...(previousSummary.length > 0
+      ? [
+          '===== 上一段摘要（接着它写；它里面还没做完的事不要丢） =====',
+          previousSummary,
+          '===== 上一段摘要结束 =====',
+          '',
+        ]
+      : []),
     '只输出一个 JSON 对象，不要解释、不要 markdown 代码块：',
     '{"observation":"...","intent":"...","rationale":"...","outcome":"...","unresolved":["..."]}',
     '',

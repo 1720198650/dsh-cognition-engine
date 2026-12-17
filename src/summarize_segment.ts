@@ -33,6 +33,10 @@ export async function summarizeSegmentImpl(api: any, sessionId: string, cell: Se
         return;
       }
       let digestRaw = '';
+      // ACON-01：上一段摘要接力（同一个会话里上一次成功入库的段落摘要）。
+      // 没有就传空串，buildSegmentPrompt 不会多出「上一段摘要」那一节。
+      const previousSummary: string =
+        typeof api.lastSegmentSummaries?.get === 'function' ? (api.lastSegmentSummaries.get(sessionId) ?? '') : '';
       try {
         digestRaw = await api.callRealModel(
           api.buildSegmentPrompt({
@@ -40,6 +44,7 @@ export async function summarizeSegmentImpl(api: any, sessionId: string, cell: Se
             turnTo,
             transcript,
             ...(cell.topic === undefined ? {} : { topic: cell.topic }),
+            ...(previousSummary.length > 0 ? { previousSummary } : {}),
           }),
           2000,
           'segment',
@@ -77,6 +82,8 @@ export async function summarizeSegmentImpl(api: any, sessionId: string, cell: Se
         ...(sessionId.length > 0 ? { scope: 'session' as const, sessionId } : {}),
       });
       void api.stateStore.flush();
+      // 只有成功入库才更新「上一段摘要」，失败的不接力（免得把没存下的东西当既定事实）。
+      if (typeof api.lastSegmentSummaries?.set === 'function') api.lastSegmentSummaries.set(sessionId, content);
       api.logSegmentOutcome({ ...base, outcome: 'ok' });
     } catch (error) {
       api.logSegmentOutcome({ ...base, outcome: 'ingest-error', reason: api.messageOf(error).slice(0, 200) });

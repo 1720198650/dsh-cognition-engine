@@ -12,6 +12,13 @@
  *   ① 四字段结构（Deep Personalization arXiv:2611.13457 §3.1）
  *   ② **带 turnFrom/turnTo** 指回原始轮次（TierMem: linked to their raw sources）
  *   ③ **未决问题逐字保留**（我加的，标 E3：未决问题最容易被摘要抹平）
+ *
+ * ACON-01（2026-12-17）按 ACON（ICML 2026, PMLR 306:55321–55375, arXiv:2510.00615v2）
+ * 官方历史压缩 prompt 的 PRIORITIZE 五条，补了原来缺的四条（都只是提示词要求，不改解析/存储）：
+ *   ④ 错误/失败尝试及原因必须保留，防重复犯错
+ *   ⑤ 验收句：只看这份摘要就能无信息损失地接着干
+ *   ⑥ artifacts 用可复用的结构化格式记（路径=…；版本=…）
+ *   ⑦ 可带上一段摘要（previousSummary）接力，别丢掉还没做完的事
  */
 /**
  * 一段对话的摘要。
@@ -43,6 +50,14 @@ export interface SegmentPromptInput {
     transcript: string;
     /** 主题（如果能判出来）。 */
     topic?: string;
+    /**
+     * 上一段的摘要（ACON-01；可选）。
+     *
+     * 为什么：ACON 的历史压缩 prompt 会带 `[PREVIOUS SUMMARY]`——新摘要要接着上一段写，
+     * 否则每一段都只看自己那段正文，跨段还没做完的事就断了。
+     * 没传就与旧行为完全一致（不多一节、不多字）。
+     */
+    previousSummary?: string;
 }
 /**
  * 构造摘要提示词。

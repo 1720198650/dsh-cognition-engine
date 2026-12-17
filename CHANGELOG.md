@@ -1,5 +1,11 @@
 # 更新报告
 
+## 未发布（main，2026-12-17）— ACON-01 / POT-01
+
+- **ACON-01 · 段落摘要提示词补强**（`src/segment.ts`）：`buildSegmentPrompt` 按 ACON（ICML 2026）官方历史压缩 prompt 补四条——保留错误/失败尝试及原因（防重复犯错）、「只看这份摘要就能无信息损失地接着干」验收句、artifacts 用可复用结构化格式、可选 `previousSummary`（≤4000 字）承接上一段摘要。**已接线**：`summarize_segment.ts` 在成功入库后把这一段摘要记进会话内存 Map（`lastSegmentSummaries`），同一会话下一段提示词自动带上它；调用失败不入库也不接力；进程重启后第一段没有上一段。解析（`parseSegmentDigest`）、渲染、存储、触发条件都不变；没传 `previousSummary` 时不多出那一节。
+- **POT-01 · 自动化交接卡**（新增 `src/handover.ts` + `cognition_clarify` 扩展）：识别「以后都这样做/自动化/定时/交给你」类请求，返回 `handover`——按目标→流程→留意点→怎么验完成→信息来源→反馈来源→工具→冲突信谁→待定怎么跟→真实例子的顺序，**一次只问缺的第一个字段**（`stage=ask, field, question`）；字段齐了给复述卡（`stage=restate, card`），先复述等用户确认、确认前不执行。已答字段放 `brief` 再调。非此类请求输出不变，原有 `ambiguous/findings/question` 字段不变。纯函数，不调模型、不落盘、不新增工具。
+- 测试 817 → **825**（新增 `[80b]` ACON-01 三条含接线、`[80c]` POT-01 四条、`[152]` 工具接线一条）；模块 138（136 运行时）。工具 schema 合计 **1397 / 1400 tokens**（`cognition_clarify` 118，eval 门禁通过）。
+
 ## v0.16.67（2026-12-17）— 第 0/1 批：凭据与可靠性收口 + 发版
 
 ### 0.16.66 之后已修但未发的内容（本版一并发出）
