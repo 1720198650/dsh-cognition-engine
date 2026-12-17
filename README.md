@@ -647,7 +647,7 @@ You are a coding agent powered by the workbuddy/deepseek-v4.1-flash model.
 
 **刻意不做的事**（避免和其他插件打架）：不修改全局 patch、不覆写系统提示、不接管 `tools/post-execute`、不声明 `peerDependencies`（避免 pnpm 的 `ERESOLVE`）。
 
-**已验证环境**：DSH **0.3.0-rc.2**（desktop profile）+ Node **22.23.2** + Windows（2026-12-17 修复批 v0.16.67）。`npm test` **829** 条通过、`tsc --noEmit`、`npm run eval`、`npm ci --ignore-scripts`、`npm run e2e:host`（真宿主 headless 两轮 + 工具调用 + 快照/id 唯一性断言）均通过。Linux/macOS 与旧宿主本轮**未验证**。
+**已验证环境**：DSH **0.3.0-rc.2**（desktop profile）+ Node **22.23.2** + Windows（2026-12-17 修复批 v0.16.67）。`npm test` **831** 条通过、`tsc --noEmit`、`npm run eval`、`npm ci --ignore-scripts`、`npm run e2e:host`（真宿主 headless 两轮 + 工具调用 + 快照/id 唯一性断言）均通过。Linux/macOS 与旧宿主本轮**未验证**。
 
 **运行时依赖：0。** `lib/*.js` 的 import 全部是 `node:*`（path / fs / crypto / os / url）。
 
@@ -665,7 +665,7 @@ You are a coding agent powered by the workbuddy/deepseek-v4.1-flash model.
 | **上锁是共享口令** | 不是账号体系；口令泄露即失效。 | 不要把口令发给别人 |
 | **场合判定只记录** | 0.12.0 只攒样本，不改注入行为；阈值抄自 Rasa（英文意图分类），中文分布未验证。 | 人机味还在，等样本够了再调 |
 | **上锁不是加密** | `lockToken` 只是 HTTP 层的共享口令（`x-cognition-token`）；本地数据是明文，能读同一文件的同机进程仍可读。 | 不要把上锁当数据加密 |
-| **`index.ts` 仍偏大** | 单文件 2,837 行（2026-12-17，原 11,525）：路由 → `routes.ts`（5,313 行）、轮次跟踪 → `turn_tracking.ts`、注入渲染 → `render_injected_context.ts`、配置/类型 → `plugin_config.ts`、事件接线 → `event_observers.ts` / `event_hooks.ts`，另有 35 个函数模块（pet/研究/导入/反馈等）。`index.ts` 只剩装配与宿主接线。 | 维护成本：拆出的模块通过机械生成的 api 对象取外层绑定（`api: any`），类型约束弱于原闭包；逻辑改动优先改具名模块，别加回 `index.ts` |
+| **`index.ts` 仍偏大** | 单文件 2,853 行（2026-12-17，原 11,525）：路由 → `routes.ts`（5,313 行）、轮次跟踪 → `turn_tracking.ts`、注入渲染 → `render_injected_context.ts`、配置/类型 → `plugin_config.ts`、事件接线 → `event_observers.ts` / `event_hooks.ts`，另有 35 个函数模块（pet/研究/导入/反馈等）。`index.ts` 只剩装配与宿主接线。 | 维护成本：拆出的模块通过机械生成的 api 对象取外层绑定（`api: any`），类型约束弱于原闭包；逻辑改动优先改具名模块，别加回 `index.ts` |
 | **语感只能读 B 站** | 知乎/贴吧对匿名访问返回 403，**不做绕过**（2026-11-19 实测）。 | 语感样本来源单一 |
 | **语感样本少了没用** | 5 条样本被「同视频去重 + 长度 + 脏话」筛到只剩 1 条可注入；一句样本、120 字预算，对说话方式影响很小。 | 要真起作用得从多个不同类型的视频取样 |
 | **沉积层默认关** | 四维（retention/caution/openness/attachment）与五分类是自造概念，检索不到同构工作（`docs/audit-evidence.md` 判为弱支撑）。 | 关掉只停写新事件，已有哈希链不删 |
@@ -800,7 +800,7 @@ plugin_manager remove_bundle target=dsh-cognition-engine
 | `retrieval` | 检索打分与人工标注评测 | 词法打分（非向量） |
 | `recall_guidance` | 召回结果的「解读层」：告诉模型这条为什么相关 | — |
 | `context_note` | 模型自己的 context 注记 | CLM (2609.37725)、CTXAgent (2610.34425) |
-| `segment` | 段落摘要，压缩前保留最后机会；ACON-01 补强提示词（保留失败尝试、无损失接着干、结构化 artifacts），`summarize_segment` 成功入库后把上一段摘要接力进同一会话下一段提示词 | TierMem（write-before-query barrier）、ACON（ICML 2026，PMLR 306:55321–55375） |
+| `segment` | 段落摘要，压缩前保留最后机会；ACON-01 补强提示词（保留失败尝试、无损失接着干、结构化 artifacts），`summarize_segment` 成功入库后把上一段摘要接力进同一会话下一段提示词；**CTX-06b**：用户消息间隔 ≥30 分钟也算段落边界（空档前那段先收尾），`session/disposed` 时把未摘要的段收尾（不足 3 条不调模型） | TierMem（write-before-query barrier）、ACON（ICML 2026，PMLR 306:55321–55375） |
 | `verbatim` | 原文封存，用于核对摘要有没有写歪 | BM25 类出处校验思路 |
 
 **准则**
@@ -946,7 +946,7 @@ plugin_manager remove_bundle target=dsh-cognition-engine
 ```sh
 npm install
 npm run build      # tsc → lib/
-npm test           # 829 项单元测试
+npm test           # 831 项单元测试
 npm run eval       # 评测用例 + token 预算门禁
 npm run e2e:host   # 真宿主多轮 E2E（本机 DSH 安装 + 临时 DSH_HOME + 本机 mock 模型，不碰真实数据）
 npm run check:docs # README 防漂移：规模数字（模块/行数/路由/工具/测试数）+ 本地链接 + 关键能力覆盖
@@ -956,7 +956,7 @@ npm run check:docs # README 防漂移：规模数字（模块/行数/路由/工�
 
 ### 质量门禁
 
-- 单元测试 **829 / 829**（含宿主契约、路由鉴权、POST JSON 协议、SSRF 钉 IP、事件接线、已提交注入快照）
+- 单元测试 **831 / 831**（含宿主契约、路由鉴权、POST JSON 协议、SSRF 钉 IP、事件接线、已提交注入快照）
 - 真宿主 E2E：`npm run e2e:host`（两轮 + 工具调用 + 快照/id 唯一性断言）
 - TypeScript 全严格模式：`strict` + `noUncheckedIndexedAccess` + `noUnusedLocals` + `noUnusedParameters` + `verbatimModuleSyntax` + `erasableSyntaxOnly`
 - 工具 schema 固定开销与单次调用输出上限在 `npm run eval` 里卡

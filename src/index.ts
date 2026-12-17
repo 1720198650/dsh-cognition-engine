@@ -182,7 +182,7 @@ import { commitInjectedStepImpl } from './commit_injected_step.ts';
 import { recordLastUserImpl } from './record_last_user.ts';
 import { drainPetInboxImpl } from './drain_pet_inbox.ts';
 import { launchPetWindowImpl } from './launch_pet_window.ts';
-import { trackSegmentImpl } from './track_segment.ts';
+import { flushSegmentImpl, SEGMENT_IDLE_GAP_MS, trackSegmentImpl } from './track_segment.ts';
 import { writePetSayImpl } from './write_pet_say.ts';
 import { ensureElectronAppImpl } from './ensure_electron_app.ts';
 import { writePetWindowLauncherImpl } from './write_pet_window_launcher.ts';
@@ -1853,9 +1853,24 @@ const cacheFile = join(dataDir(), 'cognition-cache.jsonl');
     {
       get segmentBusy() { return segmentBusy; },
       set segmentBusy(value: typeof segmentBusy) { segmentBusy = value; },
-      currentActiveTask, isTaskBoundary, registerTurns, SEGMENT_MAX_TEXTS, SEGMENT_MAX_TURNS, segmentCells, summarizeSegment, topics,
+      currentActiveTask, isTaskBoundary, now: Date.now, registerTurns, SEGMENT_IDLE_GAP_MS, SEGMENT_MAX_TEXTS, SEGMENT_MAX_TURNS, segmentCells, summarizeSegment, topics,
     }, sessionId, text,
   )
+
+  /**
+   * CTX-06b：会话结束时把还没摘要的那段收尾（track_segment.ts flushSegmentImpl）。
+   * 太短（< SEGMENT_MIN_TEXTS）或正在忙时不启动；空档边界在 trackSegment 里判（30 分钟）。
+   */
+  const closeSegment = (sessionId: string): void => {
+    flushSegmentImpl(
+      {
+        get segmentBusy() { return segmentBusy; },
+        set segmentBusy(value: typeof segmentBusy) { segmentBusy = value; },
+        SEGMENT_MIN_TEXTS, segmentCells, summarizeSegment,
+      },
+      sessionId,
+    );
+  };
 
   /** 最近一次用户轮次开始时间，用于主动闸门的「静默多久」信号。 */
   let lastTurnAtMs = Date.now();
@@ -1989,6 +2004,7 @@ void lastUserTextAccessor;
       styleStore,
       subagentSessions,
       trackSegment,
+      closeSegment,
       turnToolSeq,
       turnTracker,
       get turnTrackingSeen() { return turnTrackingSeen; },

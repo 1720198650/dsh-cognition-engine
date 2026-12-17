@@ -1,6 +1,6 @@
 # 更新报告
 
-## 未发布（main，2026-12-17）— ACON-01 / POT-01 / 记忆仓库治理
+## 未发布（main，2026-12-17）— ACON-01 / POT-01 / 记忆仓库治理 / CTX-06b
 
 - **ACON-01 · 段落摘要提示词补强**（`src/segment.ts`）：`buildSegmentPrompt` 按 ACON（ICML 2026）官方历史压缩 prompt 补四条——保留错误/失败尝试及原因（防重复犯错）、「只看这份摘要就能无信息损失地接着干」验收句、artifacts 用可复用结构化格式、可选 `previousSummary`（≤4000 字）承接上一段摘要。**已接线**：`summarize_segment.ts` 在成功入库后把这一段摘要记进会话内存 Map（`lastSegmentSummaries`），同一会话下一段提示词自动带上它；调用失败不入库也不接力；进程重启后第一段没有上一段。解析（`parseSegmentDigest`）、渲染、存储、触发条件都不变；没传 `previousSummary` 时不多出那一节。
 - **POT-01 · 自动化交接卡**（新增 `src/handover.ts` + `cognition_clarify` 扩展）：识别「以后都这样做/自动化/定时/交给你」类请求，返回 `handover`——按目标→流程→留意点→怎么验完成→信息来源→反馈来源→工具→冲突信谁→待定怎么跟→真实例子的顺序，**一次只问缺的第一个字段**（`stage=ask, field, question`）；字段齐了给复述卡（`stage=restate, card`），先复述等用户确认、确认前不执行。已答字段放 `brief` 再调。非此类请求输出不变，原有 `ambiguous/findings/question` 字段不变。纯函数，不调模型、不落盘、不新增工具。
@@ -9,7 +9,12 @@
   - **写入侧封顶（MEM-02 部分）**：`routes.ts` 的 REF-07 反思上下文入库后调 `archiveExcessReflectionFacts(api.memory)`——每个 `反思:<主题>` 只留最新 8 条活跃，超出的最旧条目置 `archived=true`（不删数据、`setArchived(false)` 可恢复、退出 strict 召回）。上限 8 是工程默认（E3，未做实验比较），改常量即可。普通记忆/语用模式/已归档条目不碰。
   - **审计 / 离线归档脚本**：`npm run memory:governance`（= `node scripts/memory-governance.mjs`）默认只读干跑并打印各来源/反思主题分布与归档计划；`--keep N` 调上限；`--archive-imported` 额外归档 `source=imported` 资料类事实（需用户确认，默认不动）；`--apply` 先备份 `<file>.bak-memory-governance-<时间戳>` 再写入，幂等。**注意：DSH 运行中不要 --apply**（内存旧副本会在 flush 时覆盖磁盘），须先退出 DSH。
   - **这次只跑了真数据干跑，没动真数据**：2026-12-17 晚真实 `cognition-state.json` 只读审计为 300 条（活跃 248：user 25 / agent 124 / imported 98 / segment 1；软删 27、被取代 27）。反思上下文活跃 52 条：`反思:发布流程` 32、`反思:通用` 15、`反思:插件架构` 3、`反思:文档整理` 2；按上限 8 计划归档 31 条（发布流程 24 + 通用 7）。在 `_work/gov-test` 的真实副本上验证过 `--apply`：changed=31、活跃 248→217、备份含 300 条未改、二次 apply changed=0。真数据等你确认后再执行。
-- 测试 817 → **829**（新增 `[80b]` ACON-01 三条含接线、`[80c]` POT-01 四条、`[152]` 工具接线一条、`[80d]` 记忆治理五条）；模块 139（137 运行时）。工具 schema 合计 **1397 / 1400 tokens**（`cognition_clarify` 118，eval 门禁通过）。
+- **CTX-06b · 空档即分段 + 会话结束收尾**（`track_segment.ts`、`turn_tracking.ts`、`index.ts`）
+  - 之前段落摘要只在「话题切换 / 累计 20 轮 / 任务边界 / 上下文压缩」触发；真实数据里活跃会话才 13、17 轮，谁都碰不到 20 轮 → 摘要几乎不产出（`cognition-segment-outcomes.jsonl` 最近只有一条 `skip-short`，`source=segment` 记忆仅 1 条）。
+  - 现在用户消息间隔 **≥30 分钟**也算边界（工程默认 E3；register 日志 1381 条用户消息里 ≥30 分钟的间隔 145 处/12%，中位数 3.4 分钟）。空档到来时先给上一段收尾摘要，新消息起新段；不足 3 条仍跳过不调模型。
+  - `session/disposed` 时调 `flushSegmentImpl` 把未摘要的段收尾（≥3 条才调模型；太短/空直接丢；`segmentBusy` 时不并发、不丢 cell）。轮次/话题/任务边界照旧。
+  - 没改的：没有换模型，没有改摘要格式/存储；旧数据不回填。效果（摘要是否真的多产出）要等真实使用后再看日志；本次只做了单测 + 真实日志离线统计（空档阈值 30/60/120 分钟分别 145/111/97 处，取 30 并受 MIN_TEXTS 保护）。
+- 测试 817 → **831**（新增 `[80b]` ACON-01 三条含接线、`[80c]` POT-01 四条、`[152]` 工具接线一条、`[80d]` 记忆治理五条、`[80e]` CTX-06b 两条）；模块 139（137 运行时）。工具 schema 合计 **1397 / 1400 tokens**（`cognition_clarify` 118，eval 门禁通过）。
 
 ## v0.16.67（2026-12-17）— 第 0/1 批：凭据与可靠性收口 + 发版
 

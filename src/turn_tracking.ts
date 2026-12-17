@@ -462,6 +462,12 @@ export function installTurnTrackingImpl(api: any): void {
     listen('session/disposed', (session: unknown) => {
       const id = (session as { id?: unknown } | null | undefined)?.id;
       if (typeof id === 'string') {
+        // CTX-06b：会话结束时把还没摘要的那一段收尾（空档边界在 trackSegment 里判）。
+        try {
+          api.closeSegment?.(id);
+        } catch {
+          /* 收尾失败不影响释放 */
+        }
         api.turnTracker.forget(id);
         api.assistantBuffers.delete(id);
       }

@@ -118,6 +118,7 @@ import {
 } from './backup.ts';
 import { buildSegmentPrompt, parseSegmentDigest, renderSegment, isTaskBoundary } from './segment.ts';
 import { summarizeSegmentImpl } from './summarize_segment.ts';
+import { flushSegmentImpl, SEGMENT_IDLE_GAP_MS, trackSegmentImpl } from './track_segment.ts';
 import { isJudgementPurpose, pickEffort } from './effort.ts';
 import { evaluateAdmission } from './admission.ts';
 import { judgeConflict, extractNumbers, CONFLICT_MIN_SIMILARITY } from './conflict.ts';
@@ -6315,6 +6316,114 @@ await test('recordScan：同一条反复扫到时分数真的降下来（实数�
     assert.deepEqual(archiveExcessReflectionFacts(store, 8), [ids[2]]);
     assert.equal(store.all().filter((f) => f.subject === '反思:发布流程' && f.archived === false).length, 8);
     assert.equal(store.get(extra.id)?.archived, false, '刚写入的那条保留');
+  });
+
+  section('[80e] CTX-06b：空档即分段（30 分钟）+ 会话结束收尾（不足 3 条不调模型）');
+
+  const makeSegmentApi = (clock: { now: number }) => {
+    const summaries: Array<{ sessionId: string; cell: any }> = [];
+    const api: any = {
+      registerTurns: new Map<string, number>(),
+      topics: { match: () => [] },
+      currentActiveTask: () => undefined,
+      isTaskBoundary: () => false,
+      SEGMENT_MAX_TEXTS: 40,
+      SEGMENT_MAX_TURNS: 20,
+      SEGMENT_MIN_TEXTS: 3,
+      SEGMENT_IDLE_GAP_MS,
+      now: () => clock.now,
+      segmentCells: new Map<string, any>(),
+      segmentBusy: false,
+      summarizeSegment: async (sessionId: string, cell: any) => {
+        summaries.push({ sessionId, cell });
+      },
+    };
+    return { api, summaries };
+  };
+  const settle = async () => {
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+  };
+
+  await test('CTX-06b：间隔满 30 分钟才先收上一段；不足 30 分钟继续攒；轮次/话题边界照旧', async () => {
+    assert.equal(SEGMENT_IDLE_GAP_MS, 30 * 60 * 1000, '空档阈值 30 分钟');
+    const clock = { now: 1_800_000_000_000 };
+    const { api, summaries } = makeSegmentApi(clock);
+    const say = (turn: number, text: string) => {
+      api.registerTurns.set('s1', turn);
+      trackSegmentImpl(api, 's1', text);
+    };
+    say(1, '第一段第一句：整理相片');
+    clock.now += 5 * 60 * 1000;
+    say(2, '第一段第二句：按站分组');
+    clock.now += 5 * 60 * 1000;
+    say(3, '第一段第三句：同机位才配对');
+    assert.equal(summaries.length, 0, '5 分钟的间隔不算分段');
+    assert.equal(api.segmentCells.get('s1').texts.length, 3);
+
+    clock.now += 29 * 60 * 1000;
+    say(4, '隔了 29 分钟，还不到阈值');
+    assert.equal(summaries.length, 0, '29 分钟也不分段');
+    assert.equal(api.segmentCells.get('s1').texts.length, 4, '继续攒在同一段');
+
+    clock.now += 30 * 60 * 1000;
+    say(5, '隔了半小时后的新任务');
+    assert.equal(summaries.length, 1, '满 30 分钟触发上一段收尾');
+    assert.equal(summaries[0]!.sessionId, 's1');
+    assert.equal(summaries[0]!.cell.turnFrom, 1);
+    assert.equal(summaries[0]!.cell.texts.length, 4, '收的是空档前的那 4 条，不含新消息');
+    assert.equal(summaries[0]!.cell.texts[3].text, '隔了 29 分钟，还不到阈值');
+    const fresh = api.segmentCells.get('s1');
+    assert.equal(fresh.turnFrom, 5, '新段从当前轮起算');
+    assert.deepEqual(fresh.texts.map((t: any) => t.text), ['隔了半小时后的新任务'], '新消息进新段');
+    await settle();
+    assert.equal(api.segmentBusy, false, '摘要跑完后释放忙标记');
+
+    // 话题切换仍然算边界（旧行为回归）：每句匹配到不同主题。
+    api.topics.match = (text: string) => (text.includes('话题B') ? [{ topic: { name: 'B' } }] : [{ topic: { name: 'A' } }]);
+    api.registerTurns.set('s2', 6);
+    trackSegmentImpl(api, 's2', '话题A 的消息');
+    clock.now += 1000;
+    api.registerTurns.set('s2', 7);
+    trackSegmentImpl(api, 's2', '话题B 的消息');
+    assert.equal(summaries.length, 2, '话题切换照旧触发分段');
+    assert.equal(summaries[1]!.cell.texts.length, 1);
+  });
+
+  await test('CTX-06b：会话结束收尾——≥3 条才交给摘要；太短/空直接丢；忙时不并发也不丢 cell', async () => {
+    const clock = { now: 1_800_000_000_000 };
+    const { api, summaries } = makeSegmentApi(clock);
+    const cellOf = (turnFrom: number, n: number) => ({
+      turnFrom,
+      lastAt: clock.now,
+      texts: Array.from({ length: n }, (_, i) => ({ turn: turnFrom + i, text: `第 ${turnFrom + i} 条` })),
+    });
+
+    assert.equal(flushSegmentImpl(api, 'none'), false, '没有 cell 时返回 false');
+    api.segmentCells.set('s1', cellOf(1, 2));
+    assert.equal(flushSegmentImpl(api, 's1'), false, '只有 2 条 < 3：不调模型');
+    assert.equal(summaries.length, 0);
+    assert.equal(api.segmentCells.has('s1'), false, '太短的 cell 直接丢弃');
+    api.segmentCells.set('s2', cellOf(1, 0));
+    assert.equal(flushSegmentImpl(api, 's2'), false, '空 cell 不调模型');
+
+    api.segmentCells.set('s3', cellOf(10, 4));
+    assert.equal(flushSegmentImpl(api, 's3'), true, '4 条 ≥ 3：收尾');
+    assert.equal(api.segmentCells.has('s3'), false, '收尾后 cell 移除');
+    assert.equal(summaries.length, 1);
+    assert.equal(summaries[0]!.cell.turnFrom, 10);
+    assert.equal(summaries[0]!.cell.texts.length, 4);
+    assert.equal(api.segmentBusy, true, '摘要进行中标记忙');
+
+    // 忙的时候另一个会话也要结束：不并发调模型，cell 留着（之后再试还能收）。
+    api.segmentCells.set('s4', cellOf(20, 3));
+    assert.equal(flushSegmentImpl(api, 's4'), false, '忙时不并发启动第二个摘要');
+    assert.equal(summaries.length, 1);
+    assert.equal(api.segmentCells.has('s4'), true, '忙时 cell 不丢');
+    await settle();
+    assert.equal(api.segmentBusy, false);
+    assert.equal(flushSegmentImpl(api, 's4'), true, '忙完后再收 s4');
+    assert.equal(summaries.length, 2);
+    await settle();
   });
 
   await test('[81] BUDGET-03：判定类给 high，抽取类给 low，都不压 off', () => {
@@ -13145,7 +13254,7 @@ await test('recallEpisodesForWork：空查询 → 空；预算与条数上限', 
     assert.ok(readme.includes('**139 个**'), '模块数');
     assert.ok(readme.includes('**191 个**'), '路由数');
     assert.ok(readme.includes('**11 个**'), '工具数');
-    assert.ok(readme.includes('**829**'), '测试数');
+    assert.ok(readme.includes('**831**'), '测试数');
     assert.ok(readme.includes(indexLines.toLocaleString('en-US')), 'index.ts 行数：' + indexLines);
   });
 
