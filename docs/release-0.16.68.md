@@ -50,7 +50,8 @@ README 已覆盖本版每项用户可见变化：`cognition_clarify` 行的 `han
 - `npm publish --registry=https://registry.npmjs.org` → exit 0：`+ dsh-cognition-engine@0.16.68`；package size 914.2 kB / unpacked 2.6 MB / **285 files**；shasum `6bbec514ad8a1dcbe1496df4f1429972ff0a1e71`（发布命令返回 `Publishing to https://registry.npmjs.org/ with tag latest and public access`）。
 - 发布时间：2026-12-18 00:04 CST（在 0.16.67 于 12-17 发布之后，满足「每天最多发一次」）。
 - `git push origin main` → 成功，`origin/main` = `63d6db4`；`HEAD` 与 `origin/main` 一致。
-- registry 传播状态见下方「发布后复核」（npm 写入有延迟，0.16.67 当时也等了一阵才查到）。
+- registry 传播复核（2026-12-18 00:11 CST）：`https://registry.npmjs.org/dsh-cognition-engine` 的 `dist-tags` = `{ latest: '0.16.68' }`、`versions['0.16.68']` 存在；`time['0.16.68'] = 2026-12-17T16:10:54.964Z`（= 2026-12-18 00:10:54 CST）；tarball `https://registry.npmjs.org/dsh-cognition-engine/-/dsh-cognition-engine-0.16.68.tgz`；shasum `6bbec514ad8a1dcbe1496df4f1429972ff0a1e71` 与发布输出一致。（发布后约 6 分钟内 packument 仍是 0.16.67/404，属 npm 写入延迟，同 0.16.67 当时。）
+- `15fbf22`（本发版记录）已推送到 origin/main。
 
 ## 未做 / 边界
 
