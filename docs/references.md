@@ -141,3 +141,5 @@
 | —（EMNLP 2026 findings 1331） | SSF: Structured Strategy Folding | `segment.ts` | 折叠成可执行符号状态而非自然语言摘要 |
 | —（专利 CN120630745A） | 智能家居习惯建模 | `intent_entropy.ts` | habit strength = frequency × (1-熵) × 时长比（独立印证稳定度=1-熵） |
 | —（专利 CN115488881A） | 人机共享自治遥操作 | `skill.ts` | DTW 解决「轨迹速度/点数不同无法逐点比」 |
+| ICML 2026（PMLR 306:55321–55375；arXiv:2510.00615v2） | ACON: Optimizing Context Compression for Long-horizon LLM Agents | `segment.ts` | 历史/观测分开压；失败对照更新压缩指南；保留错误与失败尝试、PR、critical_refs（分析见 docs/acon-poteto-analysis.md） |
+| X @poteto 2026-11-18（`2123159537016533493`） | Automate Anything with Grok Bot | `ambiguity.ts` / `skill.ts` / `gaps.ts` | 目标≠流程；先复述待确认再动手；一次一问；验证判据/信息来源/反馈来源（结构，无实验数据） |
