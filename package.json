@@ -47,6 +47,7 @@
     "locale/*.json",
     "icon.svg",
     "scripts/redact-export.mjs",
+    "scripts/memory-governance.mjs",
     "dsh-package.json"
   ],
   "dsh": {
@@ -74,7 +75,8 @@
     "brief": "node scripts/task-brief.mjs",
     "ab:brief": "node scripts/ab-brief.mjs",
     "e2e:host": "node scripts/e2e-host.mjs",
-    "check:docs": "node scripts/check-docs.mjs"
+    "check:docs": "node scripts/check-docs.mjs",
+    "memory:governance": "node scripts/memory-governance.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

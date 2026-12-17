@@ -30,7 +30,7 @@
 
 | 项 | 数量 |
 |---|---|
-| TypeScript 模块 | **138 个**（136 个运行时 + test.ts/eval.ts；零运行时依赖、零数据库） |
+| TypeScript 模块 | **139 个**（137 个运行时 + test.ts/eval.ts；零运行时依赖、零数据库） |
 | HTTP 路由 | **191 个**（2026-12-14 实测注册成功数） |
 | 面板页 | **10 组 / 11 页**（单入口主从布局） |
 | 内置工具 | **11 个**（记忆 / 召回 / 反思 / 技能 / 澄清 / 资料 / 网页…） |
@@ -162,6 +162,7 @@ dsh plugin --profile desktop add .
 | 记忆冲突 | 写入时提示同主题相近的旧事实（只提示不自动改）；取代要留理由；面板可人工裁决 |
 | 假设台账 | 记下模型自作而未确认的假设，下一轮摆出来让它确认或撤回；用户纠正即清空 |
 | 开工前问一句 | `cognition_clarify` 查需求歧义（词汇/句法/语义/模糊），命中只问**一个**问题；对「以后都这样做/自动化/定时」类请求附带**自动化交接卡**（一次问一个缺的字段，字段齐了给复述卡等确认，确认前不执行） |
+| 记忆仓库治理 | 「错在/错因」反思上下文（`反思:*`）**不进每轮跨会话摘要**（仍可被 strict 召回）；每个反思主题只留最新 8 条活跃，旧的自动归档（`archived=true`，不删数据，可恢复）；审计/离线归档脚本 `npm run memory:governance`（默认干跑，`--apply` 先备份） |
 | 完成要证据 | 任务标 COMPLETED 必须带可核对的 evidence，否则只能停 IN_PROGRESS |
 | 场合判定 | 干活 / 闲聊分开对待；**当前只记录，不改行为** |
 | 超级代理 | 只读镜像 dsh-superagent 的工单与健康，可暂停/重试/停止，可派活 |
@@ -646,7 +647,7 @@ You are a coding agent powered by the workbuddy/deepseek-v4.1-flash model.
 
 **刻意不做的事**（避免和其他插件打架）：不修改全局 patch、不覆写系统提示、不接管 `tools/post-execute`、不声明 `peerDependencies`（避免 pnpm 的 `ERESOLVE`）。
 
-**已验证环境**：DSH **0.3.0-rc.2**（desktop profile）+ Node **22.23.2** + Windows（2026-12-17 修复批 v0.16.67）。`npm test` **825** 条通过、`tsc --noEmit`、`npm run eval`、`npm ci --ignore-scripts`、`npm run e2e:host`（真宿主 headless 两轮 + 工具调用 + 快照/id 唯一性断言）均通过。Linux/macOS 与旧宿主本轮**未验证**。
+**已验证环境**：DSH **0.3.0-rc.2**（desktop profile）+ Node **22.23.2** + Windows（2026-12-17 修复批 v0.16.67）。`npm test` **829** 条通过、`tsc --noEmit`、`npm run eval`、`npm ci --ignore-scripts`、`npm run e2e:host`（真宿主 headless 两轮 + 工具调用 + 快照/id 唯一性断言）均通过。Linux/macOS 与旧宿主本轮**未验证**。
 
 **运行时依赖：0。** `lib/*.js` 的 import 全部是 `node:*`（path / fs / crypto / os / url）。
 
@@ -770,7 +771,7 @@ plugin_manager remove_bundle target=dsh-cognition-engine
 
 ---
 
-### 138 个模块分别在干什么
+### 139 个模块分别在干什么
 
 按数据流分层。每层给出**模块 → 职责 → 它依据什么**。完整引用见 [docs/references.md](docs/references.md)。
 
@@ -788,13 +789,14 @@ plugin_manager remove_bundle target=dsh-cognition-engine
 | `notlearn` | 八类不该学的东西（硬拒 / 软拒） | — |
 | `user_text` / `read_failure` | 读失败要显式标记，不假装成功 | OPS-03 |
 
-#### ② 组装注入层（28 个）
+#### ② 组装注入层（29 个）
 
 **记忆**
 
 | 模块 | 干什么 | 依据 |
 |---|---|---|
 | `memory` | 双时态存储（`validFrom` + `recordedAt`）、四种召回、冲突检测 | LongMemory（双时态）、A-MEM (2502.12110)、CAM (2510.05520) |
+| `memory_governance` | 记忆仓库治理：识别反思上下文（`反思:*`/tag `reflection`，不看 origin，免得误伤语用模式）、每主题封顶归档（可逆）、审计汇总；`scripts/memory-governance.mjs` 的纯函数后端 | 2026-12-17 真实数据审计（反思:发布流程 32 条）+ backlog MEM-02；上限 8 是工程默认，未做实验比较 |
 | `retrieval` | 检索打分与人工标注评测 | 词法打分（非向量） |
 | `recall_guidance` | 召回结果的「解读层」：告诉模型这条为什么相关 | — |
 | `context_note` | 模型自己的 context 注记 | CLM (2609.37725)、CTXAgent (2610.34425) |
@@ -944,7 +946,7 @@ plugin_manager remove_bundle target=dsh-cognition-engine
 ```sh
 npm install
 npm run build      # tsc → lib/
-npm test           # 825 项单元测试
+npm test           # 829 项单元测试
 npm run eval       # 评测用例 + token 预算门禁
 npm run e2e:host   # 真宿主多轮 E2E（本机 DSH 安装 + 临时 DSH_HOME + 本机 mock 模型，不碰真实数据）
 npm run check:docs # README 防漂移：规模数字（模块/行数/路由/工具/测试数）+ 本地链接 + 关键能力覆盖
@@ -954,7 +956,7 @@ npm run check:docs # README 防漂移：规模数字（模块/行数/路由/工�
 
 ### 质量门禁
 
-- 单元测试 **825 / 825**（含宿主契约、路由鉴权、POST JSON 协议、SSRF 钉 IP、事件接线、已提交注入快照）
+- 单元测试 **829 / 829**（含宿主契约、路由鉴权、POST JSON 协议、SSRF 钉 IP、事件接线、已提交注入快照）
 - 真宿主 E2E：`npm run e2e:host`（两轮 + 工具调用 + 快照/id 唯一性断言）
 - TypeScript 全严格模式：`strict` + `noUncheckedIndexedAccess` + `noUnusedLocals` + `noUnusedParameters` + `verbatimModuleSyntax` + `erasableSyntaxOnly`
 - 工具 schema 固定开销与单次调用输出上限在 `npm run eval` 里卡

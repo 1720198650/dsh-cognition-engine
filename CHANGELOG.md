@@ -1,10 +1,15 @@
 # 更新报告
 
-## 未发布（main，2026-12-17）— ACON-01 / POT-01
+## 未发布（main，2026-12-17）— ACON-01 / POT-01 / 记忆仓库治理
 
 - **ACON-01 · 段落摘要提示词补强**（`src/segment.ts`）：`buildSegmentPrompt` 按 ACON（ICML 2026）官方历史压缩 prompt 补四条——保留错误/失败尝试及原因（防重复犯错）、「只看这份摘要就能无信息损失地接着干」验收句、artifacts 用可复用结构化格式、可选 `previousSummary`（≤4000 字）承接上一段摘要。**已接线**：`summarize_segment.ts` 在成功入库后把这一段摘要记进会话内存 Map（`lastSegmentSummaries`），同一会话下一段提示词自动带上它；调用失败不入库也不接力；进程重启后第一段没有上一段。解析（`parseSegmentDigest`）、渲染、存储、触发条件都不变；没传 `previousSummary` 时不多出那一节。
 - **POT-01 · 自动化交接卡**（新增 `src/handover.ts` + `cognition_clarify` 扩展）：识别「以后都这样做/自动化/定时/交给你」类请求，返回 `handover`——按目标→流程→留意点→怎么验完成→信息来源→反馈来源→工具→冲突信谁→待定怎么跟→真实例子的顺序，**一次只问缺的第一个字段**（`stage=ask, field, question`）；字段齐了给复述卡（`stage=restate, card`），先复述等用户确认、确认前不执行。已答字段放 `brief` 再调。非此类请求输出不变，原有 `ambiguous/findings/question` 字段不变。纯函数，不调模型、不落盘、不新增工具。
-- 测试 817 → **825**（新增 `[80b]` ACON-01 三条含接线、`[80c]` POT-01 四条、`[152]` 工具接线一条）；模块 138（136 运行时）。工具 schema 合计 **1397 / 1400 tokens**（`cognition_clarify` 118，eval 门禁通过）。
+- **记忆仓库治理**（新增 `src/memory_governance.ts` + `scripts/memory-governance.mjs`，改 `views.ts`、`routes.ts`）
+  - **每轮跨会话摘要**（`buildCoreDigest`）不再排进「错在/错因」反思上下文（`subject` 以 `反思:` 开头或 tag 带 `reflection`）。它们仍能被 `cognition_recall` 的 strict 召回命中。判据**故意不看 `origin==='reflection'`**：47 条「语用模式:*」也带这个 origin，但那是人格层教训（importance 0.8），照常参与摘要。
+  - **写入侧封顶（MEM-02 部分）**：`routes.ts` 的 REF-07 反思上下文入库后调 `archiveExcessReflectionFacts(api.memory)`——每个 `反思:<主题>` 只留最新 8 条活跃，超出的最旧条目置 `archived=true`（不删数据、`setArchived(false)` 可恢复、退出 strict 召回）。上限 8 是工程默认（E3，未做实验比较），改常量即可。普通记忆/语用模式/已归档条目不碰。
+  - **审计 / 离线归档脚本**：`npm run memory:governance`（= `node scripts/memory-governance.mjs`）默认只读干跑并打印各来源/反思主题分布与归档计划；`--keep N` 调上限；`--archive-imported` 额外归档 `source=imported` 资料类事实（需用户确认，默认不动）；`--apply` 先备份 `<file>.bak-memory-governance-<时间戳>` 再写入，幂等。**注意：DSH 运行中不要 --apply**（内存旧副本会在 flush 时覆盖磁盘），须先退出 DSH。
+  - **这次只跑了真数据干跑，没动真数据**：2026-12-17 晚真实 `cognition-state.json` 只读审计为 300 条（活跃 248：user 25 / agent 124 / imported 98 / segment 1；软删 27、被取代 27）。反思上下文活跃 52 条：`反思:发布流程` 32、`反思:通用` 15、`反思:插件架构` 3、`反思:文档整理` 2；按上限 8 计划归档 31 条（发布流程 24 + 通用 7）。在 `_work/gov-test` 的真实副本上验证过 `--apply`：changed=31、活跃 248→217、备份含 300 条未改、二次 apply changed=0。真数据等你确认后再执行。
+- 测试 817 → **829**（新增 `[80b]` ACON-01 三条含接线、`[80c]` POT-01 四条、`[152]` 工具接线一条、`[80d]` 记忆治理五条）；模块 139（137 运行时）。工具 schema 合计 **1397 / 1400 tokens**（`cognition_clarify` 118，eval 门禁通过）。
 
 ## v0.16.67（2026-12-17）— 第 0/1 批：凭据与可靠性收口 + 发版
 

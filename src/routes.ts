@@ -15,6 +15,7 @@ import type { RoundSpend } from './round_budget.ts';
 import type { AbTaskResult } from './ab_test.ts';
 import type { ScoredResponse } from './bias_audit.ts';
 import type { WebResponseLike, WebServerHost } from './index.ts';
+import { archiveExcessReflectionFacts } from './memory_governance.ts';
 
 export function registerRoutes(api: any, webServer: WebServerHost): void {
 {
@@ -3343,6 +3344,11 @@ route(
           origin: 'reflection',
           anchor: { type: 'turn', ref: id, quote: signal.quote },
         });
+        // 记忆仓库治理（2026-12-17）：同一个「反思:<主题>」只留最近 REFLECTION_KEEP_PER_SUBJECT 条活跃，
+        // 超出的最旧条目归档（archived=true：退出 strict 召回/摘要；数据保留，setArchived(false) 可恢复）。
+        // 只在反思入库成功后跑，普通记忆不动。
+        archiveExcessReflectionFacts(api.memory);
+        void api.stateStore.flush();
       } catch (error) {
         api.ctx.logger?.warn?.(`cognition-engine: 反思上下文入库失败 ${api.messageOf(error)}`);
       }
