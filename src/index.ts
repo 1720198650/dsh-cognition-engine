@@ -113,7 +113,7 @@ import { findConflict, parseSkillMarkdown } from './skill_index.ts';
 import { TopicStore } from './topics.ts';
 import { buildDistillPrompt, parseDistillResult } from './distill.ts';
 import { createBackup, listBackups, pruneBackups, restoreBackup } from './backup.ts';
-import { VerbatimStore, renderVerbatimCitation } from './verbatim.ts';
+import { VerbatimStore, renderVerbatimCitation, sealSegmentText } from './verbatim.ts';
 import { backupFileBeside, purgeJsonlBySession, redactJsonlFile, validateSessionId, verifyNoSecrets, verifySessionGone } from './purge.ts';
 import { LOG_SECRET_PATTERNS } from './purge.ts';
 import { buildSegmentPrompt, isTaskBoundary, parseSegmentDigest, renderSegment } from './segment.ts';
@@ -1835,6 +1835,9 @@ const cacheFile = join(dataDir(), 'cognition-cache.jsonl');
     {
       buildSegmentPrompt, callRealModel, ctx, logSegmentOutcome, memory, messageOf, parseSegmentDigest, renderSegment,
       SEGMENT_MIN_TEXTS, stateStore, lastSegmentSummaries,
+      // SCOM-01：段落原文封存（kind=segment 上限 24000 字，完整装下送去摘要的转写）。
+      sealSegmentVerbatim: (v: { text: string; sessionId?: string; factId?: string }): string | undefined =>
+        sealSegmentText(verbatimStore, v),
     }, sessionId, cell,
   )
 
@@ -2398,6 +2401,15 @@ void lastUserTextAccessor;
           ...(v.sessionId === undefined ? {} : { sessionId: v.sessionId }),
         });
         return record?.id;
+      } catch {
+        return undefined;
+      }
+    },
+    // SCOM-01：`cognition_recall(withSource:true)` 按 rawId 取封存原文（只读、按需）。
+    readVerbatim: (id) => {
+      try {
+        const record = verbatimStore.get(id);
+        return record === undefined ? undefined : { text: record.text, kind: record.kind };
       } catch {
         return undefined;
       }

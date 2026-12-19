@@ -26,6 +26,10 @@ import { inspectHandover, normalizeBrief } from './handover.ts';
 import { filterCandidates, pickHelpfulHistory } from './task_memory.ts';
 import { memoryConfidence } from './views.ts';
 import { asRecord, optionalString, pick, requireString, textOutput, parseMoment } from './util.ts';
+import { VERBATIM_TRUNCATED_MARK } from './verbatim.ts';
+
+/** SCOM-01：`withSource:true` 时一次最多带几条原文（按召回排名；其余只给 rawId）。 */
+const WITH_SOURCE_MAX_HITS = 2;
 
 /** 工具定义用到的全部外部依赖。 */
 export interface ToolDeps {
@@ -41,6 +45,11 @@ export interface ToolDeps {
    * VerbatimStore 要复用同一个 filePath 和 clock，tools 拿不到 config。
    */
   sealVerbatim?: (input: { text: string; kind: string; sessionId?: string }) => string | undefined;
+  /**
+   * SCOM-01：按 `rawId` 读回封存的原文（`cognition_recall` 的 `withSource:true` 用）。
+   * 不传 = 只返回 rawId，不带原文正文。
+   */
+  readVerbatim?: (id: string) => { text: string; kind: string } | undefined;
   /** 登记知识缺口。 */
   gapRecorder?: (text: string, context?: string) => { id: string; duplicate: boolean; open: number };
   /** 分项打标。 */
@@ -128,7 +137,7 @@ export function createTools(deps: ToolDeps) {
   const { memory, topics, refreshEvidence, playbookRate, gapRecorder, taskManager, proactive, reflection, touch, tasksReady, config, currentReflectionMode, distillPlaybook } = deps;
   const remember = {
     name: 'cognition_remember',
-    description: '写入双时态记忆。supersedes 取代旧事实（保留历史）。返回 id、hash、冲突候选。',
+    description: '写入双时态记忆。supersedes 取代旧事实（保留历史）。',
     parameters: {
       type: 'object',
 
@@ -299,7 +308,7 @@ export function createTools(deps: ToolDeps) {
 
   const recall = {
     name: 'cognition_recall',
-    description: '召回记忆。strict=当前真值 / historical=某时刻 / belief=当时已知 / associative=联想（不过滤时间）。',
+    description: '召回记忆。strict=当前真值 / historical=某时刻 / belief=当时已知 / associative=联想。',
     parameters: {
       type: 'object',
 
@@ -323,6 +332,8 @@ export function createTools(deps: ToolDeps) {
         render: { type: 'boolean' },
         inlineChars: { type: 'number' },
         expand: { type: 'boolean' },
+        // SCOM-01：命中带 rawId 时，把封存的原文正文一起带回（一次最多 2 条，见 WITH_SOURCE_MAX_HITS）。
+        withSource: { type: 'boolean', description: '同时附原文' },
         fuse: {
           type: 'boolean',
           description: '三路融合：记忆/资料/准则',
@@ -510,6 +521,31 @@ export function createTools(deps: ToolDeps) {
         })),
       );
 
+      // SCOM-01：原文按需回查（SeCom：摘要当 gist，原文当 detail；正文不进每轮注入）。
+      // 默认只给 rawId；withSource:true 才去读封存原文，一次最多 WITH_SOURCE_MAX_HITS 条。
+      let sourceBudget = input.withSource === true ? WITH_SOURCE_MAX_HITS : 0;
+      const readWithSource = (rawId: string): { source?: Record<string, unknown> } => {
+        if (input.withSource !== true) return {};
+        if (sourceBudget <= 0) {
+          return { source: { status: 'omitted', note: `一次最多附 ${WITH_SOURCE_MAX_HITS} 条原文；这条要看请缩小查询` } };
+        }
+        sourceBudget -= 1;
+        const record = deps.readVerbatim?.(rawId);
+        if (record === undefined) {
+          // 查不到就明说，不拿摘要 content 冒充原文。
+          return { source: { status: 'missing', note: '原文取不到（未封存成功／已被淘汰／旧记录）；不要拿摘要当原文' } };
+        }
+        return {
+          source: {
+            status: 'ok',
+            kind: record.kind,
+            chars: record.text.length,
+            truncated: record.text.endsWith(VERBATIM_TRUNCATED_MARK),
+            text: record.text,
+          },
+        };
+      };
+
       return JSON.stringify(
         {
           mode: rawMode,
@@ -557,6 +593,8 @@ export function createTools(deps: ToolDeps) {
                       ? { note: '未配置锚校验，无法确认原文是否还在' }
                       : {}),
                   },
+            // SCOM-01：封存原文的指针。有 rawId 就明说；withSource:true 才去读正文。
+            ...(hit.fact.rawId === undefined ? {} : { rawId: hit.fact.rawId, ...readWithSource(hit.fact.rawId) }),
           })),
         });
     },

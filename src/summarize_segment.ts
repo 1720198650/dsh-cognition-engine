@@ -2,6 +2,8 @@
 // 所有对外层作用域的引用都走 api（index.ts 里生成的依赖对象：普通绑定按值、let 用 getter/setter 保持活读写）。
 // 这里 api 用 any 是为了机械搬迁不改语义；逻辑改动请优先回到具名模块里做。
 
+import { verbatimIdOf } from './verbatim.ts';
+
 export interface SegmentCell {
   turnFrom: number;
   topic?: string;
@@ -66,13 +68,20 @@ export async function summarizeSegmentImpl(api: any, sessionId: string, cell: Se
     const content = api.renderSegment(digest, turnFrom, turnTo);
     const tags = ['segment', `turn-from:${turnFrom}`, `turn-to:${turnTo}`];
     if (cell.topic !== undefined) tags.push(`topic:${cell.topic}`);
+    // SCOM-01（SeCom，ICLR 2025）：摘要是 gist，原文是 detail。
+    // 摘要成功后把**送去摘要的那份转写**封进 VerbatimStore，并让这条段落记忆带 rawId。
+    // 顺序很关键：先算 rawId（文本的纯函数）→ ingest（失败就不封存，不留孤儿）→ seal(factId) 回链。
+    // 原文只在 `cognition_recall` 命中后 `withSource:true` 时取，不进每轮注入；旧段落不回填。
+    const sealSegmentVerbatim = typeof api.sealSegmentVerbatim === 'function';
+    const rawId = sealSegmentVerbatim ? verbatimIdOf(transcript) : undefined;
     try {
-      api.memory.ingest({
+      const fact = api.memory.ingest({
         content,
         subject: `段落:${cell.topic ?? '未分组'}`,
         tags,
         importance: 0.7,
         source: 'segment',
+        ...(rawId === undefined ? {} : { rawId }),
         // links 指回原始轮次（TierMem: linked to their raw sources）。
         // MemoryAnchor 只能放一个锚，所以 anchor 存起始轮（可被 checkAnchor 校验），
         // 范围另存在 tags 的 turn-from / turn-to 里。
@@ -83,6 +92,18 @@ export async function summarizeSegmentImpl(api: any, sessionId: string, cell: Se
         },
         ...(sessionId.length > 0 ? { scope: 'session' as const, sessionId } : {}),
       });
+      if (rawId !== undefined && typeof fact?.id === 'string') {
+        // 原文封存失败不能把已经入库的摘要变成「入库失败」——记忆是资产，原文是取证材料。
+        // 失败时只告警：记忆上的 rawId 会查不到原文（withSource 会明说 missing，不拿摘要冒充）。
+        try {
+          const sealedId = api.sealSegmentVerbatim({ text: transcript, sessionId, factId: fact.id });
+          if (typeof sealedId === 'string' && sealedId !== rawId) {
+            api.ctx.logger?.warn?.(`cognition-engine: 段落原文 id 不一致（预期 ${rawId}，实际 ${sealedId}）`);
+          }
+        } catch (error) {
+          api.ctx.logger?.warn?.(`cognition-engine: 段落原文封存失败 ${api.messageOf(error).slice(0, 200)}`);
+        }
+      }
       void api.stateStore.flush();
       // 只有成功入库才更新「上一段摘要」，失败的不接力（免得把没存下的东西当既定事实）。
       if (typeof api.lastSegmentSummaries?.set === 'function') api.lastSegmentSummaries.set(sessionId, content);

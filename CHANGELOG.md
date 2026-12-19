@@ -1,5 +1,15 @@
 # 更新报告
 
+## 未发布（main，2026-12-19）— SCOM-01 段落原文封存 + 按需回查
+
+- **SCOM-01 · 段落原文封存（SeCom，ICLR 2025）**（`src/verbatim.ts`、`src/summarize_segment.ts`、`src/index.ts`、`src/tools.ts`）
+  - 段落摘要成功入库时，把**送去摘要的那份原始转写**（`transcript`，已切片到 24000 字，与送模型同源）封进 `cognition-verbatim.jsonl`：新增 `VerbatimKind='segment'` 与 `VERBATIM_SEGMENT_TEXT_CAP=24000`（普通来源仍 4000）。记录带 `sessionId`、`factId`；`rawId = vrb-<sha256(trimmed transcript) 前 12 位>`（`verbatimIdOf` / `sealSegmentText`）。
+  - **顺序**：先算 `rawId` → `memory.ingest({ ..., rawId })` → 成功后 `seal({ ..., factId })`。调用失败 / 解析失败 / 入库失败都不封存（不留孤儿）；原文封存失败只告警，不把已入库的摘要改判失败（此时 rawId 查不到，回查侧明说 missing）。
+  - **`cognition_recall`**：命中带 `rawId` 的记忆（段落记忆 + 记住时封过原文的）默认只多一个 `rawId` 字段，**不附正文**；`withSource:true` 才按 rawId 读封存原文并附 `source: {status:'ok', kind, chars, truncated, text}`，一次最多 2 条（按排名）——其余命中明说 `omitted`；查不到明说 `missing`，不拿摘要 content 冒充。原文不进每轮注入，旧段落不回填；`render:true` / `fuse:true` 分支不走 `withSource`。
+  - `cognition_recall` schema 新增 `withSource: boolean`（+15 tokens）；为守住 1400 token 预算，`cognition_remember` 描述去掉「返回 id、hash、冲突候选。」（−10）、`cognition_recall` 描述去掉「（不过滤时间）」（−4）。合计 **1398 / 1400**。
+  - 测试 831 → **835**（`[80f]` 三条：成功封存/长段不截断/factId 回链、三类失败不留孤儿 + 封存失败不拖垮、工具默认/withSource/上限/缺失；`[152]` 一条接线：真注册 remember→recall 往返 + index 注入守卫）。`tsc --noEmit`、`npm run eval`（功能 16/16）、`npm run check:docs` 通过。README 的测试数 / index 行数（2,865）同步。
+  - **没验证的**：真实会话里还没有新的 `source=segment` 记忆（截至 12-19 上午仍只有 11-29 一条），所以「回查能不能帮回答得更好」没有实测；`withSource:true` 的真实输出体量（最多 2×24000 字）也没在真实会话里量过。**未改版本号、未发版、未部署**。
+
 ## v0.16.68（2026-12-18）— ACON-01 / POT-01 / 记忆仓库治理 / CTX-06b
 
 - **ACON-01 · 段落摘要提示词补强**（`src/segment.ts`）：`buildSegmentPrompt` 按 ACON（ICML 2026）官方历史压缩 prompt 补四条——保留错误/失败尝试及原因（防重复犯错）、「只看这份摘要就能无信息损失地接着干」验收句、artifacts 用可复用结构化格式、可选 `previousSummary`（≤4000 字）承接上一段摘要。**已接线**：`summarize_segment.ts` 在成功入库后把这一段摘要记进会话内存 Map（`lastSegmentSummaries`），同一会话下一段提示词自动带上它；调用失败不入库也不接力；进程重启后第一段没有上一段。解析（`parseSegmentDigest`）、渲染、存储、触发条件都不变；没传 `previousSummary` 时不多出那一节。

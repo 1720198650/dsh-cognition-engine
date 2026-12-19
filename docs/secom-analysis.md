@@ -4,6 +4,8 @@
 > 会议页：https://proceedings.iclr.cc/paper_files/paper/2025/hash/e56f394bbd4f0ec81393d767caa5a31b-Abstract-Conference.html
 > 全文：arXiv:2502.05589v2（https://arxiv.org/html/2502.05589v2 ，页面标题为 *On Memory Construction and Retrieval for Personalized Conversational Agents*，与会议页是同一篇；本机存了纯文本 `_work/secom/paper.txt`）。
 > 本轮**只读 + 落想法，没有改插件代码**。候选登记在 `docs/backlog.md` 第三十四节。
+>
+> **2026-12-19 更新：用户点了 SCOM-01 落地**（`verbatim.ts` 加 `kind='segment'`、`VERBATIM_SEGMENT_TEXT_CAP=24000`、`verbatimIdOf`、`sealSegmentText`；`summarize_segment.ts` 摘要成功后封存原文并挂 `rawId`、`factId` 回链；`cognition_recall` 默认只多给 `rawId`，`withSource:true` 才附原文、一次最多 2 条；`tools.ts` 加这个 schema 参数时压了两句旧描述以守住 1400 token 预算）。测试 831→**835** 全过、eval 16/16、schema **1398/1400**、docs 检查通过。**未发版、未部署到正在运行的桌面；真实会话里还没有新 `source=segment` 样本，效果未验证。** 下面「尚未改代码」的表述是 12-19 首次写分析时的状态。
 
 ---
 

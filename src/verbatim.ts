@@ -1,4 +1,4 @@
-﻿/**
+/**
  * src/verbatim.ts — 原文封存（MEM-19）
  *
  * ## 这个模块解决什么问题
@@ -63,8 +63,14 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-/** 原文的来源类型。 */
-export type VerbatimKind = 'user' | 'assistant' | 'tool' | 'manual';
+/**
+ * 原文的来源类型。
+ *
+ * `segment` = 段落原文（SCOM-01）：`summarize_segment` 摘要成功后把该段
+ * 原始转写（字符串逐字，与送模型的那份同源）封在这里，供 `cognition_recall`
+ * 按需回查。它比单条手工原文长，上限单独见 {@link VERBATIM_SEGMENT_TEXT_CAP}。
+ */
+export type VerbatimKind = 'user' | 'assistant' | 'tool' | 'manual' | 'segment';
 
 /** 一条封存的原文。 */
 export interface VerbatimRecord {
@@ -74,7 +80,7 @@ export interface VerbatimRecord {
   at: number;
   /** 来源类型 */
   kind: VerbatimKind;
-  /** 原文（已截断到 {@link VERBATIM_TEXT_CAP}） */
+  /** 原文（已截断到上限：普通来源 {@link VERBATIM_TEXT_CAP}，`segment` {@link VERBATIM_SEGMENT_TEXT_CAP}） */
   text: string;
   /** 原文完整内容的 sha256（截断前的，用于去重和校验） */
   hash: string;
@@ -86,8 +92,17 @@ export interface VerbatimRecord {
   turn?: number;
 }
 
-/** 单条原文上限（字）。超出截断并标记。 */
+/** 单条原文上限（字）。超出截断并标记。段落原文用 {@link VERBATIM_SEGMENT_TEXT_CAP}。 */
 export const VERBATIM_TEXT_CAP = 4000;
+
+/**
+ * 段落原文上限（字）。
+ *
+ * 段落转写送入模型前已经切片到 24000 字（`summarize_segment.ts`），
+ * 这里必须能完整装下同一份，否则回查拿到的「原文」其实又被截过一次。
+ * 24000 字约相当于 8k–12k token，只在 `withSource:true` 按需取时进上下文。
+ */
+export const VERBATIM_SEGMENT_TEXT_CAP = 24000;
 
 /** 最多留多少条。超出按最旧淘汰。 */
 export const VERBATIM_MAX_RECORDS = 500;
@@ -186,10 +201,11 @@ export class VerbatimStore {
       return existing;
     }
 
-    const truncated = raw.length > VERBATIM_TEXT_CAP;
-    const text = truncated ? raw.slice(0, VERBATIM_TEXT_CAP) + VERBATIM_TRUNCATED_MARK : raw;
+    const cap = input.kind === 'segment' ? VERBATIM_SEGMENT_TEXT_CAP : VERBATIM_TEXT_CAP;
+    const truncated = raw.length > cap;
+    const text = truncated ? raw.slice(0, cap) + VERBATIM_TRUNCATED_MARK : raw;
     const record: VerbatimRecord = {
-      id: `vrb-${fullHash.slice(0, 12)}`,
+      id: verbatimIdOf(raw),
       at: this.#now(),
       kind: input.kind,
       text,
@@ -241,6 +257,37 @@ export function hashOf(text: string): string {
 }
 
 /**
+ * SCOM-01：先算原文 id，再入库 / 再封存。
+ *
+ * 段落摘要要把 `rawId` 在 `memory.ingest` 时就挂到记忆上，而 `factId` 要等
+ * ingest 成功才知道。id 是文本的纯函数（trim 后 sha256 前 12 位，与 {@link VerbatimStore.seal}
+ * 同一算法），所以可以先算出来给 ingest，成功后再 `seal({ ..., factId })`；
+ * **入库失败就不封存**，不会留下没有记忆引用的孤儿原文。
+ */
+export function verbatimIdOf(text: string): string {
+  return `vrb-${hashOf(text.trim()).slice(0, 12)}`;
+}
+
+/**
+ * SCOM-01：封存一段段落原文（`kind: 'segment'`，上限 24000 字），返回 rawId。
+ *
+ * 放在这里而不是 index.ts 的内联闭包里，是为了能直接单测「kind / sessionId / factId 都落盘」。
+ * 失败（磁盘错）会抛出，由 `summarize_segment.ts` 记警告，不把已入库的摘要变成失败。
+ */
+export function sealSegmentText(
+  store: VerbatimStore,
+  input: { text: string; sessionId?: string; factId?: string },
+): string | undefined {
+  const record = store.seal({
+    text: input.text,
+    kind: 'segment',
+    ...(input.sessionId === undefined || input.sessionId.length === 0 ? {} : { sessionId: input.sessionId }),
+    ...(input.factId === undefined ? {} : { factId: input.factId }),
+  });
+  return record?.id;
+}
+
+/**
  * 渲染一段「原文引用」，给核对用。
  *
  * **关键约束（Personal Understanding）**：`no summary ever poses as the user's words`。
@@ -262,6 +309,7 @@ export function renderVerbatimCitation(
     assistant: '我上一段的输出',
     tool: '工具返回',
     manual: '手工录入',
+    segment: '对话段转写',
   };
   return `【原文·${kindLabel[record.kind]}】${text}`;
 }

@@ -38,8 +38,8 @@ else {
 }
 
 const indexLines = read('src/index.ts').split('\n').length;
-const lm = /单文件 ([\d,]+) 行（2026-12-17/.exec(readme);
-if (!lm) fail('README 已知限制缺「单文件 N 行（2026-12-17」');
+const lm = /单文件 ([\d,]+) 行（2026-12-19/.exec(readme);
+if (!lm) fail('README 已知限制缺「单文件 N 行（2026-12-19」');
 else if (Number(lm[1].replace(/,/g, '')) !== indexLines) fail(`index.ts 行数：README ${lm[1]}，实际 ${indexLines.toLocaleString('en-US')}`);
 else ok(`index.ts 行数 ${indexLines.toLocaleString('en-US')}`);
 

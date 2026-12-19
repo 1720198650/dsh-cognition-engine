@@ -29,6 +29,14 @@ export interface ToolDeps {
         kind: string;
         sessionId?: string;
     }) => string | undefined;
+    /**
+     * SCOM-01：按 `rawId` 读回封存的原文（`cognition_recall` 的 `withSource:true` 用）。
+     * 不传 = 只返回 rawId，不带原文正文。
+     */
+    readVerbatim?: (id: string) => {
+        text: string;
+        kind: string;
+    } | undefined;
     /** 登记知识缺口。 */
     gapRecorder?: (text: string, context?: string) => {
         id: string;
@@ -300,6 +308,10 @@ export declare function createTools(deps: ToolDeps): {
                 };
                 expand: {
                     type: string;
+                };
+                withSource: {
+                    type: string;
+                    description: string;
                 };
                 fuse: {
                     type: string;
