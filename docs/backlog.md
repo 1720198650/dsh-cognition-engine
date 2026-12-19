@@ -538,3 +538,17 @@
 | **POT-02** | 新建 skill 前对照交接卡：缺「验证判据 / 信息来源」不放行；给 Skill 加可选字段 | 同上 §The process、§Teach your bot how you think | B | 中 | 待做（依赖 POT-01；先查与资产验证闸门是否重叠） |
 | **POT-03** | 「哪些我还没告诉你」缺口提问生成（一次一个） | 同上 §Teach your bot how you think | C | 小 | 待做 |
 | **POT-04** | 跨源关联的唯一 ID 约定（客户 ID/邮箱/订单号…） | 同上 §Let your bots improve themselves | C | — | 仅文档口径（已有 memory id/anchor/sessionId） |
+
+## 三十四、SeCom：段级记忆 + 检索去噪（ICLR 2025；2026-12-19 读）
+
+> 来源：*SeCom: On Memory Construction and Retrieval for Personalized Conversational Agents*，ICLR 2025，arXiv:2502.05589v2。
+> 分析见 `docs/secom-analysis.md`。读的是 arXiv HTML 的 §1–§3、Table 1–5 数字、附录 A.1/A.2；没读完全部附录。
+> **本轮没有改代码。** 等级口径同本文开头：B=方向支撑、无直接数字；C=工程整理/止损；✗=不采纳。
+
+| id | 事项 | 依据 | 级 | 成本 | 状态 |
+|---|---|---|---|---|---|
+| **SCOM-01** | **段落原文封存 + 命中可回查**：`summarizeSegmentImpl` 摘要成功入库时，把本段原始转写（≤24000 字，与送模型同源）封进 `VerbatimStore`，把返回的 `rawId` 挂到这条 `source:'segment'` 的记忆；`cognition_recall` 命中 `段落:*` 时输出 rawId（或 hasSource 提示），模型需要核细节时可再取原文。原文不进每轮注入、不回填旧段落、不删摘要（摘要当 gist，原文当 detail） | SeCom §2：段级原文直接拼接、**bypassing summarization** 避免细节损失；§3 LOCOMO：SumMem 53.87 < Turn-Level(BM25) 65.58 < SeCom(BM25) 71.57（GPT4Score）。插件现状：段落记忆只有摘要，原始 `cell.texts` 摘要成功后释放；`verbatimStore` 只在 `cognition_remember` 封 model 写的 text，段落 ingest 不传 rawId | B | 中 | 待做（**建议先做**；与 MEM-19/MEM-10/LINK-05/RET-05 相关但不同：把已有 verbatim 基础设施接到段落摘要上） |
+| **SCOM-02** | **检索前模板去噪（确定性）**：BM25 打分只用去掉固定模板词（`场景：`/`错在：`/`错因：`/`[第 a–b 轮]`/`段落:` 前缀等）的文本，原 content 照存照显；带开/关对比开关。**不用 LLMLingua-2**（要 xlm-roberta-large 模型，违背零运行时依赖） | SeCom §2.3 + Table 2 的消融是 **LLMLingua-2**（compression rate 75%）：LOCOMO 去噪 69.33 vs 不去噪 59.87；规则剥模板词没有论文证据，不能照搬该增益 | C | 小 | 待做（先看 RetrievalEvalStore 是否有 ≥20 条已标注真实查询；无评测不改排序） |
+| **SCOM-03** | **LLM 零样本判话题边界（默认关）**：借 SeCom 图 6 的分段提示，用已配置的 llmProvider/llmModel 每 N 轮（或段满 8 条）做一次「继续/收段」二值判断，只在现有话题/20轮/任务/30分钟边界都没触发时用 | SeCom Table 4 零样本分段：DialSeg711 Pk 0.093/WD 0.103/F1 0.888；SuperDialSeg 0.277/0.289/0.758；TIAGE 0.363/0.401/0.596。但那是英文对话数据、GPT-4-0125；我们每次判断都要一次模型调用 | C | 中 | 暂缓（等 `cognition-segment-outcomes.jsonl` 有真实 ok 段落，人工看边界：漏切多才做） |
+| **SCOM-04** | **评估粒度用固定 token 预算**（方法）：比较「单轮 / 段摘要 / 段原文」时按相同 token 预算（如 4k/1k）量 recall@K 与最终成败，而不是各取 top-K 条 | SeCom Table 1 口径：LOCOMO 4k tokens ≈ 5 sessions/10 segments/55 turns；Long-MT-Bench+ 1k | — | — | 仅方法，不做功能 |
+| **SCOM-否** | 引入 LLMLingua-2 / xlm-roberta-large 做检索前去噪；把段摘要整体换成原文全量；反思式 rubric 迭代 | 需要额外模型或标注数据；原文全量撑大每轮注入预算；我们没有分段标注数据 | ✗ | — | 已否 |
