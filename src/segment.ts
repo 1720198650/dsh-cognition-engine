@@ -19,6 +19,13 @@
  *   ⑤ 验收句：只看这份摘要就能无信息损失地接着干
  *   ⑥ artifacts 用可复用的结构化格式记（路径=…；版本=…）
  *   ⑦ 可带上一段摘要（previousSummary）接力，别丢掉还没做完的事
+ *
+ * CMP-01 / CMP-05（2026-12-22，COMPASS, ACL 2026, arXiv:2510.08790）：
+ *   ⑧ 补 Context Manager 六段模板里我们缺的三段：
+ *      nextActions（Next Actions，2–4 步 + 成功判据）/ constraints（Critical Constraints & Corrections）
+ *      / toolHints（Tool Hints，可选）
+ *   ⑨ 硬约束：整份 ≤200–300 字、短 bullet、不复述原文
+ *      （Appendix B.2：「Keep the output compact (typically ≤ 200–300 tokens)」）
  */
 
 /**
@@ -42,6 +49,12 @@ export interface SegmentDigest {
   outcome: string;
   /** 还没决定 / 还没做完的事，逐字列出。 */
   unresolved: string[];
+  /** CMP-01（COMPASS Appendix B.2 的 Next Actions）：接下来 2–4 条具体动作，每条写清「做什么 → 怎么算成功」。 */
+  nextActions: string[];
+  /** CMP-01（Critical Constraints & Corrections）：决定性的约束 + 上次的纠偏，逐条列出。 */
+  constraints: string[];
+  /** CMP-01（Tool Hints，可选）：下一步该用哪个工具 / 哪份文件。 */
+  toolHints: string[];
 }
 
 export interface SegmentPromptInput {
@@ -92,6 +105,11 @@ export function buildSegmentPrompt(input: SegmentPromptInput): string {
     '7. 验收标准：**只看这份摘要，就能接着把活干完，不缺信息**。',
     '   关键 artifacts（文件路径、版本号、照片编号、命令或接口名）用可复用的固定结构记，',
     '   比如「路径=…；版本=…；编号=…」，不要散成一句话让人猜。',
+    '8. nextActions：**接下来 2–4 条具体动作**（每条写清：做什么 → 怎么算成功）。没有就给 []。',
+    '9. constraints：**决定性的约束与上次的纠偏**（用户定的规矩、格式要求、改稿的纠正）。没有就给 []。',
+    '10. toolHints（可选）：下一步该用哪个工具、哪份文件。没有就给 []。',
+    '',
+    '硬约束：整份摘要控制在 **200–300 字**以内；用短 bullet 分条；**不复述原文**（只概括，引用只引关键词）。',
     '',
     '另外：具体名词（人名/站名/文件名/编号）原样保留，不要写成「那个站」「某份文件」——',
     '这些词是以后检索的抓手，换成代称就找不回来了。',
@@ -105,7 +123,7 @@ export function buildSegmentPrompt(input: SegmentPromptInput): string {
         ]
       : []),
     '只输出一个 JSON 对象，不要解释、不要 markdown 代码块：',
-    '{"observation":"...","intent":"...","rationale":"...","outcome":"...","unresolved":["..."]}',
+    '{"observation":"...","intent":"...","rationale":"...","outcome":"...","unresolved":["..."],"nextActions":["..."],"constraints":["..."],"toolHints":["..."]}',
     '',
     '===== 对话正文开始 =====',
     input.transcript.slice(0, 24000),
@@ -118,6 +136,16 @@ export function buildSegmentPrompt(input: SegmentPromptInput): string {
 function pickString(obj: Record<string, unknown>, key: string): string {
   const value = obj[key];
   return typeof value === 'string' ? value.trim() : '';
+}
+
+/** 解析字符串数组字段：不是数组就给 []，里面非字符串的条目丢掉。 */
+function pickStringArray(obj: Record<string, unknown>, key: string): string[] {
+  const value = obj[key];
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
 }
 
 /**
@@ -148,20 +176,15 @@ export function parseSegmentDigest(raw: string): SegmentDigest | null {
   const observation = pickString(obj, 'observation');
   if (observation.length === 0) return null;
 
-  const unresolvedRaw = obj.unresolved;
-  const unresolved = Array.isArray(unresolvedRaw)
-    ? unresolvedRaw
-        .filter((item): item is string => typeof item === 'string')
-        .map((item) => item.trim())
-        .filter((item) => item.length > 0)
-    : [];
-
   return {
     observation,
     intent: pickString(obj, 'intent'),
     rationale: pickString(obj, 'rationale'),
     outcome: pickString(obj, 'outcome'),
-    unresolved,
+    unresolved: pickStringArray(obj, 'unresolved'),
+    nextActions: pickStringArray(obj, 'nextActions'),
+    constraints: pickStringArray(obj, 'constraints'),
+    toolHints: pickStringArray(obj, 'toolHints'),
   };
 }
 
@@ -172,6 +195,9 @@ export function renderSegment(digest: SegmentDigest, turnFrom: number, turnTo: n
   if (digest.rationale.length > 0) parts.push(`为什么：${digest.rationale}`);
   if (digest.outcome.length > 0) parts.push(`做到：${digest.outcome}`);
   if (digest.unresolved.length > 0) parts.push(`未决：${digest.unresolved.join('；')}`);
+  if (digest.constraints.length > 0) parts.push(`约束：${digest.constraints.join('；')}`);
+  if (digest.nextActions.length > 0) parts.push(`下一步：${digest.nextActions.join('；')}`);
+  if (digest.toolHints.length > 0) parts.push(`工具：${digest.toolHints.join('；')}`);
   return parts.join(' ｜ ');
 }
 

@@ -302,3 +302,16 @@ assistantBuffers.delete(sessionId);                          // turn/end 就清�
 AGM 三操作：**Expansion**（扩张）/ **Contraction**（收缩）/ **Revision**（修正，保证一致性）。
 
 我们的 `validFrom / validTo / supersedes / supersedeReason` 就是它的工程实现——所以双时态不是「我们拍脑袋发明的字段」，是对应 1985 年形式化理论的做法。
+
+
+---
+
+# 上下文只在段边界刷新（COMPASS Appendix D，2026-12-22）
+
+**依据**：COMPASS（ACL 2026 Long，arXiv:2510.08790）Appendix D 实测：把上下文刷新挪到「外层循环边界」（一个内层循环里重复同一份 brief 当稳定前缀）时，prompt cache 命中 **~41%**；每轮回写 plan 的 Iterative-Refinement 基线只有 **~9%**。
+
+这支撑我们的两件事：
+- S4 / CTX-06 的段边界（话题 / 20 轮 / 任务 / 30 分钟空档 / 压缩）不只是「什么时候摘要」的触发点，**也是上下文刷新的唯一边界**——段内不重写已经发出去的 brief。
+- CTX-02 的「动态段走 hidden note、不进 system prompt」同理：稳定前缀才保得住 cache。
+
+（数字是 Gemini 2.5 Pro 的，不是我们的预期。）

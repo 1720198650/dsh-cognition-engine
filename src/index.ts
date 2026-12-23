@@ -117,6 +117,8 @@ import { VerbatimStore, renderVerbatimCitation, sealSegmentText } from './verbat
 import { backupFileBeside, purgeJsonlBySession, redactJsonlFile, validateSessionId, verifyNoSecrets, verifySessionGone } from './purge.ts';
 import { LOG_SECRET_PATTERNS } from './purge.ts';
 import { buildSegmentPrompt, isTaskBoundary, parseSegmentDigest, renderSegment } from './segment.ts';
+import { newStrategicState, recordStrategicObservation, resetStrategicState, strategicArgsKey, strategicSignalOf } from './strategic_monitor.ts';
+import type { StrategicState } from './strategic_monitor.ts';
 import { pickEffort } from './effort.ts';
 import { READ_FAILURE_OP, unavailableLine } from './read_failure.ts';
 import { classifyToolCall, denialReason, isChatText, shouldBlock } from './tool_risk.ts';
@@ -316,6 +318,32 @@ export function apply(ctx: PluginContext, rawConfig?: unknown): (() => void) | u
    * 工具序列是「这类活怎么做的」最硬的证据，且不受文本写法影响。
    */
   const turnToolSeq = new Map<string, string[]>();
+  /**
+   * CMP-02（COMPASS 的 Meta-Thinker 规则版）战略监察状态。
+   * 按会话：tools/result 记「工具名 + 参数指纹 + 是否报错」；user/message 清零。
+   */
+  const strategicStates = new Map<string, StrategicState>();
+  const strategicStateOf = (sessionId: string): StrategicState => {
+    const hit = strategicStates.get(sessionId);
+    if (hit !== undefined) return hit;
+    const fresh = newStrategicState();
+    strategicStates.set(sessionId, fresh);
+    return fresh;
+  };
+  const recordStrategic = (sessionId: string, tool: string, args: unknown, isError: boolean): void => {
+    recordStrategicObservation(strategicStateOf(sessionId), { tool, argsKey: strategicArgsKey(args), isError });
+  };
+  const resetStrategic = (sessionId: string): void => {
+    const hit = strategicStates.get(sessionId);
+    if (hit !== undefined) resetStrategicState(hit);
+  };
+  const currentStrategicHint = (): string => {
+    if (lastSessionId === null) return '';
+    const hit = strategicStates.get(lastSessionId);
+    if (hit === undefined) return '';
+    const signal = strategicSignalOf(hit);
+    return signal === null ? '' : signal.text;
+  };
   /** 上一轮用户说的话（turn/end 时存）——applyFeedback 记轨迹用它，避免拿到上上轮。 */
   const lastTurnUserText = new Map<string, string>();
   const lastTurnToolSeq = new Map<string, string[]>();
@@ -1557,7 +1585,7 @@ installToolGate();
   installEventObservers({
     appendFileSync, config, createHash, ctx, dataDir, dirname, disposers, distillSourceNote,
     existsSync, indexSourceNow, isRuntimeContext, join, mkdirSync, onEvent, petLink, readFileSync,
-    sessionWatcher, signalFromToolResult, sources, statSync, toolSignals, writeFileSync,
+    recordStrategic, resetStrategic, sessionWatcher, signalFromToolResult, sources, statSync, toolSignals, writeFileSync,
   });
 
   if (petLink.enabled && petLink.broadcastEnabled) {
@@ -1633,7 +1661,8 @@ installToolGate();
       set wikiRef(value: typeof wikiRef) { wikiRef = value; },
       audit, buildCoreDigest, config, contextNotes, dualMatch, entityStore, episodeStore, extractEntityMentions,
       gaps, isChatText, library, memory, messageOf, playbook, READ_FAILURE_OP, recallEpisodesForWork,
-      renderEntityGroups, renderViolationNotice, shouldAggregateEntities, skills, stance, topics, unavailableLine, voice,
+      renderEntityGroups, renderViolationNotice, shouldAggregateEntities, skills, stance, strategicHint: currentStrategicHint,
+      topics, unavailableLine, voice,
     },
   )
 

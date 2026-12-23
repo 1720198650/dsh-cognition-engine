@@ -201,5 +201,38 @@ if (typeof api.onEvent !== 'function') {
         );
         if (typeof disposeAutoArchive === 'function') api.disposers.push(disposeAutoArchive as () => void);
       }
+      // ── CMP-02 战略监察（COMPASS 的 Meta-Thinker 规则版）──────────────
+      //
+      // 读 tools/result：记「工具名 + 参数指纹 + 是否报错」；user/message 时该会话清零。
+      // 判 loop / 连续失败 的纯函数在 src/strategic_monitor.ts；这里只做接线。
+      try {
+        const disposeStrategic = api.onEvent('tools/result', ((exec: unknown, result: unknown) => {
+          try {
+            const e = exec as { name?: unknown; agent?: { id?: unknown }; arguments?: unknown } | undefined;
+            const sid = typeof e?.agent?.id === 'string' ? e.agent.id : '';
+            const name = typeof e?.name === 'string' ? e.name : '';
+            if (sid.length === 0 || name.length === 0) return;
+            const isError = (result as { isError?: unknown } | undefined)?.isError === true;
+            api.recordStrategic(sid, name, e?.arguments, isError);
+          } catch {
+            /* 战略监察失败不影响工具结果 */
+          }
+        }) as (...args: never[]) => unknown);
+        if (typeof disposeStrategic === 'function') api.disposers.push(disposeStrategic as () => void);
+
+        const disposeStrategicReset = api.onEvent('session/event', ((session: unknown, event: unknown) => {
+          try {
+            const type = (event as { type?: unknown } | null | undefined)?.type;
+            if (type !== 'user/message') return;
+            const sid = (session as { id?: unknown } | null | undefined)?.id;
+            if (typeof sid === 'string' && sid.length > 0) api.resetStrategic(sid);
+          } catch {
+            /* ignore */
+          }
+        }) as (...args: never[]) => unknown);
+        if (typeof disposeStrategicReset === 'function') api.disposers.push(disposeStrategicReset as () => void);
+      } catch {
+        /* 没有 onEvent 能力时已在上面的分支处理过 */
+      }
   }
 }

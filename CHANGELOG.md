@@ -1,6 +1,6 @@
 # 更新报告
 
-## 未发布（main，2026-12-19）— SCOM-01 段落原文封存 + 按需回查
+## v0.16.69（2026-12-24）— DSH 0.4.0-alpha.1 兼容 + SCOM-01 + CMP-01~05
 
 - **SCOM-01 · 段落原文封存（SeCom，ICLR 2025）**（`src/verbatim.ts`、`src/summarize_segment.ts`、`src/index.ts`、`src/tools.ts`）
   - 段落摘要成功入库时，把**送去摘要的那份原始转写**（`transcript`，已切片到 24000 字，与送模型同源）封进 `cognition-verbatim.jsonl`：新增 `VerbatimKind='segment'` 与 `VERBATIM_SEGMENT_TEXT_CAP=24000`（普通来源仍 4000）。记录带 `sessionId`、`factId`；`rawId = vrb-<sha256(trimmed transcript) 前 12 位>`（`verbatimIdOf` / `sealSegmentText`）。
@@ -8,7 +8,12 @@
   - **`cognition_recall`**：命中带 `rawId` 的记忆（段落记忆 + 记住时封过原文的）默认只多一个 `rawId` 字段，**不附正文**；`withSource:true` 才按 rawId 读封存原文并附 `source: {status:'ok', kind, chars, truncated, text}`，一次最多 2 条（按排名）——其余命中明说 `omitted`；查不到明说 `missing`，不拿摘要 content 冒充。原文不进每轮注入，旧段落不回填；`render:true` / `fuse:true` 分支不走 `withSource`。
   - `cognition_recall` schema 新增 `withSource: boolean`（+15 tokens）；为守住 1400 token 预算，`cognition_remember` 描述去掉「返回 id、hash、冲突候选。」（−10）、`cognition_recall` 描述去掉「（不过滤时间）」（−4）。合计 **1398 / 1400**。
   - 测试 831 → **835**（`[80f]` 三条：成功封存/长段不截断/factId 回链、三类失败不留孤儿 + 封存失败不拖垮、工具默认/withSource/上限/缺失；`[152]` 一条接线：真注册 remember→recall 往返 + index 注入守卫）。`tsc --noEmit`、`npm run eval`（功能 16/16）、`npm run check:docs` 通过。README 的测试数 / index 行数（2,865）同步。
-  - **没验证的**：真实会话里还没有新的 `source=segment` 记忆（截至 12-19 上午仍只有 11-29 一条），所以「回查能不能帮回答得更好」没有实测；`withSource:true` 的真实输出体量（最多 2×24000 字）也没在真实会话里量过。**未改版本号、未发版、未部署**。
+  - **没验证的**：真实会话里还没有新的 `source=segment` 记忆（截至 12-19 上午仍只有 11-29 一条），所以「回查能不能帮回答得更好」没有实测；`withSource:true` 的真实输出体量（最多 2×24000 字）也没在真实会话里量过。（随本次 v0.16.69 发出）
+
+- **CMP-01 / CMP-05 · 段落摘要补 COMPASS 六段 + 硬约束**（COMPASS, ACL 2026；“`src/segment.ts`”）：`SegmentDigest` 加 `nextActions` / `constraints` / `toolHints` 三个 `string[]`；`buildSegmentPrompt` 第 8–10 条；`parseSegmentDigest` 缺省 `[]`；`renderSegment` 输出「约束：」「下一步：」「工具：」。prompt 加硬约束：整份 200–300 字、短 bullet、不复述原文。5 条单测。
+- **CMP-02 · 规则版战略监察**（新增 `src/strategic_monitor.ts` + `event_observers.ts` / `index.ts` / `render_injected_context.ts`）：`tools/result` 记（工具名 + 参数指纹 + isError），`user/message` 清零；同工具同参 ≥3 → 【战略提醒·换法】；连续 isError ≥3 → 【战略提醒·先核对】；走 dynamicText。**只做 loop / failure 两条，收尾没做**（无可靠规则信号）。5 条单测。
+- **CMP-03 / CMP-04 · 文档**：`docs/compass-metrics.md`（PAR/PVR/CA/ERC + Appendix B.1 judge 模板）、`docs/DESIGN-RATIONALE.md` 加 COMPASS Appendix D（段边界刷新 → cache 41% vs 9%）、`docs/compass-analysis.md` 读后分析、backlog §35。
+- **DSH 0.4.0-alpha.1 兼容**：`engines.dsh` `>=0.2.1-rc.2 <0.4.0-0` → `>=0.2.1-rc.2 <0.5.0-0`（唯一改动；逐条核过 v0.3.0-rc.2 → v0.4.0-alpha.1 的 upgrade guide，未用到被改的 surface）。测试 843（+8）。
 
 ## v0.16.68（2026-12-18）— ACON-01 / POT-01 / 记忆仓库治理 / CTX-06b
 

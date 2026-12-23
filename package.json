@@ -1,6 +1,6 @@
 {
   "name": "dsh-cognition-engine",
-  "version": "0.16.68",
+  "version": "0.16.69",
   "type": "module",
   "description": "DSH cognition engine: bitemporal memory, reviewed playbook, source ledger, dialectical reflection and long-horizon tasks",
   "license": "MIT",
@@ -21,7 +21,7 @@
   ],
   "engines": {
     "node": ">=22",
-    "dsh": ">=0.2.1-rc.2 <0.4.0-0"
+    "dsh": ">=0.2.1-rc.2 <0.5.0-0"
   },
   "main": "lib/index.js",
   "exports": {

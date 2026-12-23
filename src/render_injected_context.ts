@@ -377,7 +377,15 @@ export function renderInjectedContextImpl(api: any): {
           episodesHint = '';
         }
       }
-      const playbookAndDynamic = withAssumptions(entityBlock + withWiki + sourceHint + pragmaticHint + skillHint + noteText + episodesHint);
+      // CMP-02：战略监察提示（规则版，命中才非空）——只走动态段，不进 system prompt。
+      let strategicHint = '';
+      try {
+        strategicHint = typeof api.strategicHint === 'function' ? api.strategicHint() : '';
+        if (strategicHint.length > 0) strategicHint = `\n\n${strategicHint}`;
+      } catch {
+        strategicHint = '';
+      }
+      const playbookAndDynamic = withAssumptions(entityBlock + withWiki + sourceHint + pragmaticHint + skillHint + noteText + episodesHint + strategicHint);
       const stableOnly = withStance(withGaps(fallback));
       const emittedIds = [...ruleIds];
       return finish({

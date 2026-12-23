@@ -19,6 +19,13 @@
  *   ⑤ 验收句：只看这份摘要就能无信息损失地接着干
  *   ⑥ artifacts 用可复用的结构化格式记（路径=…；版本=…）
  *   ⑦ 可带上一段摘要（previousSummary）接力，别丢掉还没做完的事
+ *
+ * CMP-01 / CMP-05（2026-12-22，COMPASS, ACL 2026, arXiv:2510.08790）：
+ *   ⑧ 补 Context Manager 六段模板里我们缺的三段：
+ *      nextActions（Next Actions，2–4 步 + 成功判据）/ constraints（Critical Constraints & Corrections）
+ *      / toolHints（Tool Hints，可选）
+ *   ⑨ 硬约束：整份 ≤200–300 字、短 bullet、不复述原文
+ *      （Appendix B.2：「Keep the output compact (typically ≤ 200–300 tokens)」）
  */
 /**
  * 一段对话的摘要。
@@ -41,6 +48,12 @@ export interface SegmentDigest {
     outcome: string;
     /** 还没决定 / 还没做完的事，逐字列出。 */
     unresolved: string[];
+    /** CMP-01（COMPASS Appendix B.2 的 Next Actions）：接下来 2–4 条具体动作，每条写清「做什么 → 怎么算成功」。 */
+    nextActions: string[];
+    /** CMP-01（Critical Constraints & Corrections）：决定性的约束 + 上次的纠偏，逐条列出。 */
+    constraints: string[];
+    /** CMP-01（Tool Hints，可选）：下一步该用哪个工具 / 哪份文件。 */
+    toolHints: string[];
 }
 export interface SegmentPromptInput {
     /** 这一段覆盖的轮次范围。 */

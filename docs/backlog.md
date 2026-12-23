@@ -552,3 +552,17 @@
 | **SCOM-03** | **LLM 零样本判话题边界（默认关）**：借 SeCom 图 6 的分段提示，用已配置的 llmProvider/llmModel 每 N 轮（或段满 8 条）做一次「继续/收段」二值判断，只在现有话题/20轮/任务/30分钟边界都没触发时用 | SeCom Table 4 零样本分段：DialSeg711 Pk 0.093/WD 0.103/F1 0.888；SuperDialSeg 0.277/0.289/0.758；TIAGE 0.363/0.401/0.596。但那是英文对话数据、GPT-4-0125；我们每次判断都要一次模型调用 | C | 中 | 暂缓（等 `cognition-segment-outcomes.jsonl` 有真实 ok 段落，人工看边界：漏切多才做） |
 | **SCOM-04** | **评估粒度用固定 token 预算**（方法）：比较「单轮 / 段摘要 / 段原文」时按相同 token 预算（如 4k/1k）量 recall@K 与最终成败，而不是各取 top-K 条 | SeCom Table 1 口径：LOCOMO 4k tokens ≈ 5 sessions/10 segments/55 turns；Long-MT-Bench+ 1k | — | — | 仅方法，不做功能 |
 | **SCOM-否** | 引入 LLMLingua-2 / xlm-roberta-large 做检索前去噪；把段摘要整体换成原文全量；反思式 rubric 迭代 | 需要额外模型或标注数据；原文全量撑大每轮注入预算；我们没有分段标注数据 | ✗ | — | 已否 |
+
+## 三十五、COMPASS：三件套上下文管理（ACL 2026 Long；2026-12-22 读）
+
+> 来源：*COMPASS: Enhancing Agent Long-Horizon Reasoning with Evolving Context*，ACL 2026 Long, pp. 3360–3380，doi 10.18653/v1/2026.acl-long.152，arXiv:2510.08790。
+> 分析见 `docs/compass-analysis.md`（21 页全文读完）。**本轮没有改代码。** 等级口径同本文开头：B=方向支撑、C=工程整理；✗=不采纳。
+
+| id | 事项 | 依据 | 级 | 成本 | 状态 |
+|---|---|---|---|---|---|
+| **CMP-01** | `SegmentDigest` 补 3 段：**Next Actions**（2–4 步 + 成功判据）、**Critical Constraints & Corrections**、**Tool Hints**（可选） | Appendix B.2 Context Manager 六段模板（我们已有 observation/intent/rationale/outcome/unresolved） | B | 小 | ✅ **已完成（2026-12-22）**：`SegmentDigest` 加 `nextActions` / `constraints` / `toolHints`；prompt 第 8–10 条；parse 缺省 []；render 输出；5 条单测 |
+| **CMP-02** | 规则版「战略监察」：轨迹级查 同工具同参重复 N 次 / 连续失败 → 注入一句（换法 / verify / 收尾）；判例见 Table 1（Persist · Pivot · Verify · Terminate） | Table 1；Table 3 去 Meta-Thinker 35.4→15.2、Strategy Adequacy 0.69→0.55 | B | 中 | ✅ **已完成（2026-12-22）**：新增 `src/strategic_monitor.ts`；event_observers 挂 tools/result（工具名+参数指纹+isError）+ user/message 清零；render_injected_context 加【战略提醒·换法】/【战略提醒·先核对】；5 条单测。**只做 loop / failure 两条；「收尾」没可靠规则信号，没做** |
+| **CMP-03** | 借 PAR / PVR / CA / ERC 四战略指标 + LLM-as-Judge 模板 作评测 | §2.4、Appendix B.1 | C | 中 | ✅ **已完成（2026-12-22，文档）**：`docs/compass-metrics.md` 四指标定义 + Appendix B.1 judge 模板（只作模板，不接代码） |
+| **CMP-04** | 记设计依据：上下文只在段边界刷新 → 稳定前缀（cache hit ~41% vs ~9%） | Appendix D | B | — | ✅ **已完成（2026-12-22，文档）**：记进 `docs/DESIGN-RATIONALE.md`（段边界=刷新边界；cache 41% vs 9%） |
+| **CMP-05** | 段摘要 prompt 加硬约束：≤200–300 tokens、bullet、不复述原文 | Appendix B.2 | C | 小 | ✅ **已完成（2026-12-22）**：`buildSegmentPrompt` 加「硬约束：整份 200–300 字、短 bullet、不复述原文」 |
+| **CMP-否** | 三代理流水线 / COMPASS-TTS 并行采样 / Context-12B 训练 | 插件不是宿主循环；无并行采样预算、无 GPU 训练 | ✗ | — | 已否 |

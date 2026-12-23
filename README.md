@@ -30,7 +30,7 @@
 
 | 项 | 数量 |
 |---|---|
-| TypeScript 模块 | **139 个**（137 个运行时 + test.ts/eval.ts；零运行时依赖、零数据库） |
+| TypeScript 模块 | **140 个**（138 个运行时 + test.ts/eval.ts；零运行时依赖、零数据库） |
 | HTTP 路由 | **191 个**（2026-12-14 实测注册成功数） |
 | 面板页 | **10 组 / 11 页**（单入口主从布局） |
 | 内置工具 | **11 个**（记忆 / 召回 / 反思 / 技能 / 澄清 / 资料 / 网页…） |
@@ -648,7 +648,7 @@ You are a coding agent powered by the workbuddy/deepseek-v4.1-flash model.
 
 **刻意不做的事**（避免和其他插件打架）：不修改全局 patch、不覆写系统提示、不接管 `tools/post-execute`、不声明 `peerDependencies`（避免 pnpm 的 `ERESOLVE`）。
 
-**已验证环境**：DSH **0.3.0-rc.2**（desktop profile）+ Node **22.23.2** + Windows（2026-12-18 发版 v0.16.68）。`npm test` **835** 条通过、`tsc --noEmit`、`npm run eval`、`npm ci --ignore-scripts`、`npm run e2e:host`（真宿主 headless 两轮 + 工具调用 + 快照/id 唯一性断言）均通过。Linux/macOS 与旧宿主本轮**未验证**。
+**已验证环境**：DSH **0.4.0-alpha.1**（desktop profile）+ Node **22.23.2** + Windows（2026-12-24 发版 v0.16.69）。`npm test` **843** 条通过、`tsc --noEmit`、`npm run eval`、`npm ci --ignore-scripts`、`npm run e2e:host`（真宿主 headless 两轮 + 工具调用 + 快照/id 唯一性断言）均通过。Linux/macOS 与旧宿主本轮**未验证**。
 
 **运行时依赖：0。** `lib/*.js` 的 import 全部是 `node:*`（path / fs / crypto / os / url）。
 
@@ -666,7 +666,7 @@ You are a coding agent powered by the workbuddy/deepseek-v4.1-flash model.
 | **上锁是共享口令** | 不是账号体系；口令泄露即失效。 | 不要把口令发给别人 |
 | **场合判定只记录** | 0.12.0 只攒样本，不改注入行为；阈值抄自 Rasa（英文意图分类），中文分布未验证。 | 人机味还在，等样本够了再调 |
 | **上锁不是加密** | `lockToken` 只是 HTTP 层的共享口令（`x-cognition-token`）；本地数据是明文，能读同一文件的同机进程仍可读。 | 不要把上锁当数据加密 |
-| **`index.ts` 仍偏大** | 单文件 2,865 行（2026-12-19，原 11,525）：路由 → `routes.ts`（5,313 行）、轮次跟踪 → `turn_tracking.ts`、注入渲染 → `render_injected_context.ts`、配置/类型 → `plugin_config.ts`、事件接线 → `event_observers.ts` / `event_hooks.ts`，另有 35 个函数模块（pet/研究/导入/反馈等）。`index.ts` 只剩装配与宿主接线。 | 维护成本：拆出的模块通过机械生成的 api 对象取外层绑定（`api: any`），类型约束弱于原闭包；逻辑改动优先改具名模块，别加回 `index.ts` |
+| **`index.ts` 仍偏大** | 单文件 2,894 行（2026-12-19，原 11,525）：路由 → `routes.ts`（5,313 行）、轮次跟踪 → `turn_tracking.ts`、注入渲染 → `render_injected_context.ts`、配置/类型 → `plugin_config.ts`、事件接线 → `event_observers.ts` / `event_hooks.ts`，另有 35 个函数模块（pet/研究/导入/反馈等）。`index.ts` 只剩装配与宿主接线。 | 维护成本：拆出的模块通过机械生成的 api 对象取外层绑定（`api: any`），类型约束弱于原闭包；逻辑改动优先改具名模块，别加回 `index.ts` |
 | **语感只能读 B 站** | 知乎/贴吧对匿名访问返回 403，**不做绕过**（2026-11-19 实测）。 | 语感样本来源单一 |
 | **语感样本少了没用** | 5 条样本被「同视频去重 + 长度 + 脏话」筛到只剩 1 条可注入；一句样本、120 字预算，对说话方式影响很小。 | 要真起作用得从多个不同类型的视频取样 |
 | **沉积层默认关** | 四维（retention/caution/openness/attachment）与五分类是自造概念，检索不到同构工作（`docs/audit-evidence.md` 判为弱支撑）。 | 关掉只停写新事件，已有哈希链不删 |
@@ -772,7 +772,7 @@ plugin_manager remove_bundle target=dsh-cognition-engine
 
 ---
 
-### 139 个模块分别在干什么
+### 140 个模块分别在干什么
 
 按数据流分层。每层给出**模块 → 职责 → 它依据什么**。完整引用见 [docs/references.md](docs/references.md)。
 
@@ -947,7 +947,7 @@ plugin_manager remove_bundle target=dsh-cognition-engine
 ```sh
 npm install
 npm run build      # tsc → lib/
-npm test           # 835 项单元测试
+npm test           # 843 项单元测试
 npm run eval       # 评测用例 + token 预算门禁
 npm run e2e:host   # 真宿主多轮 E2E（本机 DSH 安装 + 临时 DSH_HOME + 本机 mock 模型，不碰真实数据）
 npm run check:docs # README 防漂移：规模数字（模块/行数/路由/工具/测试数）+ 本地链接 + 关键能力覆盖
@@ -957,7 +957,7 @@ npm run check:docs # README 防漂移：规模数字（模块/行数/路由/工�
 
 ### 质量门禁
 
-- 单元测试 **835 / 835**（含宿主契约、路由鉴权、POST JSON 协议、SSRF 钉 IP、事件接线、已提交注入快照）
+- 单元测试 **843 / 843**（含宿主契约、路由鉴权、POST JSON 协议、SSRF 钉 IP、事件接线、已提交注入快照）
 - 真宿主 E2E：`npm run e2e:host`（两轮 + 工具调用 + 快照/id 唯一性断言）
 - TypeScript 全严格模式：`strict` + `noUncheckedIndexedAccess` + `noUnusedLocals` + `noUnusedParameters` + `verbatimModuleSyntax` + `erasableSyntaxOnly`
 - 工具 schema 固定开销与单次调用输出上限在 `npm run eval` 里卡
