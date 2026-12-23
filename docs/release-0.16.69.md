@@ -62,3 +62,8 @@
 - **重启前无法确认 0.4.0-alpha.1 上真的跑起来**：deploy 后 `cordis_inspect Tool.listTools` 里还没有 cognition 工具（进程没重启）。需要用户重启后复测（10 工具、面板、`cognition_recall`）。
 - 只在 Windows + Node 22.23.2 + DSH 0.4.0-alpha.1 上验证；旧宿主（0.2.x/0.3.x）未重跑。
 - 上一版 0.16.68 之前未在 0.4.0-alpha.1 上跑过（当时 0.3.0-rc.2）。
+
+## 传播复核 + git
+
+- 16:32 UTC（00:32 CST）registry `dist-tags.latest` = **0.16.69**；再发一次报 E409 `Cannot publish over previously staged version "0.16.69"`（版本已占据）。
+- `git push origin main` → 成功，`origin/main` = `b223ede`（release commit）。
