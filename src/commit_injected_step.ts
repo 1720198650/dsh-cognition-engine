@@ -3,6 +3,35 @@
 // 这里 api 用 any 是为了机械搬迁不改语义；逻辑改动请优先回到具名模块里做。
 
 
+/** 从磁盘恢复最近一次已提交的注入快照（重启后使用）。坏文件/缺失 → null。 */
+export function loadCommittedInjection(api: any): any | null {
+  try {
+    const file = api.join(api.dataDir(), 'cognition-last-injection.json');
+    if (!api.existsSync(file)) return null;
+    const parsed = JSON.parse(api.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
+    if (parsed === null || typeof parsed !== 'object') return null;
+    if (typeof parsed['turn'] !== 'number' || !Number.isFinite(parsed['turn']) || parsed['turn'] <= 0) return null;
+    if (typeof parsed['at'] !== 'number' || !Number.isFinite(parsed['at'])) return null;
+    if (typeof parsed['combined'] !== 'string' || typeof parsed['systemText'] !== 'string' || typeof parsed['noteText'] !== 'string') return null;
+    if (!Array.isArray(parsed['ruleIds'])) return null;
+    const source = parsed['source'];
+    if (source !== 'playbook' && source !== 'digest' && source !== 'none') return null;
+    return {
+      agentId: typeof parsed['agentId'] === 'string' ? parsed['agentId'] : '',
+      turn: parsed['turn'],
+      at: parsed['at'],
+      source,
+      ruleIds: (parsed['ruleIds'] as unknown[]).map(String),
+      systemText: parsed['systemText'],
+      noteText: parsed['noteText'],
+      combined: parsed['combined'],
+      restored: true,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function commitInjectedStepImpl(api: any, agentId: string, turn: number): void {
 {
     if (!Number.isFinite(turn) || turn <= 0) return;
@@ -28,7 +57,7 @@ export function commitInjectedStepImpl(api: any, agentId: string, turn: number):
     }
     api.lastInjectedByAgent.set(agentId, { turn, ruleIds: [...before.ruleIds], chars: before.chars });
     const combined = [before.text, api.stagedDynamicContext].filter((part) => part.length > 0).join('\n\n');
-    api.lastCommittedInjection = {
+    const snapshot = {
       agentId,
       turn,
       at: Date.now(),
@@ -38,6 +67,17 @@ export function commitInjectedStepImpl(api: any, agentId: string, turn: number):
       noteText: api.stagedDynamicContext,
       combined,
     };
+    api.lastCommittedInjection = snapshot;
+    // 跨重启保留“最近一次已提交的注入快照”：面板显示的是上次真实提交，
+    // 不会因为重启后内存为空就误报“尚未提交 / 0 字”。写盘失败不影响本轮注入。
+    try {
+      const file = api.join(api.dataDir(), 'cognition-last-injection.json');
+      const temp = `${file}.tmp`;
+      api.writeFileSync(temp, JSON.stringify({ version: 1, ...snapshot }), 'utf8');
+      api.renameSync(temp, file);
+    } catch {
+      /* 快照持久化失败不影响本轮注入 */
+    }
     try {
       api.turnTracker.setCurrentInjection(agentId, turn, before.ruleIds, before.chars);
     } catch {

@@ -15,7 +15,7 @@
 
 // ⚠️ 构建标记：用于肉眼确认「面板加载的是哪一版 client.js」。
 // 调试用——每次 build 后这个时间戳会变，面板上能看到就说明是这一版。
-const CLIENT_BUILD = "2026-12-24 00:45";
+const CLIENT_BUILD = "2026-12-25 22:12";
 
 // U1b 无障碍（frontend-design 底线）：focus-visible 焦点环 + prefers-reduced-motion。
 // 伪类/媒体查询内联 style 写不了，注入一次 <style>；用 .cog-ui 作用域，避免影响宿主 UI。
@@ -287,7 +287,8 @@ function createNextPanel(ctx) {
     const [skillHits, setSkillHits] = React.useState(null);
     const [skillQ, setSkillQ] = React.useState('');
     const [skillErr2, setSkillErr2] = React.useState(null);
-    const [roamMsgs, setRoamMsgs] = React.useState(null);
+    const [roamData, setRoamData] = React.useState(null);
+    const [roamErr, setRoamErr] = React.useState('');
     const [sa, setSa] = React.useState(null);
     const [saErr, setSaErr] = React.useState(null);
     const [deskCfg, setDeskCfg] = React.useState(null);
@@ -337,10 +338,21 @@ function createNextPanel(ctx) {
     React.useEffect(() => {
       if (tab !== 'roam') return () => {};
       let alive = true;
-      fetchT('/cognition-engine/pet-chat', { cache: 'no-store' })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d) => { if (alive) setRoamMsgs(Array.isArray(d && d.messages) ? d.messages : []); })
-        .catch(() => { if (alive) setRoamMsgs([]); });
+      const getRoam = (path) => fetchT(path, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      Promise.all([
+        getRoam('/cognition-engine/correction/list?limit=200'),
+        getRoam('/cognition-engine/learn/list'),
+        getRoam('/cognition-engine/success-traces?limit=50'),
+        getRoam('/cognition-engine/dreaming'),
+        getRoam('/cognition-engine/gaps'),
+        getRoam('/cognition-engine/proactive'),
+        getRoam('/cognition-engine/events?omitUsage=true&limit=5000'),
+        getRoam('/cognition-engine/retrieval/log?limit=30'),
+      ]).then((arr) => {
+        if (!alive) return;
+        setRoamData({ corr: arr[0], learn: arr[1], traces: arr[2], dream: arr[3], gaps: arr[4], proactive: arr[5], events: arr[6], recall: arr[7] });
+        setRoamErr('');
+      }).catch((e) => { if (alive) setRoamErr(String((e && e.message) || e)); });
       fetchT('/cognition-engine/pet-window/config/read', { cache: 'no-store' })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => { if (alive && d) setDeskCfg((d && d.config) || {}); })
@@ -427,7 +439,7 @@ function createNextPanel(ctx) {
     const sysLen = committed && typeof inj.systemText === 'string' ? inj.systemText.length : 0;
     const committedAt = committed && typeof inj.at === 'number' ? new Date(inj.at) : null;
     const committedAtText = committedAt ? (committedAt.toTimeString().slice(0, 8)) : '';
-    const committedText = committed ? ('已提交快照 · 第 ' + String(inj.turn) + ' 轮' + (committedAtText ? ' · ' + committedAtText : '')) : '尚未提交';
+    const committedText = committed ? ((inj && inj.restored ? '上次已提交快照（重启前）' : '已提交快照') + ' · 第 ' + String(inj.turn) + ' 轮' + (committedAtText ? ' · ' + committedAtText : '')) : '尚未提交';
 
     // ---- 招牌：注入带（Overview）—— 只放「本轮真的注入了什么」；库存单列，别混 ----
     const stat = (name, n) => h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
@@ -441,7 +453,7 @@ function createNextPanel(ctx) {
       h('div', { style: { flex: '1 1 auto', background: 'color-mix(in srgb, ' + C.brand + ' 22%, transparent)' } }));
     const ribbon = h('div', { style: { display: 'flex', flexDirection: 'column', gap: SP.sm } },
       h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: SP.sm } },
-        h('div', { style: { fontSize: TY.md, fontWeight: 600, color: C.label } }, '本轮注入'),
+        h('div', { style: { fontSize: TY.md, fontWeight: 600, color: C.label } }, committed && inj && inj.restored ? '最近一次注入（重启前）' : '本轮注入'),
         h('div', { style: { fontSize: TY.xs, color: C.label2 } }, err ? ('读取失败：' + String(err).slice(0, 36)) : committedText)),
       h('div', { style: { display: 'flex', alignItems: 'stretch', gap: SP.lg } },
         stat('合计字数', chars), vsep,
@@ -478,7 +490,7 @@ function createNextPanel(ctx) {
       Card(ribbon),
       detailBlocks ? Card(h('div', null, detailBlocks)) : null,
       h('div', { style: { fontSize: TY.xs, color: C.label2, lineHeight: '18px' } },
-        '一眼看到这一轮往上下文塞了多少、稳定段/动态段各占多少；库存单独列、不冒充注入。数字来自最近一次「已提交」的注入快照（不是现渲染），尚未提交时显示 —。点「看全部」才展开稳定段/动态段。'));
+        '一眼看到这一轮往上下文塞了多少、稳定段/动态段各占多少；库存单独列、不冒充注入。数字来自最近一次「已提交」的注入快照（不是现渲染），尚未提交时显示 —。重启后先显示上次已提交快照（会标明「重启前」），新轮次提交后自动更新。点「看全部」才展开稳定段/动态段。'));
 
 
     const curGroup = GROUPS.find((gg) => gg[1].some((mm) => mm[0] === tab)) || GROUPS[0];
@@ -766,19 +778,6 @@ function createNextPanel(ctx) {
       h('div', { style: { display: 'flex', flexDirection: 'column', gap: 0, maxWidth: 860 } }, modelCard, ruleCard, dataCard, lockCard),
       dangerCard);
 
-    // ── 漫游页（宠物对话，只读；读 /pet-chat）──
-    const roamList = Array.isArray(roamMsgs) ? roamMsgs : [];
-    const bubble = (m, i) => {
-      const mine = m && m.role === 'user';
-      return h('div', { key: 'm' + i, style: { display: 'flex', justifyContent: mine ? 'flex-end' : 'flex-start', marginBottom: 6 } },
-        h('div', {
-          style: { maxWidth: '78%', padding: '7px 11px', borderRadius: 10, fontSize: TY.sm, lineHeight: '18px',
-            whiteSpace: 'pre-wrap', wordBreak: 'break-word', border: '1px solid ' + C.border1,
-            background: mine ? C.brand : C.layer2, color: mine ? C.onBrand : C.label },
-        }, String((m && m.text) || '')));
-    };
-    const reloadRoam = () => { fetchT('/cognition-engine/pet-chat', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((d) => { if (d) setRoamMsgs(Array.isArray(d.messages) ? d.messages : []); setTimeout(() => { const b = document.getElementById('roam-box'); if (b) b.scrollTop = b.scrollHeight; }, 60); }).catch(() => {}); };
-    const sendRoam = () => { const el = document.getElementById('roam-input'); const t = el ? el.value.trim() : ''; if (!t) return; postAction('/cognition-engine/pet-chat/send?text=' + encodeURIComponent(t)); if (el) el.value = ''; setTimeout(reloadRoam, 800); };
     /**
      * 桌面悬浮窗控制。
      *
@@ -816,16 +815,130 @@ function createNextPanel(ctx) {
         [0.5, 0.7, 0.85, 1].map((v) => h('span', { key: 'bub-' + v },
           miniBtn(Math.round(v * 100) + '%', () => patchDesk({ bubbleAlpha: v }),
             Math.abs((typeof deskCfgV.bubbleAlpha === 'number' ? deskCfgV.bubbleAlpha : 1) - v) < 0.01)))));
+    // ── 漫游页 = 认知引擎「群聊」（各模块一个头像，按时间混排；只读）──
+    // 2026-12-25 用户：反思 + 学到的规则/成功样本/梦/未解/规则史/最近想起 全放上来，群聊方式。
+    const SENDERS = {
+      refl: { name: '反思', icon: '🪞', color: '#b45309' },
+      learn: { name: '学到', icon: '💡', color: '#2563eb' },
+      success: { name: '成功', icon: '🏅', color: '#059669' },
+      dream: { name: '梦', icon: '🌙', color: '#7c3aed' },
+      gap: { name: '未解', icon: '❓', color: '#dc2626' },
+      hist: { name: '规则史', icon: '📜', color: '#64748b' },
+      recall: { name: '想起', icon: '🧠', color: '#0891b2' },
+    };
+    const roamTime = (at) => {
+      try {
+        const d = new Date(Number(at) || 0);
+        const p2 = (n) => String(n).padStart(2, '0');
+        return (d.getMonth() + 1) + '-' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes());
+      } catch (e) { return ''; }
+    };
+    const roamFeed = (() => {
+      const out = [];
+      const d = roamData || {};
+      for (const r of ((d.corr && d.corr.items) || [])) {
+        if (!(r.verdict === 'accept' || r.verdict === 'partial')) continue;
+        const body = [r.wrong ? '错在：' + r.wrong : '', r.diagnosis ? '错因：' + r.diagnosis : '', r.rule ? '改的规则：' + r.rule : ''].filter(Boolean).join('\n');
+        out.push({ k: 'refl', at: Number(r.at) || 0, text: body || ('采纳了这条纠正：' + String(r.text || '').slice(0, 120)) });
+      }
+      for (const x of ((d.learn && d.learn.items) || [])) {
+        if (x.status !== 'accepted') continue;
+        out.push({ k: 'learn', at: Number(x.createdAt) || 0, text: (x.kind === 'rule' ? '【准则】' : '【事实】') + String(x.content || '') });
+      }
+      for (const x of ((d.traces && d.traces.traces) || [])) {
+        out.push({ k: 'success', at: Number(x.at) || 0, text: '任务：' + String(x.task || '').slice(0, 120) + (x.approval ? '\n' + String(x.approval).slice(0, 160) : '') });
+      }
+      const dreamReport = d.dream && d.dream.report;
+      if (dreamReport) {
+        const at = Number(dreamReport.generatedAt) || 0;
+        for (const it of (dreamReport.items || [])) out.push({ k: 'dream', at, text: String(it.message || it.suggestion || '') });
+      }
+      for (const g of ((d.gaps && d.gaps.gaps) || [])) {
+        if (g.resolvedAt) continue;
+        out.push({ k: 'gap', at: Number(g.createdAt) || 0, text: String(g.text || '') });
+      }
+      for (const p of ((d.proactive && d.proactive.pending) || [])) {
+        out.push({ k: 'gap', at: Number(p.at) || 0, text: String(p.action || '') });
+      }
+      for (const e of ((d.events && d.events.recent) || [])) {
+        out.push({ k: 'hist', at: Number(e.at) || 0, text: String(e.type || '') + ' · ' + String(e.ruleId || '') + (e.by ? ' · ' + e.by : '') });
+      }
+      for (const q of ((d.recall && d.recall.recent) || [])) {
+        out.push({ k: 'recall', at: Number(q.at) || 0, text: '「' + String(q.query || '') + '」 → ' + String(q.count != null ? q.count : (q.ids || []).length) + ' 条（' + String(q.mode || '') + '）' });
+      }
+      out.sort((a, b) => b.at - a.at);
+      return out;
+    })();
+    const roamCounts = {};
+    for (const m of roamFeed) roamCounts[m.k] = (roamCounts[m.k] || 0) + 1;
+    // 群主置顶：只读 7 个模块已经取回的数据，做确定性统计（不调模型、不写回、不发消息）。
+    const roamHost = (() => {
+      const d = roamData || {};
+      const learnAll = Array.isArray(d.learn && d.learn.items) ? d.learn.items : [];
+      const learnGood = learnAll.filter((x) => x && x.status === 'accepted');
+      const learnRule = learnGood.filter((x) => x.kind === 'rule').length;
+      const learnFact = learnGood.filter((x) => x.kind === 'fact').length;
+      const learnRejected = learnAll.filter((x) => x && x.status === 'rejected').length;
+      const dreamItems = Array.isArray(d.dream && d.dream.report && d.dream.report.items) ? d.dream.report.items : [];
+      const dreamUntopiced = dreamItems.filter((x) => x && x.kind === 'untopiced-rule').length;
+      const traces = Array.isArray(d.traces && d.traces.traces) ? d.traces.traces : [];
+      const weakTraces = traces.filter((x) => x && x.strength === 'weak').length;
+      const gaps = Array.isArray(d.gaps && d.gaps.gaps) ? d.gaps.gaps : [];
+      const openGaps = gaps.filter((g) => g && !g.resolvedAt).length;
+      const pendingProactive = Array.isArray(d.proactive && d.proactive.pending) ? d.proactive.pending.length : 0;
+      const evByType = (d.events && d.events.stats && d.events.stats.byType) || {};
+      const acceptedEvents = Number(evByType.RuleAccepted) || 0;
+      const retiredEvents = Number(evByType.RuleRetired) || 0;
+      const alerts = [];
+      if (learnAll.length > 0) {
+        alerts.push('学到：' + learnGood.length + ' 条已采纳，其中准则 ' + learnRule + ' 条、事实 ' + learnFact + ' 条' + (learnRejected > 0 ? '；另有 ' + learnRejected + ' 条被驳回' : '') + '。');
+      }
+      if (dreamItems.length > 0) {
+        alerts.push('梦：' + dreamItems.length + ' 条发现' + (dreamUntopiced === dreamItems.length ? '全是「准则还没挂主题」。' : '，其中未挂主题的准则 ' + dreamUntopiced + ' 条。'));
+      }
+      if (traces.length > 0 && weakTraces === traces.length) {
+        alerts.push('成功：' + traces.length + ' 条轨迹的强度全是 weak（还没有强样本）。');
+      }
+      if (openGaps + pendingProactive > 0) {
+        alerts.push('未解：未决缺口 ' + openGaps + ' 条 · 主动扫描待处理 ' + pendingProactive + ' 条。');
+      }
+      const evLine = acceptedEvents + retiredEvents > 0 ? '采纳 ' + acceptedEvents + ' 条 · 停用 ' + retiredEvents + ' 条' : '';
+      return { alerts, evLine };
+    })();
+    const ROAM_HOST = { name: '群主', icon: '👑', color: '#854d0e' };
+    const roamHostCard = roamData === null ? null : h('div', {
+      style: { border: '1px solid ' + C.border1, borderLeft: '3px solid #d97706', borderRadius: RD.card, background: C.layer2, padding: SP.md, display: 'flex', gap: 8, alignItems: 'flex-start' },
+    },
+      h('div', { 'aria-hidden': true, style: { width: 32, height: 32, borderRadius: 16, background: ROAM_HOST.color, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 15, flexShrink: 0 } }, ROAM_HOST.icon),
+      h('div', { style: { minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: 3 } },
+        h('div', { style: { display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: TY.sm, fontWeight: 600, color: C.label } }, '群主 · 置顶'),
+          h('span', { style: { fontSize: TY.xs, color: C.label2 } }, '只读汇总 · 不调模型 · 不改数据')),
+        h('div', { style: { fontSize: TY.sm, color: C.label, lineHeight: '19px' } },
+          '已载入 ' + roamFeed.length + ' 条：' + Object.keys(SENDERS).map((k) => SENDERS[k].name + ' ' + (roamCounts[k] || 0)).join(' · ') +
+          (roamHost.evLine ? '（规则变更：' + roamHost.evLine + '）' : '')),
+        roamHost.alerts.map((line, i) => h('div', { key: 'ha' + i, style: { fontSize: TY.sm, color: C.label, lineHeight: '19px' } }, line)),
+        roamFeed.length === 0 ? h('div', { style: { fontSize: TY.xs, color: C.label2 } }, '暂无可统计的群聊数据。') : null));
+    const roamChat = (m, i) => {
+      const s = SENDERS[m.k] || SENDERS.refl;
+      return h('div', { key: 'rm' + i, style: { display: 'flex', gap: 8, alignItems: 'flex-start', marginBottom: 8 } },
+        h('div', { 'aria-hidden': true, style: { width: 28, height: 28, borderRadius: 14, background: s.color, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 14, flexShrink: 0 } }, s.icon),
+        h('div', { style: { minWidth: 0, flex: 1 } },
+          h('div', { style: { display: 'flex', gap: 6, alignItems: 'baseline', fontSize: TY.xs, color: C.label2 } },
+            h('span', { style: { fontWeight: 600, color: C.label } }, s.name),
+            h('span', null, roamTime(m.at))),
+          h('div', { style: { marginTop: 2, padding: '6px 9px', border: '1px solid ' + C.border1, borderRadius: 8, background: C.layer2, fontSize: TY.sm, lineHeight: '18px', whiteSpace: 'pre-wrap', wordBreak: 'break-word' } }, String(m.text || '').slice(0, 800))));
+    };
     const roamPage = h('div', { style: { display: 'flex', flexDirection: 'column', gap: SP.sm } },
-      SectionTitle('漫游', roamMsgs === null ? '载入中…' : (roamList.length + ' 条')),
-      h('div', { id: 'roam-box', style: { border: '1px solid ' + C.border1, borderRadius: RD.card, padding: SP.md, maxHeight: '52vh', overflowY: 'auto', display: 'flex', flexDirection: 'column' } },
-        roamMsgs === null ? Empty('载入中…') :
-          roamList.length === 0 ? Empty('还没有对话。') :
-          roamList.map(bubble)),
-      deskBox,
-      h('div', { style: { display: 'flex', gap: 8, paddingRight: 96 } },
-        h('input', { id: 'roam-input', placeholder: '和它说点什么…（回车发送）', onKeyDown: (e) => { if (e.key === 'Enter') { e.preventDefault(); sendRoam(); } }, style: { flex: 1, boxSizing: 'border-box', font: 'inherit', fontSize: TY.sm, padding: '7px 10px', borderRadius: RD.control, border: '1px solid ' + C.border2, background: 'transparent', color: C.label } }),
-        miniBtn('发送', sendRoam)));
+      SectionTitle('漫游 · 群聊', roamData === null ? (roamErr ? ('读不到：' + roamErr) : '载入中…') : (roamFeed.length + ' 条 · 显示最近 ' + Math.min(150, roamFeed.length))),
+      roamHostCard,
+      h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', fontSize: TY.xs, color: C.label2 } },
+        Object.keys(SENDERS).map((k) => h('span', { key: 'st' + k }, SENDERS[k].icon + ' ' + SENDERS[k].name + ' ' + (roamCounts[k] || 0)))),
+      h('div', { id: 'roam-box', style: { border: '1px solid ' + C.border1, borderRadius: RD.card, padding: SP.md, maxHeight: '52vh', overflowY: 'auto' } },
+        roamData === null ? (roamErr ? Empty('读不到漫游数据：' + roamErr) : Empty('载入中…')) :
+          roamFeed.length === 0 ? Empty('还没有可显示的内容。') :
+          roamFeed.slice(0, 150).map(roamChat)),
+      deskBox);
 
     // ── 观察页（超级代理状态，只读；读 /superagent/overview）──
     /**

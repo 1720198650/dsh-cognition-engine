@@ -261,7 +261,12 @@ export function registerRoutes(api: any, webServer: WebServerHost): void {
     route('/cognition-engine/events', (url) => {
       const ruleId = url.searchParams.get('ruleId');
       if (ruleId !== null && ruleId.length > 0) return { ruleId, events: api.ruleEvents.forRule(ruleId) };
-      return { stats: api.ruleEvents.stats(), recent: api.ruleEvents.all().slice(-20) };
+      // 漫游页「规则史」要能看变更事件（采纳/停用），不能只给最近 20 条（几乎全是 RuleUsageRecorded）
+      const limitRaw = Number(url.searchParams.get('limit') ?? 20);
+      const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(5000, limitRaw)) : 20;
+      const all = api.ruleEvents.all();
+      const rows = url.searchParams.get('omitUsage') === 'true' ? all.filter((e: { type?: string }) => e.type !== 'RuleUsageRecorded') : all;
+      return { stats: api.ruleEvents.stats(), recent: rows.slice(-limit) };
     });
 
     // README 约定的唯一公开只读计数端点（snapshot 只有统计量，不含记忆正文）。
@@ -1621,6 +1626,7 @@ route(
         at: snapshot.at as number | null,
         agentId: snapshot.agentId,
         source: snapshot.source,
+        restored: snapshot.restored === true,
         chars: snapshot.combined.length,
         text: snapshot.combined,
         /** 稳定段（提交时原样；进 system prompt，低频变） */

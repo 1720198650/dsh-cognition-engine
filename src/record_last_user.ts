@@ -26,6 +26,14 @@ export function recordLastUserImpl(api: any, agentId: string, messages: unknown,
         if (typeof oldest === 'string') api.lastUserTexts.delete(oldest);
       }
       api.lastUserTexts.set(agentId, { text: text.slice(0, 2000), turn, at: Date.now() });
+      // 让本轮 pre-step 的 commit / 动态上下文立刻看到当前用户文本，
+      // 不要等 session/event 的 user/message 再到（那会晚于第一次提交，
+      // 导致第一步用上一轮的主题选准则、第二步又换一份）。
+      try {
+        if (typeof api.setLastUserText === 'function') api.setLastUserText(text.slice(0, 2000));
+      } catch {
+        /* 只读探针/旧测试没给 setter 时忽略 */
+      }
       // 验证用：把最近一次捕获落盘（覆盖写，不是 append），确认 pre-step 真的在触发。
       try {
         const probe = api.join(api.dataDir(), 'cognition-ctx-last.json');

@@ -1,5 +1,14 @@
 # 更新报告
 
+## v0.16.70（2026-12-25）— 漫游页 = 认知引擎群聊 + 注入快照跨重启 + 悬浮窗隐藏停吐槽
+
+- **漫游页 = 认知引擎群聊**（`client.js` 的 `roamPage`）：把原来的桌宠聊天记录换成 7 个模块的混排 feed，每块一个头像：反思（🪞 已采纳纠正：错在/错因/改的规则）、学到（💡 已采纳学习候选）、成功（🏅 成功轨迹）、梦（🌙 离线整合报告）、未解（❓ 未决缺口 + 主动扫描待办）、规则史（📜 准则事件）、想起（🧠 最近召回）。按时间倒序，同屏最多 150 条，顶部有各模块计数。只读 UI，不注入模型、不调 LLM、不写记忆。
+- **漫游页加「群主 · 置顶」**（`client.js` 的 `roamHostCard`）：读 7 个模块已加载的数据做确定性统计——已载入条数、各模块计数，并自动点名异常（学到的准则占比 / 被驳回数、梦的未挂主题准则、成功轨迹强度、未解缺口与主动建议）。只读汇总，不调模型、不发消息、不写回任何模块。
+- **`/cognition-engine/events` 加 `limit` / `omitUsage` 参数**（`src/routes.ts`）：原来只回最近 20 条（全是 RuleUsageRecorded），规则史看不到变更事件；现在 `omitUsage=true` 可滤掉 usage 行。
+- **注入快照跨重启保留 + 主题过滤兜底**（`src/commit_injected_step.ts`、`src/render_injected_context.ts`、`src/index.ts`、`src/routes.ts`、`client.js`）：`lastCommittedInjection` 落盘到 `cognition-last-injection.json`，重启后恢复并标 `restored:true`；面板显示「最近一次注入（重启前）」，不再误报「尚未提交 / 0」。pre-step 捕获用户文本时同步更新 `lastUserText`，第一步不再用上一轮主题；主题过滤把正式准则全筛掉时回退到不按主题过滤的准则本，避免有生效准则却掉进记忆摘要。`/injected` 增加只读字段 `restored`。
+- **悬浮窗隐藏/关闭时停掉主动吐槽**（`src/pet_observe_once.ts`、`src/index.ts`）：`petObserveOnce` 开头检查 `pet-window.json` 的 `config.windowVisible !== false`；隐藏时直接返回，不调模型、不消耗 `SessionWatcher` 配额、不写消息。重开窗口后自动恢复。
+- 桌面悬浮窗三件设置仍在漫游页底部。
+
 ## v0.16.69（2026-12-24）— DSH 0.4.0-alpha.1 兼容 + SCOM-01 + CMP-01~05
 
 - **SCOM-01 · 段落原文封存（SeCom，ICLR 2025）**（`src/verbatim.ts`、`src/summarize_segment.ts`、`src/index.ts`、`src/tools.ts`）

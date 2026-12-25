@@ -180,7 +180,7 @@ import { petChitchatImpl } from './pet_chitchat.ts';
 import { petWindowOnceImpl } from './pet_window_once.ts';
 import { distillSourceNoteImpl } from './distill_source_note.ts';
 import { buildProbeTurnsImpl } from './build_probe_turns.ts';
-import { commitInjectedStepImpl } from './commit_injected_step.ts';
+import { commitInjectedStepImpl, loadCommittedInjection } from './commit_injected_step.ts';
 import { recordLastUserImpl } from './record_last_user.ts';
 import { drainPetInboxImpl } from './drain_pet_inbox.ts';
 import { launchPetWindowImpl } from './launch_pet_window.ts';
@@ -1479,6 +1479,21 @@ installToolGate();
     }, userText,
   )
 
+  /** 悬浮窗是否显示（config.windowVisible === false 视为隐藏/关闭）。 */
+  const petWindowVisible = (): boolean => {
+    try {
+      const file = petWindowDataPath();
+      if (!existsSync(file)) return true;
+      const raw = readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
+      if (raw.trim().length === 0) return true;
+      const parsed = JSON.parse(raw) as { config?: { windowVisible?: boolean } };
+      // 只认显式 false：缺字段当「想开着」（与看门狗口径一致）
+      return parsed.config?.windowVisible !== false;
+    } catch {
+      return true;
+    }
+  }
+
   /** 一拍：把窗口里用户打的字读走、收进语料、回一句。 */
   const petWindowOnce = async (): Promise<void> => petWindowOnceImpl(
     {
@@ -1567,7 +1582,7 @@ installToolGate();
       set petObserveBusy(value: typeof petObserveBusy) { petObserveBusy = value; },
       get petWindowChangedAt() { return petWindowChangedAt; },
       set petWindowChangedAt(value: typeof petWindowChangedAt) { petWindowChangedAt = value; },
-      audit, cleanWindowTitle, ctx, messageOf, petChitchat, petLink, readActiveWindow, sessionWatcher,
+      audit, cleanWindowTitle, ctx, messageOf, petChitchat, petLink, petWindowVisible, readActiveWindow, sessionWatcher,
       shouldBroadcast, writePetSay,
     },
   )
@@ -1687,8 +1702,15 @@ installToolGate();
     systemText: string;
     noteText: string;
     combined: string;
+    /** 从磁盘恢复的上一次提交（重启后、新轮次提交前）；新一轮提交后为 false/缺省。 */
+    restored?: boolean;
   }
-  let lastCommittedInjection: CommittedInjection | null = null;
+  /**
+   * 最近一次已提交的注入快照：重启后从磁盘恢复，面板不会误报「尚未提交 / 0」。
+   * 新轮次第一次提交后 restored=false。
+   */
+  const restoredInjection = loadCommittedInjection({ dataDir, join, existsSync, readFileSync }) as CommittedInjection | null;
+  let lastCommittedInjection: CommittedInjection | null = restoredInjection;
 
   /**
    * pre-step 的显式提交点：宿主的 `next()` 返回 enter（这一步真的要进模型请求）之后调用。
@@ -1713,6 +1735,7 @@ installToolGate();
       set stagedDynamicContext(value: typeof stagedDynamicContext) { stagedDynamicContext = value; },
       get turnTracker() { return turnTracker; },
       lastInjectedByAgent, playbook, renderInjectedContext,
+      dataDir, join, renameSync, writeFileSync,
     }, agentId, turn,
   )
 
@@ -2794,6 +2817,7 @@ void lastUserTextAccessor;
   const recordLastUser = (agentId: string, messages: unknown, turn: number): void => recordLastUserImpl(
     {
       dataDir, join, LAST_USER_MAX, lastUserTexts, renameSync, writeFileSync,
+      setLastUserText(value: string) { lastUserText = value; },
     }, agentId, messages, turn,
   )
 

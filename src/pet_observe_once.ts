@@ -10,6 +10,10 @@ export async function petObserveOnceImpl(api: any): Promise<void> {
     try {
       const now = Date.now();
 
+      // 悬浮窗被隐藏/关闭时，不做主动吐槽：不调模型、不消耗当日配额、不写消息。
+      // 用户 2026-12-25：「悬浮窗关闭的时候不要运行吐槽」。
+      if (!api.petWindowVisible()) return;
+
       // 跨天重置配额（窗口模式用；会话模式的配额在 watcher 里按小时算）
       const today = new Date(now).toDateString();
       if (today !== api.petBroadcastDay) {
