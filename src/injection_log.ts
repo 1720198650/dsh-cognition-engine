@@ -35,6 +35,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { resolveDataFile } from './util.ts';
+import type { InjectionBlock, InjectionBudgetInfo, InjectionDropped } from './auto_gate.ts';
 
 /** 当前记录格式版本。旧行没有这个字段，读取时跳过。 */
 export const INJECTION_LOG_VERSION = 2;
@@ -55,6 +56,18 @@ export interface InjectionSnapshot {
   verdict?: 'pending' | 'scored' | 'neutral';
   /** 回写时的反馈类型。 */
   feedback?: FeedbackKind;
+  /** S6A：结构化注入块（commit 冻结快照派生写入） */
+  blocks?: InjectionBlock[];
+  /** S6A：注入预算/已用/剩余 */
+  budget?: InjectionBudgetInfo;
+  /** S6A：被挤掉/裁剪项（只记字数与原因） */
+  dropped?: InjectionDropped[];
+}
+
+export interface InjectionDetails {
+  blocks?: InjectionBlock[];
+  budget?: InjectionBudgetInfo;
+  dropped?: InjectionDropped[];
 }
 
 /** 用户反应的判定结果。 */
@@ -210,7 +223,7 @@ export class InjectionLog {
   }
 
   /** 记录一轮注入。 */
-  record(sessionId: string, turn: number, ruleIds: string[], chars: number): void {
+  record(sessionId: string, turn: number, ruleIds: string[], chars: number, details?: InjectionDetails): void {
     this.loadSync();
     const snap: InjectionSnapshot = {
       v: INJECTION_LOG_VERSION,
@@ -220,10 +233,37 @@ export class InjectionLog {
       ruleIds: [...ruleIds],
       chars,
       verdict: 'pending',
+      ...(details?.blocks === undefined ? {} : { blocks: details.blocks }),
+      ...(details?.budget === undefined ? {} : { budget: details.budget }),
+      ...(details?.dropped === undefined ? {} : { dropped: details.dropped }),
     };
     this.snapshots.push(snap);
     if (this.snapshots.length > this.keepRecent) this.snapshots.shift();
     this.#append(snap);
+  }
+
+  /**
+   * S6A：commit 成功后从冻结快照派生写入；同 (sessionId, turn) 幂等。
+   * 返回是否新追加了一行（重复提交返回 duplicate，不重复记账）。
+   */
+  recordFromCommit(
+    sessionId: string,
+    turn: number,
+    ruleIds: string[],
+    chars: number,
+    details?: InjectionDetails,
+  ): { appended: boolean; outcome: 'recorded' | 'duplicate' } {
+    this.loadSync();
+    const existing = this.snapshots.find((s) => s.sessionId === sessionId && s.turn === turn);
+    if (existing !== undefined) return { appended: false, outcome: 'duplicate' };
+    this.record(sessionId, turn, ruleIds, chars, details);
+    return { appended: true, outcome: 'recorded' };
+  }
+
+  /** 查询某一轮已记录的注入快照（含 commit 明细）。 */
+  findByTurn(sessionId: string, turn: number): InjectionSnapshot | undefined {
+    this.loadSync();
+    return this.snapshots.find((s) => s.sessionId === sessionId && s.turn === turn);
   }
 
   /**
@@ -659,14 +699,16 @@ interface TurnSlot {
 export class TurnFeedbackTracker {
   private readonly log: InjectionLog;
   private readonly hooks: TurnFeedbackHooks;
+  private readonly commitOnly: boolean;
   /** 当前轮（还没结束）。 */
   private readonly current = new Map<string, TurnSlot>();
   /** 上一轮（等这一轮的用户文本打分）。 */
   private readonly pending = new Map<string, TurnSlot>();
 
-  constructor(log: InjectionLog, hooks: TurnFeedbackHooks) {
+  constructor(log: InjectionLog, hooks: TurnFeedbackHooks, options: { commitOnly?: boolean } = {}) {
     this.log = log;
     this.hooks = hooks;
+    this.commitOnly = options.commitOnly === true;
   }
 
   /** 宿主开了一轮。 */
@@ -699,10 +741,20 @@ export class TurnFeedbackTracker {
    */
   setCurrentInjection(sessionId: string, turn: number, ruleIds: string[], chars: number): boolean {
     const cur = this.current.get(sessionId);
-    if (cur === undefined || cur.turn !== turn) return false;
-    cur.ruleIds = [...ruleIds];
-    cur.chars = chars;
-    return true;
+    if (cur !== undefined && cur.turn === turn) {
+      cur.ruleIds = [...ruleIds];
+      cur.chars = chars;
+      cur.recorded = true;
+      return true;
+    }
+    const prev = this.pending.get(sessionId);
+    if (prev !== undefined && prev.turn === turn) {
+      prev.ruleIds = [...ruleIds];
+      prev.chars = chars;
+      prev.recorded = true;
+      return true;
+    }
+    return false;
   }
 
   /** 宿主结束一轮：给上一轮打分，并把这一轮落盘等下一轮打。 */
@@ -712,7 +764,7 @@ export class TurnFeedbackTracker {
     const reaction = cur === undefined ? '' : cur.text;
 
     if (prev !== undefined) {
-      if (!prev.recorded) {
+      if (!prev.recorded && !this.commitOnly) {
         this.log.record(sessionId, prev.turn, prev.ruleIds, prev.chars);
         prev.recorded = true;
       }
@@ -724,7 +776,7 @@ export class TurnFeedbackTracker {
     }
 
     // 本轮注入也落一行：万一下一轮永远不来（关窗/断电），数据不至于丢。
-    if (cur !== undefined && !cur.recorded && cur.ruleIds.length > 0) {
+    if (!this.commitOnly && cur !== undefined && !cur.recorded && cur.ruleIds.length > 0) {
       this.log.record(sessionId, cur.turn, cur.ruleIds, cur.chars);
       cur.recorded = true;
     }
@@ -748,4 +800,3 @@ export class TurnFeedbackTracker {
     return cur === undefined ? undefined : { turn: cur.turn, ruleIds: [...cur.ruleIds], chars: cur.chars };
   }
 }
-

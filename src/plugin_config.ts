@@ -11,6 +11,7 @@ import type { TemporalMemoryStore } from './memory.ts';
 import type { TemporalFact } from './memory.ts';
 import type { PlaybookStore } from './playbook.ts';
 import type { PetLinkConfig } from './pet_link.ts';
+import { resolveFeatureMode, type FeatureMode } from './feature_mode.ts';
 
 export interface ToolHost {
   /**
@@ -572,12 +573,24 @@ entityAggregation?: boolean | 'auto';
    * 误开就绕过全部内网限制；2026-12-14 起生产配置一律 allowLoopback=false，
    * 只有单元测试直接构造 FetchPolicy 时才能传 True。
    */
+  /**
+   * 三态功能开关表（S1）：auto/on/off；缺省 auto；新字段 > 旧布尔。
+   * 例外：rsiSourceEvolveEnabled 默认 false；reflectionMode/reflectionEffort 保留既有值。
+   */
+  featureModes?: Record<string, 'auto' | 'on' | 'off'>;
+  /** B 外部自动维护开关（S13；默认 false，唯一默认关的新手动开关） */
+  rsiSourceEvolveEnabled?: boolean;
+  /** 独立 critic 模型配置（S5；与主 llmProvider/llmModel 不同时才自动调用） */
+  criticProvider?: string;
+  criticModel?: string;
+  /** 注入总预算（字符，默认 6000；超预算按尾部裁剪并记录 dropped） */
+  maxInjectChars?: number;
 }
 
 export type ResolvedConfig = Required<
   Omit<
     CognitionConfig,
-    'tasksFile' | 'stateFile' | 'playbookFile' | 'topicsFile' | 'personaFile' | 'lockToken' | 'llmProvider' | 'llmModel' | 'injectMode' | 'entityAggregation' | 'petLink' | 'episodeFile'
+    'tasksFile' | 'stateFile' | 'playbookFile' | 'topicsFile' | 'personaFile' | 'lockToken' | 'llmProvider' | 'llmModel' | 'injectMode' | 'entityAggregation' | 'petLink' | 'episodeFile' | 'criticProvider' | 'criticModel'
   >
 > & {
   tasksFile?: string;
@@ -605,6 +618,25 @@ export type ResolvedConfig = Required<
    *   其他    → auto（覆盖率 >= 10% 才开，用户 2026-11-28 要求）
    */
   entityAggregationMode: 'on' | 'off' | 'auto';
+  /** 注入类功能的三态模式（S6A） */
+  contextNotesMode: FeatureMode;
+  skillsMode: FeatureMode;
+  episodesInjectMode: FeatureMode;
+  /** S6B 旧默认关功能的模式（缺省 auto；显式旧值保留） */
+  episodesEnabledMode: FeatureMode;
+  wikiIncrementalMode: FeatureMode;
+  autoReflectMode: FeatureMode;
+  sedimentEnabledMode: FeatureMode;
+  petLinkMode: FeatureMode;
+  recordOnlyMode: FeatureMode;
+  autoReviseMode: FeatureMode;
+  /** learnLevel（off/fast/deep）三态模式；auto 时由门控选档（S6B） */
+  learnLevelMode: FeatureMode;
+  /** 原始 featureModes 表（透传） */
+  featureModes: Record<string, 'auto' | 'on' | 'off'>;
+  /** 独立 critic（仅在真正不同 provider/model 时才自动调用） */
+  criticProvider?: string;
+  criticModel?: string;
 };
 
 export const name = 'cognition-engine';
@@ -653,6 +685,15 @@ deny: ['sqlite', '向量数据库', 'vector db', 'graph database', 'chromadb', '
 origin: '准则 ctxt-00003',
 },
 ];
+
+function normalizeFeatureModes(raw: unknown): Record<string, 'auto' | 'on' | 'off'> {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, 'auto' | 'on' | 'off'> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (value === 'auto' || value === 'on' || value === 'off') out[key] = value;
+  }
+  return out;
+}
 
 export function normalizeConfig(raw: unknown): ResolvedConfig {
   const config = (raw ?? {}) as CognitionConfig;
@@ -716,6 +757,29 @@ export function normalizeConfig(raw: unknown): ResolvedConfig {
     // CTX-13：默认关闭，见 CognitionConfig.contextNotesEnabled 的注释
     contextNotesEnabled: config.contextNotesEnabled === true,
     skillsEnabled: config.skillsEnabled === true,
+    // S1：三态解析（新字段 > 旧布尔 > auto）；旧字段保留给旧调用方
+    featureModes: normalizeFeatureModes(config.featureModes),
+    contextNotesMode: resolveFeatureMode({ name: 'contextNotes', modeValue: (config.featureModes as Record<string, unknown> | undefined)?.['contextNotes'], legacyValue: config.contextNotesEnabled }).mode,
+    skillsMode: resolveFeatureMode({ name: 'skills', modeValue: (config.featureModes as Record<string, unknown> | undefined)?.['skills'], legacyValue: config.skillsEnabled }).mode,
+    episodesInjectMode: resolveFeatureMode({ name: 'episodesInject', modeValue: (config.featureModes as Record<string, unknown> | undefined)?.['episodesInject'], legacyValue: config.episodesInject }).mode,
+    episodesEnabledMode: resolveFeatureMode({ name: 'episodesEnabled', modeValue: (config.featureModes as Record<string, unknown> | undefined)?.['episodesEnabled'], legacyValue: config.episodesEnabled }).mode,
+    wikiIncrementalMode: resolveFeatureMode({ name: 'wikiIncremental', modeValue: (config.featureModes as Record<string, unknown> | undefined)?.['wikiIncremental'], legacyValue: config.wikiIncremental }).mode,
+    autoReflectMode: resolveFeatureMode({ name: 'autoReflect', modeValue: (config.featureModes as Record<string, unknown> | undefined)?.['autoReflect'], legacyValue: config.autoReflect }).mode,
+    sedimentEnabledMode: resolveFeatureMode({ name: 'sedimentEnabled', modeValue: (config.featureModes as Record<string, unknown> | undefined)?.['sedimentEnabled'], legacyValue: config.sedimentEnabled }).mode,
+    petLinkMode: resolveFeatureMode({ name: 'petLink', modeValue: (config.featureModes as Record<string, unknown> | undefined)?.['petLink'], legacyValue: typeof config.petLink === 'object' && config.petLink !== null ? (config.petLink as { enabled?: boolean }).enabled : undefined }).mode,
+    recordOnlyMode: resolveFeatureMode({ name: 'recordOnly', modeValue: (config.featureModes as Record<string, unknown> | undefined)?.['recordOnly'], legacyValue: config.recordOnly }).mode,
+    autoReviseMode: resolveFeatureMode({ name: 'autoRevise', modeValue: (config.featureModes as Record<string, unknown> | undefined)?.['autoRevise'] }).mode,
+    learnLevelMode: resolveFeatureMode({ name: 'learnLevel', modeValue: (config.featureModes as Record<string, unknown> | undefined)?.['learnLevel'] }).mode,
+    rsiSourceEvolveEnabled: config.rsiSourceEvolveEnabled === true,
+    criticProvider:
+      typeof config.criticProvider === 'string' && config.criticProvider.trim().length > 0
+        ? config.criticProvider.trim()
+        : undefined,
+    criticModel:
+      typeof config.criticModel === 'string' && config.criticModel.trim().length > 0
+        ? config.criticModel.trim()
+        : undefined,
+    maxInjectChars: Math.max(200, Math.round(numberOr(config.maxInjectChars, 6_000))),
     // 三态：on（显式开）/ off（显式关）/ auto（达到阈值才开）
     entityAggregationMode:
       config.entityAggregation === true

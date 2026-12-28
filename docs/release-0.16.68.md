@@ -39,7 +39,7 @@ README 已覆盖本版每项用户可见变化：`cognition_clarify` 行的 `han
 `node scripts/deploy.mjs` → exit 0（日志 `_work/release-0.16.68/deploy.log`）：
 
 - `[1/6] npm run build` 完成；`[2/6] npm pack` → `dsh-cognition-engine-0.16.68.tgz`（893 KB，JSON 无 BOM）
-- `[3/6]` 清 pnpm store 缓存 1 项；`[4/6]` 删旧包 → pnpm install，profile 依赖指向 `file:D:/dshgz/cognition-engine/dsh-cognition-engine-0.16.68.tgz`
+- `[3/6]` 清 pnpm store 缓存 1 项；`[4/6]` 删旧包 → pnpm install，profile 依赖指向 `file:<workspace>/cognition-engine/dsh-cognition-engine-0.16.68.tgz`
 - `[5/6]` 哈希自检：比对 **141** 个文件，一致 141 / 不一致 0 / 缺失 0；`CLIENT_BUILD = 2026-12-18 00:05`；版本 0.16.68
 - `[7/7]` profile bundles 含 `dsh-cognition-engine`；`node scripts/deploy.mjs --check` → exit 0
 - 装入后的 `node_modules/dsh-cognition-engine`：package.json 版本 0.16.68，含 `lib/handover.js`、`lib/memory_governance.js`、`lib/track_segment.js`（含 `closeSegment`），`lib/index.js` 2,482 行为拆后版本。

@@ -58,7 +58,7 @@ if (typeof api.onEvent !== 'function') {
     }
   // E2：订阅工具结果事件。Host 有 `tools/result`（Observe the frozen, lossless-JSON final outcome）。
   // 只在 episodesEnabled 时挂，避免默认开销。花在这上面的成本极低（只记内存，不调模型）。
-    if (api.config.episodesEnabled) {
+    if ((api.config.episodesEnabledMode ?? (api.config.episodesEnabled ? 'on' : 'off')) !== 'off') {
       const disposeEpisodes = api.onEvent(
         'tools/result',
         ((exec: unknown, result: unknown) => {

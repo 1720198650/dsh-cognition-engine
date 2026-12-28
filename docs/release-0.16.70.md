@@ -14,11 +14,11 @@
 
 ### ① 卸载验证 ✅
 
-沙箱 `D:\dshgz\_work\release-0.16.70\uninstall-check`（临时 workspace + 临时数据目录 `DSH_COGNITION_DATA_DIR`，Windows PowerShell 5.1 跑 `scripts/uninstall-cleanup.ps1`）→ exit 0：
+沙箱 `<workspace>\_work\release-0.16.70\uninstall-check`（临时 workspace + 临时数据目录 `DSH_COGNITION_DATA_DIR`，Windows PowerShell 5.1 跑 `scripts/uninstall-cleanup.ps1`）→ exit 0：
 
 - 临时数据目录（含 `cognition-state.json`、`cognition-audit.jsonl`、`cognition-playbook.json`、`tasks.json`、新增的 `cognition-last-injection.json`、`.snapshots/`）被整体移除；
 - 临时 `AGENTS.md` 的「## 九、认知引擎」段被摘掉，剩 `# Test Workspace\n\nkeep me\n`；
-- 真实 `C:\Users\tce\.dsh\cognition-engine\cognition-state.json` 与 `cognition-last-injection.json` 仍在，未动真实台账。
+- 真实 `C:\Users\<user>\.dsh\cognition-engine\cognition-state.json` 与 `cognition-last-injection.json` 仍在，未动真实台账。
 
 ### ② 兼容性检查 ✅
 
@@ -44,7 +44,7 @@
 `node scripts/deploy.mjs` → exit 0（日志 `_work/release-0.16.70/deploy.log`）：
 
 - `[1/6]` build → `[2/6]` pack `dsh-cognition-engine-0.16.70.tgz`（905 KB，JSON 无 BOM）；
-- `[4/6]` profile 依赖指向 `file:D:/dshgz/cognition-engine/dsh-cognition-engine-0.16.70.tgz`，pnpm install 完成；
+- `[4/6]` profile 依赖指向 `file:<workspace>/cognition-engine/dsh-cognition-engine-0.16.70.tgz`，pnpm install 完成；
 - `[5/6]` 哈希自检：**142 个文件一致 142 / 不一致 0 / 缺失 0**；`CLIENT_BUILD = 2026-12-25 22:12`；版本 0.16.70；
 - `[7/7]` profile bundles 已包含 `dsh-cognition-engine`；
 - 运行中 DSH 进程（22:14:59 启动，已加载 22:12 前端）通过插件管理器 disable→enable 于 22:18:50 重载后端 0.16.70（`cognition-ctx-probe.jsonl` 记录 `hasOn:true, subscribed:true`）。

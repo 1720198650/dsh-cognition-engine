@@ -2,10 +2,10 @@
   "manifest_version": 2,
   "type": "plugin",
   "id": "1720198650/dsh-cognition-engine",
-  "version": "0.16.70",
+  "version": "0.17.0",
   "channel": "stable",
   "name": "认知引擎 Cognition Engine",
-  "description": "给 AI 装一个会作废、会记账、会自我纠错的长期记忆。双时态记忆 + 人定主题 + 准则本 + 立场判据 + 语感，自动学习，零依赖纯本地 JSON，联网功能默认关。",
+  "description": "双时态记忆 × 受限 RRSI 自演化：记住事实并分清现在为真/曾经为真，让反馈与失败在受限边界内驱动候选、本地留出回放/校准、门控、账本快照与监控回滚；准则本、来源账本、技能库、立场与语感作支撑。零依赖纯本地 JSON；源码级只产待审候选补丁，真实校准不足时如实 insufficient，不宣称收益。",
   "runtime": {
     "type": "plugin",
     "host": "node",
@@ -30,7 +30,12 @@
     "research.multisource",
     "source.ledger",
     "skill.library",
-    "reflection.dialectical"
+    "reflection.dialectical",
+    "rsi.self-evolution",
+    "rsi.ledger",
+    "rsi.measure.calibration",
+    "rsi.rollback",
+    "ui.upgrade"
   ],
   "permissions": [
     "filesystem",
@@ -74,7 +79,14 @@
       "playbook",
       "context-engineering",
       "zero-dependency",
-      "local-first"
+      "local-first",
+      "rrsi",
+      "rsi",
+      "self-evolution",
+      "self-improvement",
+      "personalization",
+      "evaluation-gate",
+      "rollback"
     ],
     "repository": "1720198650/dsh-cognition-engine",
     "homepage": "https://github.com/1720198650/dsh-cognition-engine#readme",

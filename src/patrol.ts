@@ -26,7 +26,17 @@ export async function patrolImpl(api: any): Promise<void> {
       // E4：经验台账巡检——推进生命周期（候选→生效→过期→剪枝）+ 有界淘汰。
       // 复用 patrol 这个既有后台节拍（memory.autoArchive 也挂这里），**不新增定时器**。
       // 依据 ReMe（2512.10696）acquire→reuse→refine 生命周期；HELM（EMNLP 2026）按 freshness 收敛过期证据。
-      if (api.config.episodesEnabled) {
+      const episodesMode = api.config.episodesEnabledMode ?? (api.config.episodesEnabled ? 'on' : 'off');
+      const episodesGate =
+        episodesMode === 'off'
+          ? undefined
+          : api.autoGate?.decide('episodesEnabled', episodesMode, {
+              hasData: api.episodeStore.all().length > 0,
+              hasDemand: true,
+              hasCapability: true,
+              budgetOk: true,
+            });
+      if (episodesMode !== 'off' && (episodesGate === undefined || episodesGate.active || episodesMode === 'on')) {
         try {
           const swept = api.episodeStore.sweep();
           if (swept.pruned.length > 0) {
@@ -35,6 +45,12 @@ export async function patrolImpl(api: any): Promise<void> {
           }
         } catch (error) {
           api.ctx.logger?.warn?.(`cognition-engine: 经验台账巡检失败 ${api.messageOf(error)}`);
+        }
+      } else if (episodesMode !== 'off' && episodesGate !== undefined && !episodesGate.active) {
+        try {
+          api.audit.append({ op: 'auto_gate.skip', subject: 'episodesEnabled', origin: 'runtime', detail: episodesGate.reason });
+        } catch {
+          /* 审计失败不影响巡检 */
         }
       }
 
@@ -62,7 +78,18 @@ export async function patrolImpl(api: any): Promise<void> {
       }
 
       // wiki 增量巡检（默认关）：只刷"变化条数达到阈值"的主题；没有变化不写盘
-      if (api.config.wikiIncremental && api.wikiRef !== undefined && api.wikiSourcesRef !== undefined) {
+      const wikiMode = api.config.wikiIncrementalMode ?? (api.config.wikiIncremental ? 'on' : 'off');
+      const wikiGate =
+        wikiMode === 'off'
+          ? undefined
+          : api.autoGate?.decide('wikiIncremental', wikiMode, {
+              hasData: api.topics.all().length > 0,
+              hasDemand: true,
+              hasCapability: api.wikiRef !== undefined && api.wikiSourcesRef !== undefined,
+              budgetOk: true,
+              detail: '有数据且待刷变化 ≥ 阈值才写盘',
+            });
+      if (wikiMode !== 'off' && (wikiGate === undefined || wikiGate.active || wikiMode === 'on') && api.wikiRef !== undefined && api.wikiSourcesRef !== undefined) {
         for (const topic of api.topics.all()) {
           try {
             const sources = api.wikiSourcesRef(topic.id);
@@ -80,6 +107,12 @@ export async function patrolImpl(api: any): Promise<void> {
           } catch (error) {
             api.ctx.logger?.warn?.(`cognition-engine: wiki 增量失败 ${api.messageOf(error)}`);
           }
+        }
+      } else if (wikiMode !== 'off' && wikiGate !== undefined && !wikiGate.active) {
+        try {
+          api.audit.append({ op: 'auto_gate.skip', subject: 'wikiIncremental', origin: 'runtime', detail: wikiGate.reason });
+        } catch {
+          /* 审计失败不影响巡检 */
         }
       }
 
@@ -117,9 +150,10 @@ export async function patrolImpl(api: any): Promise<void> {
 
       // 自动复盘要花 3 次模型调用（≈3100 tokens），默认不跑。
       // 关掉时仍然写一条提示，「提醒」这个功能保留，只是不烧 token。
-      if (!api.autoReflect || api.reflectionMode !== 'real') {
+      const reflectGate = typeof api.autoReflectGate === 'function' ? api.autoReflectGate() : { allow: api.autoReflect === true, reason: '' };
+      if (!api.autoReflect || api.reflectionMode !== 'real' || reflectGate.allow !== true) {
         api.ctx.logger?.info?.(
-          `cognition-engine: 巡视发现 ${due.length} 个待催办任务，已记录提示（未开启自动复盘）`,
+          `cognition-engine: 巡视发现 ${due.length} 个待催办任务，已记录提示（未自动复盘：${reflectGate.reason || '自动复盘不满足硬门'}）`,
         );
         await api.taskManager.update_task_progress(
           target.id,
@@ -132,6 +166,7 @@ export async function patrolImpl(api: any): Promise<void> {
       api.ctx.logger?.info?.(
         `cognition-engine: 巡视发现 ${due.length} 个待催办任务，后台复盘 ${target.id}`,
       );
+      api.noteAutoReflect?.();
       const result = await api.worker.submit(
         `长程任务「${target.description}」已 ${overdueHours} 小时没有更新，下一步应该推进什么`,
       );

@@ -81,7 +81,7 @@ export function applyFeedbackImpl(api: any, kind: FeedbackKind, ids: string[], m
   }
     // 跨会话经验台账（E1-3b）：只在「显式确认/纠正」落 episode（事件驱动、高信号）。
     // implicitOk 不落——Nemori 反对每轮被动抽取；CueBank 只让显式批准的记忆进召回。
-    if (api.config.episodesEnabled && (kind === 'confirmation' || kind === 'correction')) {
+          if ((api.config.episodesEnabledMode ?? (api.config.episodesEnabled ? 'on' : 'off')) !== 'off' && (kind === 'confirmation' || kind === 'correction')) {
       try {
         const la = api.lastAssistantTexts.get(sessionId ?? '');
         // E2：优先用最近的环境验证信号（测试/文件/命令），没有才退回用户确认。

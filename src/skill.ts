@@ -100,6 +100,12 @@ export interface Skill {
   sourceTraceIds: string[];
   createdAt: number;
   updatedAt: number;
+  /** S11：软归档（不删除；可 revive）；归档的技能不参与匹配/注入 */
+  archived?: boolean;
+  archivedAt?: number;
+  /** S11：仅显式 auto 来源的条目允许被自动修剪 */
+  origin?: 'auto' | 'agent' | 'user';
+  evidenceRefs?: string[];
 }
 
 interface SkillsFile {
@@ -211,6 +217,8 @@ export class SkillStore {
     doneWhen?: string;
     ruleIds?: readonly string[];
     sourceTraceIds?: readonly string[];
+    origin?: 'auto' | 'agent' | 'user';
+    evidenceRefs?: readonly string[];
   }): Skill | undefined {
     this.loadSync();
     const name = (input.name ?? '').trim();
@@ -233,6 +241,8 @@ export class SkillStore {
       beta: 1,
       pulls: 0,
       sourceTraceIds: [...new Set(input.sourceTraceIds ?? [])],
+      ...(input.origin === undefined ? {} : { origin: input.origin }),
+      ...(input.evidenceRefs === undefined || input.evidenceRefs.length === 0 ? {} : { evidenceRefs: [...new Set(input.evidenceRefs)] }),
       createdAt: now,
       updatedAt: now,
     };
@@ -250,6 +260,7 @@ export class SkillStore {
     const taskTokens = tokenize(text);
     const out: Array<{ skill: Skill; coverage: number }> = [];
     for (const skill of this.#data.skills) {
+      if (skill.archived === true) continue;
       const coverage = matchScore(skill.trigger, taskTokens);
       if (coverage >= min) out.push({ skill: { ...skill }, coverage });
     }
@@ -312,6 +323,30 @@ export class SkillStore {
     const before = this.#data.skills.length;
     this.#data.skills = this.#data.skills.filter((s) => s.id !== id);
     if (this.#data.skills.length === before) return false;
+    this.#persist();
+    return true;
+  }
+
+  /** S11：软归档（不硬删，可恢复）。 */
+  archive(id: string): boolean {
+    this.loadSync();
+    const skill = this.#data.skills.find((s) => s.id === id);
+    if (skill === undefined || skill.archived === true) return false;
+    skill.archived = true;
+    skill.archivedAt = this.#now();
+    skill.updatedAt = this.#now();
+    this.#persist();
+    return true;
+  }
+
+  /** S11：恢复软归档技能。 */
+  revive(id: string): boolean {
+    this.loadSync();
+    const skill = this.#data.skills.find((s) => s.id === id);
+    if (skill === undefined || skill.archived !== true) return false;
+    delete skill.archived;
+    delete skill.archivedAt;
+    skill.updatedAt = this.#now();
     this.#persist();
     return true;
   }

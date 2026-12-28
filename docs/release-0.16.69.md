@@ -23,7 +23,7 @@
 
 ### ① 卸载验证 ✅
 
-沙箱 `_work/release-0.16.69/uninstall-check`（临时 workspace + 临时数据目录 `DSH_COGNITION_DATA_DIR`；Windows PowerShell 5.1 跑 `scripts/uninstall-cleanup.ps1`）→ exit 0：移除沙箱 4 个数据文件 + `.snapshots` + `data` 目录；AGENTS.md 的「## 九、认知引擎」段被摘掉，剩 `# Test Workspace\n\nkeep me\n`。真实 `C:\Users\tce\.dsh\cognition-engine\cognition-state.json` 仍在（未动）。
+沙箱 `_work/release-0.16.69/uninstall-check`（临时 workspace + 临时数据目录 `DSH_COGNITION_DATA_DIR`；Windows PowerShell 5.1 跑 `scripts/uninstall-cleanup.ps1`）→ exit 0：移除沙箱 4 个数据文件 + `.snapshots` + `data` 目录；AGENTS.md 的「## 九、认知引擎」段被摘掉，剩 `# Test Workspace\n\nkeep me\n`。真实 `C:\Users\<user>\.dsh\cognition-engine\cognition-state.json` 仍在（未动）。
 
 ### ② 兼容性检查 ✅
 
@@ -47,7 +47,7 @@
 `node scripts/deploy.mjs` → exit 0（`_work/release-0.16.69/deploy.log`）：
 
 - `[1/6] npm run build` → `[2/6] npm pack` → `dsh-cognition-engine-0.16.69.tgz`（901 KB，JSON 无 BOM）
-- `[4/6]` profile 依赖 → `file:D:/dshgz/cognition-engine/dsh-cognition-engine-0.16.69.tgz`
+- `[4/6]` profile 依赖 → `file:<workspace>/cognition-engine/dsh-cognition-engine-0.16.69.tgz`
 - `[5/6]` 哈希自检：**142 个文件一致 142 / 不一致 0 / 缺失 0**；`CLIENT_BUILD = 2026-12-24 00:45`；版本 0.16.69
 - `[7/7]` profile bundles 已包含 `dsh-cognition-engine`；`list_bundles` 无 error
 - ⚠️ 正在运行的 DSH 进程仍加载的是旧内存代码（部署前它因 incompatible-version 根本没加载）——**需重启 DSH 后才真正加载 0.16.69**

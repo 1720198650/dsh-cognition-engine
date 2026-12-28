@@ -1,4 +1,5 @@
 import type { Violation } from './self_check.ts';
+import { type InjectionBlock, type InjectionBudgetInfo, type InjectionDropped } from './auto_gate.ts';
 export declare function renderInjectedContextImpl(api: any): {
     /** **只放低频变化的内容**（立场/语感/缺口）——它进 system prompt，必须稳定。 */
     text: string;
@@ -23,4 +24,10 @@ export declare function renderInjectedContextImpl(api: any): {
      * 由 pre-step 的 submit 点在真正接受本轮之后消费（见 commitInjectedStep）。
      */
     noticeViolations: Violation[];
+    /** S6A：本回合注入的结构化块（与 text/dynamicText 同一次计算，纯读不写盘） */
+    blocks: InjectionBlock[];
+    /** S6A：注入总预算/已用/剩余 */
+    budget: InjectionBudgetInfo;
+    /** S6A：被挤掉/被裁剪的项（只记字数与原因，不含原文） */
+    dropped: InjectionDropped[];
 };

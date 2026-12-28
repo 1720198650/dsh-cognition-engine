@@ -47,6 +47,14 @@
 export interface ContextNote {
     at: number;
     text: string;
+    /** S11：逐条 id/origin（显式 auto 来源才允许被自动修剪） */
+    id?: string;
+    origin?: 'auto' | 'agent' | 'user';
+    evidenceRefs?: string[];
+    validTo?: number;
+    /** S11：逐条软归档（不 clear/clearAll） */
+    archived?: boolean;
+    archivedAt?: number;
 }
 /** 单个会话最多保留多少条注记（防止无限追加）。 */
 export declare const MAX_NOTES_PER_SESSION = 12;
@@ -71,13 +79,24 @@ export declare class ContextNoteStore {
      *
      * 返回实际存下的文本（可能被截断）与是否因超限挤掉了最旧的一条。
      */
-    append(sessionId: string, text: string): {
+    append(sessionId: string, text: string, meta?: {
+        id?: string;
+        origin?: 'auto' | 'agent' | 'user';
+        evidenceRefs?: string[];
+        validTo?: number;
+    }): {
         text: string;
         dropped: boolean;
         count: number;
     };
     /** 读某会话的全部注记（旧 → 新）。 */
     list(sessionId: string): ContextNote[];
+    /** S11：所有会话 id（供自动修剪逐条扫描 auto 注记；不新增写入口）。 */
+    sessionIds(): string[];
+    /** S11：逐条软归档（只允许自动来源 auto 的注记被自动修剪；用户/agent 注记返回 false）。 */
+    archive(sessionId: string, id: string): boolean;
+    /** S11：恢复软归档注记。 */
+    revive(sessionId: string, id: string): boolean;
     /** 清空某会话的注记。返回清掉几条。 */
     clear(sessionId: string): number;
     /** 清掉所有会话的注记（会话结束时用）。返回清掉的会话数。 */

@@ -3,7 +3,8 @@
 > **本项目由 AI 编写，人只提需求。**
 >
 > 代码、测试、文档、调研、发版脚本，全部由 **DeepSeek V4.1-Flash（1017）** 在「许愿式编程」模式下逐轮生成、
-> 自测、修复并交付；人做的事只有一件——**提出想法，以及在报告造假时当场戳穿**。
+> 自测、修复并交付；**S0–S15 受限 RRSI 升级**（自演化闭环、升级页、学习候选页修复）由 **DeepSeek V4.1-Flash（1214）** 完成。
+> 人做的事只有一件——**提出想法，以及在报告造假时当场戳穿**。
 > 下文的「我们」指这个协作体，不是某个坐在电脑前敲代码的人。
 
 [![npm version](https://img.shields.io/npm/v/dsh-cognition-engine.svg)](https://www.npmjs.com/package/dsh-cognition-engine)
@@ -11,30 +12,34 @@
 [![node](https://img.shields.io/badge/node-%E2%89%A522-brightgreen.svg)](https://nodejs.org)
 [![deps](https://img.shields.io/badge/runtime%20deps-0-blue.svg)](#兼容性)
 
-> **让 AI 记得住，而且知道自己什么时候记错了。**
+> **双时态记忆 × 受限 RRSI 自演化：让 AI 记得住、知道自己什么时候记错了，并在受限边界内自我改进。**
 
 关掉对话框，AI 就失忆了。你上周定的规矩、踩过的坑、说过的「别用那个接口」——下一次全部归零，还得重新交代一遍。
 
-这个插件给它装五样东西：
+**本版（v0.17.0）的特色是两件事连成的同一条闭环，不是两个并列功能：**
 
-- 🧠 **记忆** —— 记住事实，并且分清「现在为真」和「曾经为真」
+- 🧠 **双时态记忆** —— 记住事实，并且分清「现在为真」和「曾经为真」；旧事实被推翻后仍留痕可查，不是一删了之。**它负责给自演化提供可信的历史与反馈依据。**
+- ♻️ **受限的 RRSI 自演化** —— RRSI 风格（[arXiv:2609.24972](https://arxiv.org/abs/2609.24972v3) · [google-research/rrsi](https://github.com/google-research/rrsi)，Apache-2.0；只借机制）的自改进闭环：从双时态记忆里的反馈/失败信号出发 → 自动候选（准则、技能、路径规则、立场规则、人格小改）→ 本地留出回放/校准/门控 → 账本 + 快照 → 在线监控负信号自动回滚。**没有可靠的历史证据就不改；改了什么、为什么改、怎么退回都可查；源码级只产 `ready_for_review` 候选补丁，不自动合并/发布；真实数据校准通过前统计门不放行，也不宣称收益。**
+
+其余四样是支撑它们的基础设施：
+
 - 📌 **准则本** —— 把记忆蒸馏成一页工作准则，**每轮对话都摆到它面前**，不靠它自己想起来
 - 🗂 **资料库** —— 不可变来源账本（append-only + 哈希链），每条结论都能回原文核对
 - 🛠 **技能库** —— 从成功轨迹蒸馏多步骤流程；支持 SKILL.md 导入、skills.sh 联网检索、**双编码匹配**
 - 🗣 **人格与立场** —— 轻人格 + 目标/偏好/禁令三层判据，冲突时先说分歧
 
 > 同类插件让 AI 记住经验。
-> **我们让 AI 知道经验什么时候该作废，以及凭什么作废。**
+> **我们让 AI 知道经验什么时候该作废、凭什么作废，并让这份历史成为受限自演化的依据。**
 
 ### 规模
 
 | 项 | 数量 |
 |---|---|
-| TypeScript 模块 | **140 个**（138 个运行时 + test.ts/eval.ts；零运行时依赖、零数据库） |
-| HTTP 路由 | **191 个**（2026-12-14 实测注册成功数） |
-| 面板页 | **10 组 / 11 页**（单入口主从布局） |
+| TypeScript 模块 | **152 个**（150 个运行时 + test.ts/eval.ts；零运行时依赖、零数据库） |
+| HTTP 路由 | **194 个**（2026-12-29 实测注册成功数） |
+| 面板页 | **10 组 / 14 页**（单入口主从布局） |
 | 内置工具 | **11 个**（记忆 / 召回 / 反思 / 技能 / 澄清 / 资料 / 网页…） |
-| 引用的论文与项目 | **67 篇论文 + 10 个项目**（见 [docs/references.md](docs/references.md)） |
+| 引用的论文与项目 | 见 [docs/references.md](docs/references.md)（按模块与编号索引，含 RRSI 升级批次补充引用） |
 
 ---
 
@@ -155,6 +160,7 @@ dsh plugin --profile desktop add .
 | 能力 | 一句话 |
 |---|---|
 | 双时态记忆 | 同一个问题能有三个都正确的答案：现在怎样 / 那时怎样 / 那时你以为怎样 |
+| **受限 RRSI 自演化** | 反馈→候选→本地留出回放/校准→门控→账本快照→自动回滚；每用户 S_i 维度与账本在「升级」页只读可见，可纠正式回滚；校准不足如实 `insufficient`，不宣称收益 |
 | 主题 | 人定的适用范围键：记忆答「发生过什么」，准则答「该怎么做」，主题答「适用于哪类任务」 |
 | 准则本 | 记忆蒸馏成一页常驻上下文，带 `helpful/harmful` 计数与有效期 |
 | 工单 | 五阶段 + 产物 + 依赖，回答「卡在哪、下一步该谁动」 |
@@ -509,8 +515,8 @@ You are a coding agent powered by the workbuddy/deepseek-v4.1-flash model.
 | **记忆** | 记忆 | 正文、来源徽章、当前/已取代、主题、录入时间 |
 | **规则** | 规则 | 准则本：助益 / 有害 / 停用 / 升正 / 晋升 |
 | **经验** | 经验 | 跨会话经验台账（verified / active） |
-| **收件** | 资料库 · 学习候选 | 不可变来源账本（sha256 链）、学习候选人工审查 |
-| **观察** | 沉淀 · 人格 · 超级代理 | 沉积层、人格块与字数预算、dsh-superagent 只读对接 |
+| **收件** | 资料库 · 学习候选 | 不可变来源账本（sha256 链）、学习候选人工审查（S15：顶部统计 总数/待审/已采用/已丢弃/事实/准则 + 全部/待审/已采用/已丢弃筛选 + 历史回退，pending=0 但有历史时不再显示空白/误报空态；仅待审行可操作，采用/拒绝走 POST JSON body） |
+| **观察** | 沉淀 · 人格 · 超级代理 · 升级 | 沉积层、人格块与字数预算、dsh-superagent 只读对接；**升级页（S15）**：A 自动状态/最近决策/回滚信号/本地校准、每用户 S_i 维度（不显示总分）、最近账本与纠正式回滚、B 外部自动维护开关（默认 false + 警告）/候选包摘要/队列/失败报告；只读汇总不调模型、不耗 token |
 | **技能** | 技能 | 技能索引 + SKILL.md 导入 + skills.sh 联网检索 |
 | **诊断** | 诊断 | 22 项分维度诊断（不给总分） |
 | **设置** | 设置 | 真模型、记忆规则、数据与快照、锁定与口令、危险操作 |
@@ -649,7 +655,7 @@ You are a coding agent powered by the workbuddy/deepseek-v4.1-flash model.
 
 **刻意不做的事**（避免和其他插件打架）：不修改全局 patch、不覆写系统提示、不接管 `tools/post-execute`、不声明 `peerDependencies`（避免 pnpm 的 `ERESOLVE`）。
 
-**已验证环境**：DSH **0.4.0-alpha.1**（desktop profile）+ Node **22.23.2** + Windows（2026-12-25 发版 v0.16.70）。`npm test` **847** 条通过、`tsc --noEmit`、`npm run eval`、`npm ci --ignore-scripts`、`npm run e2e:host`（真宿主 headless 两轮 + 工具调用 + 快照/id 唯一性断言）均通过。Linux/macOS 与旧宿主本轮**未验证**。
+**已验证环境**：DSH **0.4.0-alpha.1**（desktop profile）+ Node **22.23.2** + Windows（2026-12-29 发版 v0.17.0）。`npm test` **874** 条通过、`tsc --noEmit`、`npm run eval`、`npm ci --ignore-scripts`、`npm run e2e:host`（真宿主 headless 两轮 + 工具调用 + 快照/id 唯一性断言）均通过。Linux/macOS 与旧宿主本轮**未验证**。
 
 **运行时依赖：0。** `lib/*.js` 的 import 全部是 `node:*`（path / fs / crypto / os / url）。
 
@@ -667,7 +673,7 @@ You are a coding agent powered by the workbuddy/deepseek-v4.1-flash model.
 | **上锁是共享口令** | 不是账号体系；口令泄露即失效。 | 不要把口令发给别人 |
 | **场合判定只记录** | 0.12.0 只攒样本，不改注入行为；阈值抄自 Rasa（英文意图分类），中文分布未验证。 | 人机味还在，等样本够了再调 |
 | **上锁不是加密** | `lockToken` 只是 HTTP 层的共享口令（`x-cognition-token`）；本地数据是明文，能读同一文件的同机进程仍可读。 | 不要把上锁当数据加密 |
-| **`index.ts` 仍偏大** | 单文件 2,918 行（2026-12-19，原 11,525）：路由 → `routes.ts`（5,313 行）、轮次跟踪 → `turn_tracking.ts`、注入渲染 → `render_injected_context.ts`、配置/类型 → `plugin_config.ts`、事件接线 → `event_observers.ts` / `event_hooks.ts`，另有 35 个函数模块（pet/研究/导入/反馈等）。`index.ts` 只剩装配与宿主接线。 | 维护成本：拆出的模块通过机械生成的 api 对象取外层绑定（`api: any`），类型约束弱于原闭包；逻辑改动优先改具名模块，别加回 `index.ts` |
+| **`index.ts` 仍偏大** | 单文件 4,002 行（2026-12-19，原 11,525）：路由 → `routes.ts`（5,313 行）、轮次跟踪 → `turn_tracking.ts`、注入渲染 → `render_injected_context.ts`、配置/类型 → `plugin_config.ts`、事件接线 → `event_observers.ts` / `event_hooks.ts`，另有 35 个函数模块（pet/研究/导入/反馈等）。`index.ts` 只剩装配与宿主接线。 | 维护成本：拆出的模块通过机械生成的 api 对象取外层绑定（`api: any`），类型约束弱于原闭包；逻辑改动优先改具名模块，别加回 `index.ts` |
 | **语感只能读 B 站** | 知乎/贴吧对匿名访问返回 403，**不做绕过**（2026-11-19 实测）。 | 语感样本来源单一 |
 | **语感样本少了没用** | 5 条样本被「同视频去重 + 长度 + 脏话」筛到只剩 1 条可注入；一句样本、120 字预算，对说话方式影响很小。 | 要真起作用得从多个不同类型的视频取样 |
 | **沉积层默认关** | 四维（retention/caution/openness/attachment）与五分类是自造概念，检索不到同构工作（`docs/audit-evidence.md` 判为弱支撑）。 | 关掉只停写新事件，已有哈希链不删 |
@@ -684,7 +690,7 @@ You are a coding agent powered by the workbuddy/deepseek-v4.1-flash model.
 
 ## 卸载
 
-插件**运行时注册的东西**（11 个工具、全部 191 条 HTTP 路由、后台巡视定时器、侧边栏图标与面板）会在卸载时自动撤销。
+插件**运行时注册的东西**（11 个工具、全部 194 条 HTTP 路由、后台巡视定时器、侧边栏图标与面板）会在卸载时自动撤销。
 
 但磁盘上的数据不会自动消失，需要显式清理：
 
@@ -766,14 +772,14 @@ plugin_manager remove_bundle target=dsh-cognition-engine
 ```
 存储（所有层都写）  persist · memory · sources · source_library · source_note
                     extract · verbatim · audit · events · sediment
-面板 / API          views + 191 个 HTTP 路由 + client.js（单入口主从布局）
+面板 / API          views + 194 个 HTTP 路由 + client.js（单入口主从布局）
 外部联动            pet_link · pet_window_* · superagent · task_manager
                     task_memory · brief · agents_file · proactive*
 ```
 
 ---
 
-### 140 个模块分别在干什么
+### 152 个模块分别在干什么
 
 按数据流分层。每层给出**模块 → 职责 → 它依据什么**。完整引用见 [docs/references.md](docs/references.md)。
 
@@ -915,8 +921,8 @@ plugin_manager remove_bundle target=dsh-cognition-engine
 |---|---|
 | `views` | 从插件入口拆出的纯展示逻辑（状态 → 页面 JSON） |
 | `settings` | 少量运行时可改设置 |
-| `index` | 装配：建实例、注册工具、191 个路由、生命周期 |
-| `client.js` | 单入口主从面板（10 组 / 11 页）+ 输入框上方认知轻条 |
+| `index` | 装配：建实例、注册工具、194 个路由、生命周期 |
+| `client.js` | 单入口主从面板（10 组 / 14 页）+ 输入框上方认知轻条 |
 
 #### ⑧ 外部联动（10 个）
 
@@ -948,7 +954,7 @@ plugin_manager remove_bundle target=dsh-cognition-engine
 ```sh
 npm install
 npm run build      # tsc → lib/
-npm test           # 847 项单元测试
+npm test           # 874 项单元测试
 npm run eval       # 评测用例 + token 预算门禁
 npm run e2e:host   # 真宿主多轮 E2E（本机 DSH 安装 + 临时 DSH_HOME + 本机 mock 模型，不碰真实数据）
 npm run check:docs # README 防漂移：规模数字（模块/行数/路由/工具/测试数）+ 本地链接 + 关键能力覆盖
@@ -958,7 +964,7 @@ npm run check:docs # README 防漂移：规模数字（模块/行数/路由/工�
 
 ### 质量门禁
 
-- 单元测试 **847 / 847**（含宿主契约、路由鉴权、POST JSON 协议、SSRF 钉 IP、事件接线、已提交注入快照）
+- 单元测试 **874 / 874**（含宿主契约、路由鉴权、POST JSON 协议、SSRF 钉 IP、事件接线、已提交注入快照）
 - 真宿主 E2E：`npm run e2e:host`（两轮 + 工具调用 + 快照/id 唯一性断言）
 - TypeScript 全严格模式：`strict` + `noUncheckedIndexedAccess` + `noUnusedLocals` + `noUnusedParameters` + `verbatimModuleSyntax` + `erasableSyntaxOnly`
 - 工具 schema 固定开销与单次调用输出上限在 `npm run eval` 里卡
@@ -1151,8 +1157,8 @@ Dynamic Cheatsheet 的消融有一列「空小抄」——给同样的解题指�
 
 本项目的机制设计来自以下工作。**只借鉴思想，未复制任何代码**——所有实现均为重新编写。
 
-> 源码注释里逐条标注了「哪段逻辑依据哪篇论文」。完整清单（87 条 / 67 篇论文 + 10 个项目）
-> 见 **[docs/references.md](docs/references.md)**，按模块和 arXiv 编号索引。
+> 源码注释里逐条标注了「哪段逻辑依据哪篇论文」。完整清单见 **[docs/references.md](docs/references.md)**，
+> 按模块和 arXiv 编号索引（含 RRSI 升级批次补充引用）。
 
 ### 记忆与主题
 
@@ -1245,9 +1251,20 @@ Dynamic Cheatsheet 的消融有一列「空小抄」——给同样的解题指�
 | [Is In-Context Learning Learning?](https://arxiv.org/abs/2409.15790) / [LLM 不能自我纠错推理](https://arxiv.org/abs/2310.01798) | 「反馈必须来自外部结果」的理论依据 |
 | [lm-evaluation-harness](https://github.com/EleutherAI/lm-evaluation-harness) / [SWE-bench](https://github.com/princeton-nlp/SWE-bench) / [Inspect AI](https://github.com/UKGovernmentBEIS/inspect_ai) / [promptfoo](https://github.com/promptfoo/promptfoo) | 数据集+prompt+指标绑定；容器化复现与缓存键；Task/Solver/Scorer 分层；声明式用例 + 断言 + 基线对比 |
 
+### 自演化与个人化（RRSI 升级，0.17.0）
+
+| 来源 | 借了什么 |
+|---|---|
+| [RRSI: Regularized Recursive Self-Improvement of Agent Harnesses](https://arxiv.org/abs/2609.24972v3) / [google-research/rrsi](https://github.com/google-research/rrsi)（Apache-2.0） | 受限 RRSI 的机制方向：反馈驱动候选、留出评估与噪声下限 δ、成本/频率/隐私门、anytime-valid 监控与回滚边界。**只借机制，未复制代码**；本插件是 TypeScript 零依赖本地实现，**论文结果不是本插件收益证据**，本机真实校准仍未通过（`insufficient`） |
+| [LongMemEval](https://arxiv.org/abs/2410.10813)（ICLR 2025） | 五维个人化评估维度（信息抽取 / 多会话推理 / 时序推理 / 知识更新 / 拒答）作本地夹具设计参考；官方 GPT-4o judge benchmark 不进门控 |
+| [Hyperband](https://arxiv.org/abs/1603.06560)（JMLR） | 多保真评估调度方向（L0/L1/L2 回退）；不是候选接受或回滚收益的证明 |
+| [OpenFeature](https://openfeature.dev/) | 开关状态/评估上下文规范参考（S15 B 开关只读展示与严格布尔校验）；非运行时依赖 |
+| [HAI Guidelines](https://doi.org/10.1145/3290605.3300233)（CHI 2019） | 界面可忽略/可纠正/后果可见的方向（回滚按钮、账本与原因可见）；非后端校准证据 |
+
 ### 特别说明
 
-- **作者是 AI**：本项目由 **DeepSeek V4.1-Flash（1017）** 在「许愿式编程」模式下逐轮完成——
+- **作者是 AI**：本项目由 **DeepSeek V4.1-Flash（1017）** 在「许愿式编程」模式下逐轮完成主体；
+  **S0–S15 受限 RRSI 升级**（自演化后端、升级页、学习候选页修复）由 **DeepSeek V4.1-Flash（1214）** 完成——
   设计、编码、测试、调研、修 bug、写文档、发版全是模型干的；人只提需求。
   （详见文首那段说明。）
 - 所有参考项目仅用于理解机制；代码、测试与文档均为原创实现，未包含上述项目的源码片段。
@@ -1265,14 +1282,27 @@ MIT
 
 > **Written by an AI.** Everything in this repository — design, code, tests, research, docs and release
 > steps — was produced by **DeepSeek V4.1-Flash (1017)** in a "wishful programming" loop, one turn at a
-> time. The human's only job was to state the wish and to call out any claim that did not hold up.
-> "We" below means that collaboration, not someone typing at a keyboard.
+> time; the **S0–S15 constrained-RRSI upgrade** (self-evolution loop, Upgrade page, Learning Candidates
+> fix) was done by **DeepSeek V4.1-Flash (1214)**. The human's only job was to state the wish and to
+> call out any claim that did not hold up. "We" below means that collaboration, not someone typing at a
+> keyboard.
 
 `dsh-cognition-engine` is a DeepSeek Harness plugin with **zero runtime dependencies and no external
-database** — everything is plain JSON/JSONL on local disk. It gives an agent five things:
+database** — everything is plain JSON/JSONL on local disk. Its v0.17.0 headline is one loop, not two
+separate features: **bitemporal memory × constrained RRSI self-evolution**.
 
 - 🧠 **Bitemporal memory** — keeps "true now" apart from "was true then"; four recall modes (current
-  truth / true at a time / what it knew then / associative).
+  truth / true at a time / what it knew then / associative). Superseded facts stay traceable, not erased.
+  This is the trusted history/feedback source for self-evolution.
+- ♻️ **Constrained RRSI self-evolution** — starts from feedback/failure signals in the bitemporal history,
+  builds candidates (playbook, skill, path rule, stance rule, small persona diff), runs local holdout
+  replay / calibration / gate, records ledger and snapshots, and rolls back automatically on negative
+  monitor signals. No reliable historical evidence → no change; every change and rollback is auditable.
+  Source-level evolution only proposes `ready_for_review` patches (no auto-merge/release), and the
+  statistical gate stays `insufficient` until real-data calibration passes — no benefit claims.
+
+The remaining four are the supporting layers:
+
 - 📌 **Playbook** — memories distilled into one page of rules **injected before every turn**, with
   `helpful/harmful` counts and expiry dates. The agent does not have to remember to look it up.
 - 🗂 **Source library** — an append-only ledger with a sha256 hash chain; every conclusion can be traced
@@ -1286,11 +1316,11 @@ database** — everything is plain JSON/JSONL on local disk. It gives an agent f
 
 | Item | Count |
 |---|---|
-| TypeScript modules | **95** (no runtime deps, no database) |
-| HTTP routes | **98** |
-| Panel pages | **10 groups / 11 pages** (single entry, master–detail) |
+| TypeScript modules | **152** (150 runtime + test/eval; no runtime deps, no database) |
+| HTTP routes | **194** |
+| Panel pages | **10 groups / 14 pages** (single entry, master–detail) |
 | Built-in tools | **11** (memory / recall / reflection / skills / clarification …) |
-| Papers and projects cited | **67 papers + 10 projects** (see [docs/references.md](docs/references.md)) |
+| Papers and projects cited | see [docs/references.md](docs/references.md) (includes the RRSI upgrade batch) |
 
 ### Architecture in one diagram
 
@@ -1318,7 +1348,7 @@ model output
 【offline】dreaming · distill · skill · wiki_incremental · purge · backup
 ```
 
-Full per-module map (95 modules across 8 layers, each with the paper it rests on) is in the
+Full per-module map (152 modules across 8 layers, each with the paper it rests on) is in the
 [架构](#架构) section — Chinese, but the tables are mostly identifiers and arXiv numbers.
 
 ### Why this exists
@@ -1361,3 +1391,30 @@ gains a single "认知引擎" (cognition engine) entry.
 ### License
 
 MIT.
+
+## 升级后端与 S15 前端模块（2026-12-29，S1–S15 已实现）
+
+按 `docs/plan-engineering-upgrade.md`（v0.20）实现的后端与自动链路。除 `rsiSourceEvolveEnabled`（B 外部运行器开关，默认 `false`，唯一新增默认关开关）和既有反思挡位外，不引入默认 off/只读/shadow 的惰性模块：`auto` 由确定性门控按数据/需求/能力/凭据/预算自动决定本次是否生效，无数据或证据不足只让**本次**不生效并写原因，模块继续自动采集。
+
+- 三态开关：`src/feature_mode.ts`（新字段 `featureModes` > 旧布尔 > auto）；注入类 `contextNotesEnabled`/`skillsEnabled`/`episodesInject` 与 `episodesEnabled`/`wikiIncremental`/`autoReflect`/`sedimentEnabled` 缺省 auto，显式旧值保留。门控不额外调 LLM。
+- 账本与快照：`src/rsi_ledger.ts`（`cognition-rsi-ledger.jsonl`；`cognition-rsi-snapshots/` 内容寻址 blobs + manifest sha256，支持写前快照与 fail-closed 校验）。
+- 信号与画像：`src/rsi_profile.ts`（`cognition-rsi-events.jsonl` / `cognition-rsi-profile.json`；只存归一化信号/哈希/引用，不存原文）。
+- 评估与校准：`src/rsi_measure.ts`（`cognition-rsi-evals.jsonl` / `cognition-rsi-calibration.jsonl`；δ_i 估计、保守 anytime-valid 区间、L0/L1/L2 多保真自动调度与回退、在线监控回滚信号、自动本地校准）。
+- 门控：`src/rsi_gate.ts`（逐 artifact 确定性校验 + 可选独立 critic + profile/δ_i/成本/频率门；结果写 ledger）。
+- 注入门控与账本：`src/auto_gate.ts` + 扩展 `src/injection_log.ts`/`render_injected_context.ts`/`commit_injected_step.ts`（`blocks/budget/dropped` 可复算；`cognition-injection.jsonl` 只在 commit 成功后从冻结快照派生写入，轮询不写盘，同 turn 幂等）。
+- 路径规则：`src/path_rules.ts`（只采结构化 `path`/`file_path`；cwd 解析、scope 隔离、归一化相对路径/哈希；重复证据候选走 `rsi_gate`；首触下一轮渲染生效）。
+- 立场护栏：`src/stance_guard.ts` + `stance.ts` 可选 `enforcement`/`match`（旧规则缺省 audit；`deny>ask>audit`；`ask` 缺审批宿主转 deny；审计脱敏）；`index.ts` 唯一 `tools/pre-execute` 入口顺序为 路径采集 → playbook 检查 → stance。
+- 演化与队列：`src/rsi_evolve.ts`（已判定反馈累积→pre-gate 候选→门控→apply；AutoScheduler 自动技能改走候选；`cognition-source-tasks.jsonl` 队列 + `cognition-source-attempts.jsonl` 归一化失败尝试；队列生成不依赖 B 开关）。
+- 人格自动入口：`src/rsi_persona.ts`（只 persona 小 diff；human 字节不变；锁定短语/边界删改硬拒；乐观并发 revision/parentHash；原子写+快照+账本；history.by='auto'；自动回滚 persona-only）。
+- 修剪：`src/rsi_pruner.ts`（只归档显式 auto 来源的 playbook/skill/context_note/path_rule；软归档可恢复；冷却/单写锁/快照；`SkillStore.archive/revive`、`ContextNote` 逐条归档扩展）。
+- 外部运行器：`scripts/source-evolve/run.mjs --tick|--watch`、`install-scheduler.mjs`/`uninstall-scheduler.mjs`（每用户计划任务；tick 先读 `cognition-settings.json` 的 `rsiSourceEvolveEnabled`，false 立即退出不读队列/不调模型/不建候选目录；true 自动 claim → 隔离 git worktree → 基线/回归 → 候选包；只有 ready_for_review 写 `cognition-source-evolve-latest.json` 通知 sink）。
+- **S15 前端观察/控制层**（2026-12-29）：`client.js` 在「观察」组新增 **升级** 页（10 组 / 14 页），只读汇总 A 自动状态与最近决策/回滚信号、本地校准、每用户 S_i 维度（无总分、无手填权重）、最近账本（不返回 diff）与仅对已接受自动产物显示的纠正式回滚、B 开关（默认 false + 警告；只写 settings 与审计，不启动 runner/不建计划任务/不调模型）、候选包摘要/S12 队列/失败报告；反思挡位保持设置页原样。新增路由（POST + JSON body，默认鉴权）：`POST /cognition-engine/upgrade/overview`、`POST /cognition-engine/upgrade/rollback`、`POST /cognition-engine/upgrade/source-evolve/toggle`。既有 **学习候选** 页改为拉全量 `/learn/list`（含 stats），顶部显示 总数/待审/已采用/已丢弃/事实/准则 与 全部/待审/已采用/已丢弃 筛选；`pending=0` 且 `total>0` 默认看历史/已采用，筛选为空时回退显示最近历史，只有 `total=0` 才显示空态；待审行「采用/拒绝」走 POST JSON body。`client.js` 的 `postAction` 显式改为 query→JSON body（`postJson`/`readJsonResponse` 统一错误处理，401 不显示成空成功）。
+
+### 已知限制（如实）
+
+- **S14B 真实数据校准尚未完成**：2026-12-29 本机已产生 `cognition-rsi-*` 真实运行文件，但启动自动校准记录为 `sampleCount=0 / calibrated=false`（`insufficient`：本地真实 holdout 样本不足，需 ≥10）；用此前真实注入反馈在临时目录做的离线回放得到 44 条 holdout、ΔS≈0.045、δ≈0.979、区间含 0 → 仍未校准。δ_i/阈值保持未校准默认（如 `z=2.0` 为 RRSI 默认工程取值，不是本地已校准阈值），不宣称收益，不阻断模块自动运行。
+- **S15 前端已随 0.17.0 发布**：`client.js` 升级页/学习候选页修复已落仓库、过测试并随 0.17.0 部署到 profile；需重启 DSH 应用后加载新版。B 开关仍由 `cognition-settings.json` 的 `rsiSourceEvolveEnabled` 驱动（默认 false），外部运行器每 tick 读取；页面开关只写设置与审计，不启动 runner。
+- **运行器依赖宿主配置**：`dsh headless` 的权限预设/审批策略按本机 0.4.0-rc.1 CLI 帮助与契约实现；若审批无法自动完成或 headless profile/模型不可用，任务标 failed 并写报告，不挂起。计划任务需在安装/升级阶段运行 `install-scheduler.mjs` 注册并校验，注册失败明确报错（不假装启用）。
+- **不宣称代码质量/收益提升**：S1–S15 只保证确定性自动链路、安全边界与受限自演化闭环结构；S14A 夹具/单测覆盖，真实数据校准未通过前不写“已提升”。
+- **已补自动闭环**：技能候选可经真实成功轨迹的时间留出回放（代理指标：成功轨迹覆盖率，只写聚合分数/哈希、不含原文）写 `EvalRecord` → 自动校准 δ_i → 门控；真实留出样本不足时仍按 `insufficient` 继续自动采集，不伪造通过。anytime-valid 回滚信号已能对已接受的自动产物执行真实反向操作（playbook retire/revive、skill/path_rule archive/revive、stance 停用、persona-only 快照回滚）并写 `rolled_back` 账本。
+  - 补充（全部后端项）：已为 playbook（注入反馈时间留出）、path_rule（路径纠正观察时间留出）、stance_rule（脱敏工具命中观察时间留出）、skill（成功轨迹时间留出）提供确定性本地回放代理评估器并写 EvalRecord/自动校准；persona 显式纠正按契约立即覆盖（硬门/human/并发校验仍执行），回滚前校验 afterHash（用户手改则记冲突不覆盖）。

@@ -3,6 +3,7 @@ import type { TemporalMemoryStore } from './memory.ts';
 import type { TemporalFact } from './memory.ts';
 import type { PlaybookStore } from './playbook.ts';
 import type { PetLinkConfig } from './pet_link.ts';
+import { type FeatureMode } from './feature_mode.ts';
 export interface ToolHost {
     /**
      * 宿主 tools.register（DSH 0.3.0+）。
@@ -547,8 +548,25 @@ export interface CognitionConfig {
     fetchTimeoutMs?: number;
     /** L2 单页最大字节，默认 2MB。 */
     fetchMaxBytes?: number;
+    /**
+     * （已移除）L2 抓取不允许抓本机回环。这个调试开关曾暴露在配置里，
+     * 误开就绕过全部内网限制；2026-12-14 起生产配置一律 allowLoopback=false，
+     * 只有单元测试直接构造 FetchPolicy 时才能传 True。
+     */
+    /**
+     * 三态功能开关表（S1）：auto/on/off；缺省 auto；新字段 > 旧布尔。
+     * 例外：rsiSourceEvolveEnabled 默认 false；reflectionMode/reflectionEffort 保留既有值。
+     */
+    featureModes?: Record<string, 'auto' | 'on' | 'off'>;
+    /** B 外部自动维护开关（S13；默认 false，唯一默认关的新手动开关） */
+    rsiSourceEvolveEnabled?: boolean;
+    /** 独立 critic 模型配置（S5；与主 llmProvider/llmModel 不同时才自动调用） */
+    criticProvider?: string;
+    criticModel?: string;
+    /** 注入总预算（字符，默认 6000；超预算按尾部裁剪并记录 dropped） */
+    maxInjectChars?: number;
 }
-export type ResolvedConfig = Required<Omit<CognitionConfig, 'tasksFile' | 'stateFile' | 'playbookFile' | 'topicsFile' | 'personaFile' | 'lockToken' | 'llmProvider' | 'llmModel' | 'injectMode' | 'entityAggregation' | 'petLink' | 'episodeFile'>> & {
+export type ResolvedConfig = Required<Omit<CognitionConfig, 'tasksFile' | 'stateFile' | 'playbookFile' | 'topicsFile' | 'personaFile' | 'lockToken' | 'llmProvider' | 'llmModel' | 'injectMode' | 'entityAggregation' | 'petLink' | 'episodeFile' | 'criticProvider' | 'criticModel'>> & {
     tasksFile?: string;
     stateFile?: string;
     playbookFile?: string;
@@ -574,6 +592,25 @@ export type ResolvedConfig = Required<Omit<CognitionConfig, 'tasksFile' | 'state
      *   其他    → auto（覆盖率 >= 10% 才开，用户 2026-11-28 要求）
      */
     entityAggregationMode: 'on' | 'off' | 'auto';
+    /** 注入类功能的三态模式（S6A） */
+    contextNotesMode: FeatureMode;
+    skillsMode: FeatureMode;
+    episodesInjectMode: FeatureMode;
+    /** S6B 旧默认关功能的模式（缺省 auto；显式旧值保留） */
+    episodesEnabledMode: FeatureMode;
+    wikiIncrementalMode: FeatureMode;
+    autoReflectMode: FeatureMode;
+    sedimentEnabledMode: FeatureMode;
+    petLinkMode: FeatureMode;
+    recordOnlyMode: FeatureMode;
+    autoReviseMode: FeatureMode;
+    /** learnLevel（off/fast/deep）三态模式；auto 时由门控选档（S6B） */
+    learnLevelMode: FeatureMode;
+    /** 原始 featureModes 表（透传） */
+    featureModes: Record<string, 'auto' | 'on' | 'off'>;
+    /** 独立 critic（仅在真正不同 provider/model 时才自动调用） */
+    criticProvider?: string;
+    criticModel?: string;
 };
 export declare const name = "cognition-engine";
 /** 需要 tools 服务才能注册工具。 */

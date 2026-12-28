@@ -86,6 +86,15 @@ export interface StanceItem {
    * 为空表示「来源不明」——不是错误，但没法追溯。
    */
   links?: StanceLink[];
+  /** S8 工具护栏：旧规则缺省按 audit（只记录不阻断）；不设 remind */
+  enforcement?: 'audit' | 'ask' | 'deny';
+  /** S8 结构化匹配：tools 精确（工具名），args 有界小写字面子串（无 regex） */
+  match?: { tools?: string[]; args?: string[] };
+  /** 规则来源：用户显式 / 自动候选 / 种子 */
+  enforcementSource?: 'user' | 'auto' | 'seed';
+  /** 自动候选的证据引用（哈希/编号，不含原文） */
+  evidenceRefs?: string[];
+  validTo?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -240,7 +249,17 @@ export class StanceStore {
    * @returns 这次种了几条；`skipped` 表示全部跳过（都种过）
    */
   seedIfNeeded(
-    seed: ReadonlyArray<{ kind: StanceKind; text: string; deny?: string[]; origin?: string }>,
+    seed: ReadonlyArray<{
+      kind: StanceKind;
+      text: string;
+      deny?: string[];
+      origin?: string;
+      enforcement?: 'audit' | 'ask' | 'deny';
+      match?: { tools?: string[]; args?: string[] };
+      enforcementSource?: 'user' | 'auto' | 'seed';
+      evidenceRefs?: string[];
+      validTo?: number;
+    }>,
   ): { seeded: number; skipped: boolean } {
     const data = this.load();
     const done = new Set(data.seededTexts ?? []);
@@ -271,6 +290,11 @@ export class StanceStore {
     origin?: string;
     /** UNIFY-02：结构化来源（origin 是人读的，这个是机器校验的） */
     links?: StanceLink[];
+    enforcement?: 'audit' | 'ask' | 'deny';
+    match?: { tools?: string[]; args?: string[] };
+    enforcementSource?: 'user' | 'auto' | 'seed';
+    evidenceRefs?: string[];
+    validTo?: number;
   }): StanceItem {
     const text = input.text.trim();
     if (text.length < 4) throw new Error('判据太短（至少 4 字）');
@@ -286,6 +310,11 @@ export class StanceStore {
       active: true,
       origin: input.origin ?? 'user',
       ...(input.links === undefined || input.links.length === 0 ? {} : { links: input.links }),
+      ...(input.enforcement === undefined ? {} : { enforcement: input.enforcement }),
+      ...(input.match === undefined ? {} : { match: input.match }),
+      ...(input.enforcementSource === undefined ? {} : { enforcementSource: input.enforcementSource }),
+      ...(input.evidenceRefs === undefined || input.evidenceRefs.length === 0 ? {} : { evidenceRefs: input.evidenceRefs }),
+      ...(input.validTo === undefined ? {} : { validTo: input.validTo }),
       createdAt: now,
       updatedAt: now,
     };
@@ -348,6 +377,11 @@ export class StanceStore {
       active?: boolean;
       /** UNIFY-02：传空数组 = 清空；不传 = 不改 */
       links?: StanceLink[];
+      enforcement?: 'audit' | 'ask' | 'deny';
+      match?: { tools?: string[]; args?: string[] };
+      enforcementSource?: 'user' | 'auto' | 'seed';
+      evidenceRefs?: string[];
+      validTo?: number;
     },
   ): StanceItem | undefined {
     const data = this.load();
@@ -392,6 +426,27 @@ export class StanceStore {
       const links = patch.links ?? [];
       if (links.length === 0) delete next.links;
       else next.links = links;
+    }
+
+    if ('enforcement' in patch) {
+      if (patch.enforcement === undefined) delete next.enforcement;
+      else next.enforcement = patch.enforcement;
+    }
+    if ('match' in patch) {
+      if (patch.match === undefined) delete next.match;
+      else next.match = patch.match;
+    }
+    if ('enforcementSource' in patch) {
+      if (patch.enforcementSource === undefined) delete next.enforcementSource;
+      else next.enforcementSource = patch.enforcementSource;
+    }
+    if ('evidenceRefs' in patch) {
+      if (patch.evidenceRefs === undefined || patch.evidenceRefs.length === 0) delete next.evidenceRefs;
+      else next.evidenceRefs = patch.evidenceRefs;
+    }
+    if ('validTo' in patch) {
+      if (patch.validTo === undefined) delete next.validTo;
+      else next.validTo = patch.validTo;
     }
 
     next.updatedAt = this.clock();

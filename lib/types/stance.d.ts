@@ -65,6 +65,18 @@ export interface StanceItem {
      * 为空表示「来源不明」——不是错误，但没法追溯。
      */
     links?: StanceLink[];
+    /** S8 工具护栏：旧规则缺省按 audit（只记录不阻断）；不设 remind */
+    enforcement?: 'audit' | 'ask' | 'deny';
+    /** S8 结构化匹配：tools 精确（工具名），args 有界小写字面子串（无 regex） */
+    match?: {
+        tools?: string[];
+        args?: string[];
+    };
+    /** 规则来源：用户显式 / 自动候选 / 种子 */
+    enforcementSource?: 'user' | 'auto' | 'seed';
+    /** 自动候选的证据引用（哈希/编号，不含原文） */
+    evidenceRefs?: string[];
+    validTo?: number;
     createdAt: number;
     updatedAt: number;
 }
@@ -125,6 +137,14 @@ export declare class StanceStore {
         text: string;
         deny?: string[];
         origin?: string;
+        enforcement?: 'audit' | 'ask' | 'deny';
+        match?: {
+            tools?: string[];
+            args?: string[];
+        };
+        enforcementSource?: 'user' | 'auto' | 'seed';
+        evidenceRefs?: string[];
+        validTo?: number;
     }>): {
         seeded: number;
         skipped: boolean;
@@ -136,6 +156,14 @@ export declare class StanceStore {
         origin?: string;
         /** UNIFY-02：结构化来源（origin 是人读的，这个是机器校验的） */
         links?: StanceLink[];
+        enforcement?: 'audit' | 'ask' | 'deny';
+        match?: {
+            tools?: string[];
+            args?: string[];
+        };
+        enforcementSource?: 'user' | 'auto' | 'seed';
+        evidenceRefs?: string[];
+        validTo?: number;
     }): StanceItem;
     remove(id: string): boolean;
     /**
@@ -180,6 +208,14 @@ export declare class StanceStore {
         active?: boolean;
         /** UNIFY-02：传空数组 = 清空；不传 = 不改 */
         links?: StanceLink[];
+        enforcement?: 'audit' | 'ask' | 'deny';
+        match?: {
+            tools?: string[];
+            args?: string[];
+        };
+        enforcementSource?: 'user' | 'auto' | 'seed';
+        evidenceRefs?: string[];
+        validTo?: number;
     }): StanceItem | undefined;
     list(activeOnly?: boolean): StanceItem[];
     /**

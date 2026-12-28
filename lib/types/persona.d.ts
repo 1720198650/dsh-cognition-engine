@@ -24,7 +24,7 @@ import { type DriftReport, type PersonaSnapshot } from './persona_drift.ts';
 /** 单块历史记录（revision 之外的第二条追溯线）。 */
 export interface PersonaHistoryEntry {
     at: number;
-    by: 'user' | 'agent' | 'system';
+    by: 'user' | 'agent' | 'system' | 'auto';
     op: 'create' | 'replace' | 'reset';
     beforeHash?: string;
     afterHash: string;

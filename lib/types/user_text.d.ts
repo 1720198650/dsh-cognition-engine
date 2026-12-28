@@ -25,7 +25,7 @@
  * |---|---|
  * | 93 | `【工作准则·索引】（正文用 cognition_recall 按 id 取…` |
  * | 32 | `Background subagent rXXXX finished and …` |
- * | 31 | `<path>D:\\dshgz\\_work\\…` |
+ * | 31 | `<path><workspace>\\_work\\…` |
  * | 19 | `[model changed: assistant turns above this point…` |
  * | — | `【本会话我尚未确认的假设】` / `【主题附注…` / `【资料库相关结论…` / `【上次同类情形】` |
  */

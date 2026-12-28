@@ -278,6 +278,8 @@ export interface PlaybookEntry {
    * 注入时把等级翻译成措辞——human 直接陈述，agent 标「AI 记录，待核实」。
    */
   origin: PlaybookOrigin;
+  /** S11：保留独立 auto 标记（markActive 会把 origin auto→agent，不能丢自动来源） */
+  autoOrigin?: boolean;
   /**
    * 何时适用（自然语言，如「发布版本时」「改 JS 脚本时」）。
    *
@@ -2043,7 +2045,10 @@ export class PlaybookStore {
     const entry = this.entryRef(id);
     if (entry === undefined) return;
     // 人工确认即晋升一级（auto → agent），但绝不跳到 human——human 只能用户手写
-    if (entry.origin === 'auto') entry.origin = 'agent';
+    if (entry.origin === 'auto') {
+      entry.autoOrigin = true;
+      entry.origin = 'agent';
+    }
     entry.status = 'active';
     entry.updatedAt = this.clock();
     // 已有 active 条数超限时，淘汰打分最低的
@@ -2071,4 +2076,3 @@ export class PlaybookStore {
       .sort((a, b) => score(a) - score(b) || a.updatedAt - b.updatedAt)[0];
   }
 }
-

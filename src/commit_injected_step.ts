@@ -25,6 +25,9 @@ export function loadCommittedInjection(api: any): any | null {
       systemText: parsed['systemText'],
       noteText: parsed['noteText'],
       combined: parsed['combined'],
+      ...(Array.isArray(parsed['blocks']) ? { blocks: parsed['blocks'] } : {}),
+      ...(parsed['budget'] !== null && typeof parsed['budget'] === 'object' ? { budget: parsed['budget'] } : {}),
+      ...(Array.isArray(parsed['dropped']) ? { dropped: parsed['dropped'] } : {}),
       restored: true,
     };
   } catch {
@@ -66,6 +69,9 @@ export function commitInjectedStepImpl(api: any, agentId: string, turn: number):
       systemText: before.text,
       noteText: api.stagedDynamicContext,
       combined,
+      ...(Array.isArray(before.blocks) ? { blocks: before.blocks } : {}),
+      ...(before.budget !== undefined ? { budget: before.budget } : {}),
+      ...(Array.isArray(before.dropped) ? { dropped: before.dropped } : {}),
     };
     api.lastCommittedInjection = snapshot;
     // 跨重启保留“最近一次已提交的注入快照”：面板显示的是上次真实提交，
@@ -77,6 +83,17 @@ export function commitInjectedStepImpl(api: any, agentId: string, turn: number):
       api.renameSync(temp, file);
     } catch {
       /* 快照持久化失败不影响本轮注入 */
+    }
+    try {
+      if (api.injectionLog !== undefined && typeof api.injectionLog.recordFromCommit === 'function') {
+        api.injectionLog.recordFromCommit(agentId, turn, before.ruleIds, before.chars, {
+          ...(Array.isArray(before.blocks) ? { blocks: before.blocks } : {}),
+          ...(before.budget !== undefined ? { budget: before.budget } : {}),
+          ...(Array.isArray(before.dropped) ? { dropped: before.dropped } : {}),
+        });
+      }
+    } catch {
+      /* 注入账本写失败不影响本轮注入 */
     }
     try {
       api.turnTracker.setCurrentInjection(agentId, turn, before.ruleIds, before.chars);

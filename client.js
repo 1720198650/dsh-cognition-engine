@@ -2,7 +2,7 @@
  * client.js — 页面可视化（Client 半区）
  *
  * 两个挂载点：
- *   1. `main` + `sidebar.panellist` —— 侧边栏一级面板（主从布局，10 组 / 13 页）
+ *   1. `main` + `sidebar.panellist` —— 侧边栏一级面板（主从布局，10 组 / 14 页）
  *   2. `conversation.input.dock` —— 输入框上方一行「认知」轻条（本轮注入多少字）
  *
  * 全部数据走 HTTP，**不进模型上下文、不消耗 token**。
@@ -15,7 +15,7 @@
 
 // ⚠️ 构建标记：用于肉眼确认「面板加载的是哪一版 client.js」。
 // 调试用——每次 build 后这个时间戳会变，面板上能看到就说明是这一版。
-const CLIENT_BUILD = "2026-12-25 22:12";
+const CLIENT_BUILD = "2026-12-29 01:28";
 
 // U1b 无障碍（frontend-design 底线）：focus-visible 焦点环 + prefers-reduced-motion。
 // 伪类/媒体查询内联 style 写不了，注入一次 <style>；用 .cog-ui 作用域，避免影响宿主 UI。
@@ -206,6 +206,32 @@ function createNextPanel(ctx) {
     const [url, nextInit] = normalizePost(p, Object.assign({}, init || {}, { headers: hd }));
     return fetch(url, Object.assign({}, nextInit || {}, { headers: Object.assign({}, hd, (nextInit && nextInit.headers) || {}) }));
   };
+  // S15：新接口一律 POST + JSON 请求体（禁止把参数拼到 URL query；routes.ts 会 400 QUERY_NOT_ALLOWED）。
+  // 返回 Response；调用方用 readJsonResponse 统一处理 401/400/500 与错误文案。
+  const postJson = (path, body) => fetchT(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body === undefined ? {} : body),
+  });
+  // 统一解析响应：非 2xx 或 {ok:false} 抛出带 error 文案的 Error；不把异常当成功/空。
+  const readJsonResponse = (r) => r.text().then((txtRaw) => {
+    let data = {};
+    try { data = txtRaw ? JSON.parse(txtRaw) : {}; } catch (e) { data = {}; }
+    if (!r.ok) {
+      const base = (data && (data.error || data.code)) || ('HTTP ' + r.status);
+      const msg = r.status === 401 ? ('未授权（口令无效或未设置）：' + base) : String(base);
+      const err = new Error(msg);
+      err.status = r.status;
+      err.code = data && data.code;
+      throw err;
+    }
+    if (data && data.ok === false) {
+      const err = new Error(String(data.error || '未知原因'));
+      err.status = r.status;
+      throw err;
+    }
+    return data;
+  });
 
   // ---- primitives ----
   // Badge：§13 —— success/warn 对比不足，只做「填充底 + label 文字」，绝不当文字色
@@ -251,7 +277,7 @@ function createNextPanel(ctx) {
     ['规则', [['playbook', '规则']]],
     ['经验', [['episodes', '经验']]],
     ['收件', [['inbox', '资料库'], ['learning', '学习候选']]],
-    ['观察', [['sediment', '沉淀'], ['persona', '人格'], ['observe', '超级代理']]],
+    ['观察', [['sediment', '沉淀'], ['persona', '人格'], ['observe', '超级代理'], ['upgrade', '升级']]],
     ['技能', [['skills', '技能']]],
     ['高级', [['advanced', '诊断']]],
     ['设置', [['settings', '设置']]],
@@ -274,6 +300,12 @@ function createNextPanel(ctx) {
     const [snaps, setSnaps] = React.useState(null);
     const [learn, setLearn] = React.useState(null);
     const [learnErr, setLearnErr] = React.useState(null);
+    const [learnFilter, setLearnFilter] = React.useState('auto');
+    const [upg, setUpg] = React.useState(null);
+    const [upgErr, setUpgErr] = React.useState(null);
+    const [upgLoading, setUpgLoading] = React.useState(false);
+    const [upgTick, setUpgTick] = React.useState(0);
+    const [upgPending, setUpgPending] = React.useState(false);
     const [sed, setSed] = React.useState(null);
     const [sedErr, setSedErr] = React.useState(null);
     const [perData, setPerData] = React.useState(null);
@@ -382,12 +414,22 @@ function createNextPanel(ctx) {
     React.useEffect(() => {
       if (tab !== 'learning') return () => {};
       let alive = true; setLearnErr(null);
-      fetchT('/cognition-engine/learn/list?status=pending', { cache: 'no-store' })
+      fetchT('/cognition-engine/learn/list', { cache: 'no-store' })
         .then((x) => (x.ok ? x.json() : Promise.reject('HTTP ' + x.status)))
         .then((d) => { if (alive) setLearn(d); })
         .catch((ev) => { if (alive) { setLearn(null); setLearnErr(String((ev && ev.message) || ev)); } });
       return () => { alive = false; };
     }, [tab]);
+    React.useEffect(() => {
+      if (tab !== 'upgrade') return () => {};
+      let alive = true; setUpgLoading(true); setUpgErr(null);
+      postJson('/cognition-engine/upgrade/overview', {})
+        .then((r) => readJsonResponse(r))
+        .then((d) => { if (alive) setUpg(d); })
+        .catch((ev) => { if (alive) { setUpg(null); setUpgErr(String((ev && ev.message) || ev)); } })
+        .finally(() => { if (alive) setUpgLoading(false); });
+      return () => { alive = false; };
+    }, [tab, upgTick]);
     React.useEffect(() => {
       if (tab !== 'sediment') return () => {};
       let alive = true; setSedErr(null);
@@ -529,16 +571,26 @@ function createNextPanel(ctx) {
     const [envFor, setEnvFor] = React.useState(null);
     const [editId, setEditId] = React.useState(null);
     const [sel, setSel] = React.useState({});
-    const postAction = (path, label) => {
+    // S15：postAction 显式改为 POST + JSON 请求体：历史调用方仍把参数拼在 path 的 query 上，
+    // 这里把 query 解析成 JSON 对象，URL 抹掉查询串（与 routes.ts 的 POST 协议一致）。
+    const postAction = (path, label, bodyObj) => {
       try {
-        return fetchT(path, { method: 'POST' })
-          .then((r) => r.json().catch(() => ({})))
+        let url = String(path || '');
+        const payload = Object.assign({}, bodyObj || {});
+        const q = url.indexOf('?');
+        if (q >= 0) {
+          new URLSearchParams(url.slice(q + 1)).forEach((v, k) => {
+            if (!Object.prototype.hasOwnProperty.call(payload, k)) payload[k] = v;
+          });
+          url = url.slice(0, q);
+        }
+        return postJson(url, payload)
+          .then((r) => readJsonResponse(r))
           .then((d) => {
-            if (d && d.ok === false) showToast('未生效：' + String(d.error || '未知原因'), true);
-            else if (label) showToast(label + ' 已生效');
+            if (label) showToast(label + ' 已生效');
             return d;
           })
-          .catch(() => { showToast('请求失败', true); return null; });
+          .catch((ev) => { showToast('未生效：' + String((ev && ev.message) || '请求失败'), true); return null; });
       } catch (err) { showToast('请求失败', true); return Promise.resolve(null); }
     };
     const reloadLib = () => { fetchT('/cognition-engine/sources/list', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((d) => { if (d) setLib(d); }).catch(() => {}); };
@@ -547,7 +599,7 @@ function createNextPanel(ctx) {
     const PBACT = { helpful: '标助益', harmful: '标有害', retire: '停用', revive: '恢复', promote: '晋升', accept: '升正' };
     const pbAct = (id, action, extra) => postAction('/cognition-engine/playbook/act?id=' + encodeURIComponent(id) + '&action=' + action + (extra || ''), PBACT[action] || action).then(() => setTimeout(reloadPb, 300));
     const refreshState = () => { fetchT('/cognition-engine/state', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((d) => { if (d) setMem(d); }).catch(() => {}); };
-    const reloadLearn = () => { fetchT('/cognition-engine/learn/list?status=pending', { cache: 'no-store' }).then((x) => (x.ok ? x.json() : null)).then((d) => { if (d) setLearn(d); }).catch(() => {}); };
+    const reloadLearn = () => { fetchT('/cognition-engine/learn/list', { cache: 'no-store' }).then((x) => (x.ok ? x.json() : null)).then((d) => { if (d) setLearn(d); }).catch(() => {}); };
     const reloadSkills = () => { fetchT('/cognition-engine/skill-index', { cache: 'no-store' }).then((x) => (x.ok ? x.json() : null)).then((d) => { if (d) setSk(d); }).catch(() => {}); };
     const miniBtn = (text, fn, color) => h('button', { type: 'button', onClick: fn, style: { font: 'inherit', fontSize: TY.xs, padding: '2px 9px', borderRadius: RD.control, cursor: 'pointer', border: '1px solid ' + C.border2, background: 'transparent', color: color || C.label2 } }, text);
     // 带语义色的按钮：色边框 + 浅色填充 + label 深字（§13：绿/黄作文字色对比不足，故不直接用彩字）
@@ -994,26 +1046,321 @@ function createNextPanel(ctx) {
       dispatchCard,
       h('div', { style: { fontSize: TY.xs, color: C.label2, marginTop: SP.sm } }, '沉积 / 人格子页在 R4b-2 细化。'));
 
-    // ── 学习候选页（读 /learn/list?status=pending）──
+    // ── 学习候选页（S15：全量统计 + 筛选 + 历史，禁止空白/误报空态；读 /learn/list 无 status 返回全部 + stats）──
     const learnItems = learn && Array.isArray(learn.items) ? learn.items : [];
     const learnStats = (learn && learn.stats) || {};
     const KIND = { fact: '事实', rule: '准则', skill: '技能', procedure: '流程' };
-    const learnItem = (cd) => Card(h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
-      h('div', { style: { fontSize: TY.md, color: C.label, lineHeight: '20px', wordBreak: 'break-word' } }, String(cd.content || '')),
-      h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center', fontSize: TY.xs, color: C.label2 } },
-        Badge(KIND[cd.kind] || String(cd.kind || '?'), C.border2),
-        Badge(cd.scope === 'user' ? '关于你' : '世界知识', C.border2),
-        h('span', null, '置信 ' + (Math.round((cd.confidence || 0) * 100) / 100)),
-        cd.subject ? h('span', { style: { opacity: 0.58 } }, String(cd.subject)) : null,
-        cd.needsQuote ? Badge('建议补原文', C.warn) : null,
-        (cd.anchorFlags && cd.anchorFlags.length) ? Badge('锚可疑', C.err) : null),
-      cd.anchor && cd.anchor.quote ? h('div', { style: { fontSize: TY.xs, color: C.label2, lineHeight: '17px', opacity: 0.85 } }, '引文：' + String(cd.anchor.quote).slice(0, 160)) : null,
-      h('div', { style: { display: 'flex', gap: 6, marginTop: 2 } },
-        miniBtn('采用', () => { postAction('/cognition-engine/learn/accept?id=' + encodeURIComponent(cd.id)); setTimeout(reloadLearn, 300); }),
-        danger('拒绝', 'learn:' + cd.id, () => execDel('/cognition-engine/learn/reject?id=' + encodeURIComponent(cd.id) + '&reason=' + encodeURIComponent('用户手动拒绝'), reloadLearn)))), { marginBottom: SP.sm });
-    const learningPage = learnErr ? h('div', { style: { display: 'flex', flexDirection: 'column' } }, SectionTitle('学习候选'), Empty('读取 /learn/list 失败：' + learnErr)) :
+    const LEARN_STATUS = { pending: '待审', accepted: '已采用', rejected: '已丢弃' };
+    const learnTotal = Number(learnStats.total || 0);
+    const learnPending = Number(learnStats.pending || 0);
+    const learnAccepted = Number(learnStats.accepted || 0);
+    const learnRejected = Number(learnStats.rejected || 0);
+    const learnByKind = learnStats.byKind || {};
+    const learnTime = (t) => { try { return t ? new Date(Number(t)).toLocaleString() : ''; } catch (e) { return ''; } };
+    // 默认规则：有待审看待审；无待审但有历史看已采用/历史；total=0 才空态
+    const learnEffective = learnFilter === 'auto'
+      ? (learnPending > 0 ? 'pending' : (learnTotal > 0 ? 'accepted' : 'all'))
+      : learnFilter;
+    const learnFiltered = learnEffective === 'all' ? learnItems : learnItems.filter((cd) => cd && cd.status === learnEffective);
+    // 有数据但当前筛选为空：必须回退显示最近历史，不得只剩一句“没有待审”
+    const learnShowFallback = learnItems.length > 0 && learnFiltered.length === 0;
+    const learnShown = (learnShowFallback ? learnItems : learnFiltered).slice(0, 100);
+    const learnStatBox = h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' } },
+      Badge('总数 ' + learnTotal, C.border2),
+      Badge('待审 ' + learnPending, learnPending > 0 ? C.warn : C.border2),
+      Badge('已采用 ' + learnAccepted, C.ok),
+      Badge('已丢弃 ' + learnRejected, C.border2),
+      Badge('事实 ' + Number(learnByKind.fact || 0), C.border2),
+      Badge('准则 ' + Number(learnByKind.rule || 0), C.border2),
+      Number(learnByKind.skill || 0) > 0 ? Badge('技能 ' + Number(learnByKind.skill || 0), C.border2) : null);
+    const learnTabBtn = (key, labelText, n) => h('button', {
+      key: 'lt-' + key, type: 'button', onClick: () => setLearnFilter(key),
+      style: { font: 'inherit', fontSize: TY.xs, padding: '3px 10px', borderRadius: RD.control, cursor: 'pointer',
+        border: '1px solid ' + (learnEffective === key ? C.brand : C.border2),
+        background: learnEffective === key ? 'color-mix(in srgb, ' + C.brand + ' 12%, transparent)' : 'transparent',
+        color: learnEffective === key ? C.label : C.label2, fontWeight: learnEffective === key ? 600 : 400 },
+    }, labelText + ' ' + n);
+    const learnItem = (cd) => {
+      const st = String(cd.status || '');
+      const acceptPending = () => {
+        postJson('/cognition-engine/learn/accept', { id: cd.id })
+          .then((r) => readJsonResponse(r))
+          .then(() => { showToast('已采用'); reloadLearn(); })
+          .catch((ev) => showToast('未生效：' + String((ev && ev.message) || '请求失败'), true));
+      };
+      const rejectPending = () => {
+        postJson('/cognition-engine/learn/reject', { id: cd.id, reason: '用户手动拒绝' })
+          .then((r) => readJsonResponse(r))
+          .then(() => { showToast('已丢弃'); reloadLearn(); })
+          .catch((ev) => showToast('未生效：' + String((ev && ev.message) || '请求失败'), true));
+      };
+      return Card(h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+        h('div', { style: { fontSize: TY.md, color: C.label, lineHeight: '20px', wordBreak: 'break-word' } }, String(cd.content || '')),
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center', fontSize: TY.xs, color: C.label2 } },
+          Badge(LEARN_STATUS[st] || st || '?', st === 'pending' ? C.warn : st === 'accepted' ? C.ok : C.border2),
+          Badge(KIND[cd.kind] || String(cd.kind || '?'), C.border2),
+          Badge(cd.scope === 'user' ? '关于你' : '世界知识', C.border2),
+          h('span', null, '置信 ' + (Math.round((cd.confidence || 0) * 100) / 100)),
+          cd.subject ? h('span', { style: { opacity: 0.58 } }, String(cd.subject)) : null,
+          cd.needsQuote ? Badge('建议补原文', C.warn) : null,
+          (cd.anchorFlags && cd.anchorFlags.length) ? Badge('锚可疑', C.err) : null,
+          h('span', { style: { opacity: 0.6 } }, learnTime(cd.createdAt))),
+        cd.anchor && cd.anchor.quote ? h('div', { style: { fontSize: TY.xs, color: C.label2, lineHeight: '17px', opacity: 0.85 } }, '引文：' + String(cd.anchor.quote).slice(0, 160)) : null,
+        st === 'accepted' ? h('div', { style: { fontSize: TY.xs, color: C.label2 } }, '已采用 → ' + String(cd.acceptedRef || '（无引用）')) : null,
+        st === 'rejected' ? h('div', { style: { fontSize: TY.xs, color: C.label2 } }, '丢弃原因：' + String(cd.note || '已丢弃')) : null,
+        st === 'pending' ? h('div', { style: { display: 'flex', gap: 6, marginTop: 2, alignItems: 'center' } },
+          miniBtn('采用', acceptPending),
+          danger('拒绝', 'learn:' + cd.id, rejectPending)) : null), { marginBottom: SP.sm });
+    };
+    const learningPage = learnErr ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: SP.sm } },
+      SectionTitle('学习候选'),
+      Empty('读取 /learn/list 失败：' + learnErr),
+      h('div', null, miniBtn('重试', () => reloadLearn()))) :
       learn === null ? h('div', { style: { display: 'flex', flexDirection: 'column' } }, SectionTitle('学习候选'), Empty('载入中…')) :
-      mdPage('learning', '学习候选', '待审 ' + String(learnStats.pending != null ? learnStats.pending : learnItems.length) + ' 条', learnItems, (cd) => cd.id, (cd) => String(cd.content || ''), (cd) => [KIND[cd.kind] || String(cd.kind || '')], (cd) => learnItem(cd), '没有待审候选。资料库提炼出的新知识会先排在这里等你点头。');
+      h('div', { style: { display: 'flex', flexDirection: 'column', gap: SP.sm } },
+        SectionTitle('学习候选', '统计来自全量候选；历史不会因为待审为 0 消失'),
+        Card(h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+          learnStatBox,
+          h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
+            learnTabBtn('all', '全部', learnTotal),
+            learnTabBtn('pending', '待审', learnPending),
+            learnTabBtn('accepted', '已采用', learnAccepted),
+            learnTabBtn('rejected', '已丢弃', learnRejected),
+            miniBtn('刷新', () => reloadLearn())),
+          hint(learnPending === 0 && learnTotal > 0
+            ? ('当前无待审（自动采用默认开启：已采用 ' + learnAccepted + ' / 已丢弃 ' + learnRejected + '）；下面显示历史候选，不是空白。')
+            : (learnPending > 0
+              ? ('有 ' + learnPending + ' 条待审；只有待审行可「采用/拒绝」。自动采用开启时新候选会很快被消费。')
+              : '资料库提炼或对话纠正后会自动产生候选（autoAccept 默认自动采用）；有数据后会显示在这里，不会只显示待审。')))),
+        learnItems.length === 0
+          ? Empty('还没有学习候选。资料库提炼出的新知识或对话纠正后会自动产生候选（autoAccept 默认自动采用），有数据后会显示在这里。')
+          : (learnShowFallback
+            ? hint('当前筛选「' + (LEARN_STATUS[learnEffective] || learnEffective) + '」下暂无候选；下面回退显示最近历史（全量 ' + learnTotal + ' 条）。')
+            : (learnFiltered.length > 100 ? hint('仅显示最近 100 条（当前筛选共 ' + learnFiltered.length + ' 条，全量 ' + learnTotal + ' 条）。') : null)),
+        learnItems.length > 0 ? learnShown.map((cd, i) => h('div', { key: cd.id || ('lc-' + i) }, learnItem(cd))) : null);
+
+    // ── 升级页（S15：自动状态/维度/账本回滚/B 外部维护；只读汇总 + 仅纠正式回滚与 B 开关）──
+    const upgData = upg || {};
+    const upgProfile = upgData.profile || {};
+    const upgCal = upgData.calibration || null;
+    const upgDecisions = Array.isArray(upgData.decisions) ? upgData.decisions : [];
+    const upgLedger = Array.isArray(upgData.ledger) ? upgData.ledger : [];
+    const upgRollbacks = Array.isArray(upgData.rollbacks) ? upgData.rollbacks : [];
+    const upgSE = upgData.sourceEvolve || {};
+    const upgLatest = upgSE.latest || null;
+    const upgQueue = upgSE.queue || { counts: {}, total: 0, recent: [] };
+    const upgCandidates = Array.isArray(upgSE.candidates) ? upgSE.candidates : [];
+    const upgWarnings = Array.isArray(upgData.warnings) ? upgData.warnings : [];
+    const upgTime = (t) => { try { return t ? new Date(Number(t)).toLocaleString() : '—'; } catch (e) { return '—'; } };
+    const upgNum = (n) => (typeof n === 'number' && isFinite(n) ? (Math.round(n * 10000) / 10000).toString() : '—');
+    const upgRow = (k, v) => h('div', { style: { display: 'flex', gap: 8, fontSize: TY.xs, color: C.label2, alignItems: 'baseline' } },
+      h('span', { style: { flexShrink: 0 } }, k),
+      h('span', { style: { color: C.label, wordBreak: 'break-word', fontVariantNumeric: 'tabular-nums' } }, String(v)));
+    const upgSmall = (t) => h('div', { style: { fontSize: TY.xs, color: C.label2, lineHeight: '18px', wordBreak: 'break-word' } }, t);
+    const upgBlock = (title, subtitle, kids) => Card(h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+      h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } },
+        h('div', { style: { fontSize: TY.md, fontWeight: 600, color: C.label } }, title),
+        subtitle ? h('div', { style: { fontSize: TY.xs, color: C.label2 } }, subtitle) : null),
+      ...kids));
+    const UPG_VERDICT = { accepted: '已接受', rejected: '已拒绝', pruned: '已归档', revived: '已恢复', rolled_back: '已回滚', shadow: '影子' };
+    const UPG_VERDICT_TONE = { accepted: C.ok, rejected: C.warn, pruned: C.border2, revived: C.ok, rolled_back: C.warn, shadow: C.border2 };
+    const UPG_TIER = { explicit_directive: '显式指令', explicit_confirm: '明确确认', explicit_reject: '明确否定', implicit_dissatisfaction: '隐式不满', implicit_accept: '隐式接受', passive: '被动轮次', unknown: '未知' };
+    const UPG_QUEUE = { pending: '待处理', claimed: '已领取', completed: '已完成', failed: '失败', rejected: '已拒绝', expired: '已过期' };
+    const upgGateOk = upgProfile.gate === 'sufficient';
+    const upgDims = Array.isArray(upgProfile.dimensions) ? upgProfile.dimensions : [];
+    const upgTiers = upgProfile.tierCounts || {};
+    const runUpgRollback = (artifactId) => {
+      if (upgPending) return;
+      setUpgPending(true);
+      postJson('/cognition-engine/upgrade/rollback', { artifactId })
+        .then((r) => readJsonResponse(r))
+        .then((d) => {
+          if (d && d.rolledBack) showToast('已回滚 ' + String(d.artifactType || '产物') + '（' + String(d.reason || '已回滚') + '）');
+          else showToast('未回滚：' + String((d && d.reason) || '未知原因'), true);
+          setUpgTick((v) => v + 1);
+        })
+        .catch((ev) => showToast('未生效：' + String((ev && ev.message) || '请求失败'), true))
+        .finally(() => setUpgPending(false));
+    };
+    const runUpgToggle = (enabled) => {
+      if (upgPending) return;
+      setUpgPending(true);
+      postJson('/cognition-engine/upgrade/source-evolve/toggle', { enabled: enabled === true })
+        .then((r) => readJsonResponse(r))
+        .then((d) => {
+          showToast((d && d.enabled ? '已开启' : '已关闭') + '：' + String((d && d.note) || '已保存'));
+          setUpgTick((v) => v + 1);
+        })
+        .catch((ev) => showToast('未生效：' + String((ev && ev.message) || '请求失败'), true))
+        .finally(() => setUpgPending(false));
+    };
+    const upgDecisionsUi = upgDecisions.length === 0
+      ? upgSmall('暂无自动决策记录（继续自动采集中）。')
+      : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } }, upgDecisions.map((d, i) => h('div', {
+        key: 'ud-' + i, style: { display: 'flex', flexDirection: 'column', gap: 2, paddingTop: i === 0 ? 0 : 5, borderTop: i === 0 ? 'none' : '1px solid ' + C.border1 },
+      },
+        h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: TY.xs, color: C.label2 } },
+          Badge(d.active ? '生效中' : '未生效', d.active ? C.ok : C.border2),
+          h('span', { style: { color: C.label, fontWeight: 500 } }, String(d.feature || '—')),
+          h('span', null, 'mode=' + String(d.mode || 'auto')),
+          h('span', { style: { opacity: 0.65 } }, upgTime(d.at))),
+        upgSmall(String(d.detail || '（无原因）').slice(0, 180)))));
+    const upgRollbacksUi = upgRollbacks.length === 0
+      ? upgSmall('暂无回滚信号/回滚记录。')
+      : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } }, upgRollbacks.map((x, i) => h('div', {
+        key: 'ur-' + i, style: { display: 'flex', flexDirection: 'column', gap: 2, paddingTop: i === 0 ? 0 : 5, borderTop: i === 0 ? 'none' : '1px solid ' + C.border1 },
+      },
+        h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: TY.xs, color: C.label2 } },
+          Badge(x.op === 'rsi.rollback' ? '已执行回滚' : '回滚信号', x.op === 'rsi.rollback' ? C.warn : C.border2),
+          x.artifactId ? h('span', null, String(x.artifactId)) : null,
+          h('span', { style: { opacity: 0.65 } }, upgTime(x.at))),
+        upgSmall(String(x.detail || '')))));
+    const upgLedgerUi = upgLedger.length === 0
+      ? upgSmall('暂无账本记录（自动演化产生候选后会写账本）。')
+      : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } }, upgLedger.slice().reverse().map((e, i) => h('div', {
+        key: 'ul-' + i + '-' + String(e.at || '') + '-' + String(e.candidateId || ''),
+        style: { display: 'flex', flexDirection: 'column', gap: 3, paddingTop: i === 0 ? 0 : 6, borderTop: i === 0 ? 'none' : '1px solid ' + C.border1 },
+      },
+        h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: TY.xs, color: C.label2 } },
+          Badge(UPG_VERDICT[e.verdict] || String(e.verdict || '?'), UPG_VERDICT_TONE[e.verdict] || C.border2),
+          e.artifactType ? Badge(String(e.artifactType), C.border2) : null,
+          e.action ? h('span', null, '动作 ' + String(e.action)) : null,
+          h('span', { style: { opacity: 0.65 } }, upgTime(e.at)),
+          h('span', { style: { opacity: 0.55, fontVariantNumeric: 'tabular-nums' } }, String(e.candidateId || ''))),
+        h('div', { style: { fontSize: TY.sm, color: C.label, wordBreak: 'break-word' } },
+          '目标 ' + String(e.targetId || '—') + (e.component ? ' · ' + String(e.component) : '')),
+        (e.reasons && e.reasons.length) ? upgSmall('原因：' + e.reasons.join('；')) : null,
+        (e.deltaS != null || e.S != null || e.C != null)
+          ? upgSmall('ΔS ' + upgNum(e.deltaS) + ' · S ' + upgNum(e.S) + ' · C ' + (e.C != null ? upgNum(e.C) : '无费用记录'))
+          : upgSmall('C 无费用记录'),
+        (e.evidence && e.evidence.length) ? h('div', { style: { fontSize: TY.xs, color: C.label2, opacity: 0.75, wordBreak: 'break-all' } }, '证据（哈希/引用）：' + e.evidence.join(' · ')) : null,
+        e.snapshotId ? h('div', { style: { fontSize: TY.xs, color: C.label2, opacity: 0.6, wordBreak: 'break-all' } }, '快照：' + String(e.snapshotId)) : null,
+        e.rollbackEligible ? h('div', { style: { display: 'flex', gap: 6, marginTop: 2, alignItems: 'center' } },
+          danger('回滚', 'rb:' + String(e.targetId || '') + ':' + String(e.at || '') + ':' + i, () => runUpgRollback(String(e.targetId || '')))) : null)));
+    const upgQueueRows = Array.isArray(upgQueue.recent) ? upgQueue.recent : [];
+    const upgFailedReports = upgQueueRows.filter((t) => (t.status === 'failed' || t.status === 'rejected' || t.status === 'expired') && t.resultRef);
+    const upgCounts = upgQueue.counts || {};
+    const upgPage = upgErr
+      ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: SP.sm } },
+        SectionTitle('升级', '自动演化观察与可纠正控制'),
+        Empty('读取 /upgrade/overview 失败：' + upgErr),
+        h('div', null, miniBtn('重试', () => setUpgTick((v) => v + 1))))
+      : upg === null
+        ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: SP.sm } },
+          SectionTitle('升级', '自动演化观察与可纠正控制'),
+          Empty(upgLoading ? '载入中…（只读汇总）' : '暂无数据。'))
+        : h('div', { style: { display: 'flex', flexDirection: 'column', gap: SP.sm } },
+          h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } },
+            SectionTitle('升级', '自动演化观察与可纠正控制 · 只读汇总，不调模型、不耗 token'),
+            miniBtn('刷新', () => setUpgTick((v) => v + 1))),
+          upgWarnings.length > 0 ? upgSmall('部分数据源读取异常：' + upgWarnings.join('；')) : null,
+          // 1) A 自动状态与最近决策
+          upgBlock('A · 自动状态与最近决策', 'A 自动链路始终自动运行；这里只读观察状态与最近决策', [
+            h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
+              Badge(upgGateOk ? '画像证据充分（sufficient）' : '证据不足（insufficient）', upgGateOk ? C.ok : C.border2),
+              Badge('证据 ' + String(upgProfile.evidenceCount != null ? upgProfile.evidenceCount : 0), C.border2),
+              Badge('显式 ' + String(upgProfile.explicitCount != null ? upgProfile.explicitCount : 0), C.border2)),
+            upgSmall(upgGateOk ? '画像证据充分：仅表示统计门可参与；是否接受仍受确定性/校准门约束。' : '证据不足是当前状态，不是关闭：继续自动采集，证据够了自动参与门控。'),
+            upgRow('画像更新用户', String(upgProfile.userId || '—')),
+            upgRow('本地校准', upgCal === null
+              ? '暂无校准记录（insufficient / 未校准）'
+              : ((upgCal.calibrated ? '已校准' : '未校准（insufficient）') + ' · 样本 ' + String(upgCal.sampleCount) + ' · 估计 ΔS ' + upgNum(upgCal.estimate) + ' · δ ' + upgNum(upgCal.delta) + ' · 区间宽 ' + upgNum(upgCal.ciWidth))),
+            upgCal !== null && upgCal.insufficientReason ? upgSmall('校准未通过原因：' + String(upgCal.insufficientReason)) : null,
+            upgCal !== null ? upgSmall('校准方法：' + String(upgCal.method || '—') + ' · 时间 ' + upgTime(upgCal.at) + (upgCal.fixtureOnly ? ' · 仅夹具数据' : '') + '。校准只作本地统计，不宣称插件收益。') : null,
+            h('div', { style: { height: 1, background: C.border1, margin: '2px 0' } }),
+            h('div', { style: { fontSize: TY.sm, fontWeight: 600, color: C.label } }, '最近自动门控决策（最多 50 条，来自审计）'),
+            upgDecisionsUi,
+            h('div', { style: { fontSize: TY.sm, fontWeight: 600, color: C.label, marginTop: 4 } }, '回滚信号 / 最近回滚（最多 50 条）'),
+            upgRollbacksUi,
+            upgSmall('费用/成本：有 C 值时显示；无精确记录时明确写「无费用记录」，不编造数字。'),
+          ]),
+          // 2) 每用户 S_i 维度/证据
+          upgBlock('每用户 S_i 维度与证据', '只显示维度聚合值与证据计数；不显示总分，不提供手填权重/手动标注', [
+            upgDims.length === 0
+              ? upgSmall('暂无维度数据（继续自动采集中）。')
+              : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } }, upgDims.map((d, i) => h('div', {
+                key: 'dim-' + i, style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: TY.xs, color: C.label2 },
+              },
+                Badge(String(d.label || d.id || '维度'), C.border2),
+                d.uncertain ? Badge('不确定', C.warn) : null,
+                h('span', null, '权重 ' + upgNum(d.weight)),
+                h('span', null, '置信 ' + upgNum(d.confidence)),
+                h('span', null, '证据 ' + String(d.evidenceCount != null ? d.evidenceCount : 0)),
+                h('span', { style: { opacity: 0.55 } }, String(d.id || ''))))),
+            h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center', fontSize: TY.xs, color: C.label2 } },
+              Object.keys(UPG_TIER).map((k) => Badge(UPG_TIER[k] + ' ' + String(upgTiers[k] != null ? upgTiers[k] : 0), C.border2))),
+            (upgProfile.evidenceRefs && upgProfile.evidenceRefs.length)
+              ? upgSmall('证据引用（哈希/引用短串，最多 20 条）：' + upgProfile.evidenceRefs.join(' · '))
+              : upgSmall('暂无证据引用。'),
+          ]),
+          // 3) 最近账本与回滚
+          upgBlock('最近账本与回滚', '最近 ≤50 条；回滚只对已接受的自动产物显示（纠正式，不是启用步骤）', [
+            upgLedgerUi,
+            upgSmall('回滚调用既有自动回滚适配器（playbook/skill/path_rule/stance_rule/persona）；persona 若已被用户手改（afterHash 不一致）则不覆盖并回显冲突原因。'),
+          ]),
+          // 4) B 外部自动维护
+          upgBlock('B · 外部自动维护', '唯一默认关闭的新手动开关；开启后外部计划任务会消费队列并调用宿主 headless agent', [
+            h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
+              Badge(upgSE.enabled === true ? 'B 开关：开启' : 'B 开关：关闭（默认）', upgSE.enabled === true ? C.warn : C.border2),
+              Btn(upgSE.enabled === true ? '关闭外部自动维护' : '开启外部自动维护', () => runUpgToggle(!(upgSE.enabled === true)))),
+            upgSmall('开启后外部计划任务会消费队列并调用宿主 headless agent；关闭后 runner 零动作，S12 队列仍由 A 侧自动写入。本开关只写 cognition-settings.json 与审计，不启动 runner、不建计划任务、不调模型。'),
+            upgSmall('反思挡位与思考强度仍在「设置」页，保持原样。'),
+            h('div', null, miniBtn('去设置页看反思挡位', () => setTab('settings'))),
+            h('div', { style: { height: 1, background: C.border1, margin: '2px 0' } }),
+            h('div', { style: { fontSize: TY.sm, fontWeight: 600, color: C.label } }, '最新候选包'),
+            upgLatest === null
+              ? upgSmall('暂无候选包（仅 ready_for_review 会出现在这里；失败任务不会写成候选通知）。')
+              : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+                h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: TY.xs, color: C.label2 } },
+                  Badge(String(upgLatest.candidateState || 'unknown'), C.warn),
+                  h('span', { style: { color: C.label } }, 'task ' + String(upgLatest.taskId || '—')),
+                  h('span', { style: { opacity: 0.65 } }, upgTime(upgLatest.at))),
+                upgRow('改动文件', (upgLatest.changedFiles && upgLatest.changedFiles.length) ? upgLatest.changedFiles.join('、') : '（无）'),
+                upgRow('baseCommit', String(upgLatest.baseCommit || '—')),
+                upgRow('patchHash', String(upgLatest.patchHash || '—')),
+                upgLatest.testsBaseline != null ? upgRow('基线测试', upgLatest.testsBaseline ? '通过' : '未通过') : null,
+                upgLatest.testsAfter != null ? upgRow('回归测试', upgLatest.testsAfter ? '通过' : '未通过') : null,
+                upgLatest.failureReason ? upgSmall('失败原因：' + String(upgLatest.failureReason)) : null,
+                upgLatest.manifestRef ? upgSmall('候选包清单（只读引用）：' + String(upgLatest.manifestRef)) : null,
+                upgLatest.reportRef ? upgSmall('候选包报告（只读引用）：' + String(upgLatest.reportRef)) : null,
+                upgLatest.patchRef ? upgSmall('候选补丁（只读引用）：' + String(upgLatest.patchRef)) : null,
+                upgSmall('候选只读展示：无「运行 runner / 应用补丁 / 合并 / 发布」按钮。')),
+            upgCandidates.length > 0
+              ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+                h('div', { style: { fontSize: TY.sm, fontWeight: 600, color: C.label } }, '候选包摘要（最近 ' + upgCandidates.length + ' 个）'),
+                upgCandidates.map((c, i) => h('div', { key: 'uc-' + i, style: { fontSize: TY.xs, color: C.label2, lineHeight: '17px' } },
+                  String(c.taskId || '—') + ' · ' + String(c.candidateState || 'unknown') +
+                  ' · 测试 ' + (c.testsBaseline ? '基线通过' : '基线未过') + '/' + (c.testsAfter ? '回归通过' : '回归未过') +
+                  (c.failureReason ? ' · ' + String(c.failureReason) : ''))))
+              : null,
+            h('div', { style: { height: 1, background: C.border1, margin: '2px 0' } }),
+            h('div', { style: { fontSize: TY.sm, fontWeight: 600, color: C.label } }, 'S12 源码任务队列'),
+            h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center', fontSize: TY.xs, color: C.label2 } },
+              Badge('总数 ' + String(upgQueue.total != null ? upgQueue.total : 0), C.border2),
+              Object.keys(UPG_QUEUE).map((k) => Badge(UPG_QUEUE[k] + ' ' + String(upgCounts[k] != null ? upgCounts[k] : 0), C.border2))),
+            upgQueueRows.length === 0
+              ? upgSmall('暂无源码任务（S12 队列仅在有可复现失败证据时自动入队；origin 应为 auto）。')
+              : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } }, upgQueueRows.map((t, i) => h('div', {
+                key: 'uq-' + i, style: { display: 'flex', flexDirection: 'column', gap: 2, paddingTop: i === 0 ? 0 : 5, borderTop: i === 0 ? 'none' : '1px solid ' + C.border1, fontSize: TY.xs, color: C.label2 },
+              },
+                h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
+                  Badge(UPG_QUEUE[t.status] || String(t.status || '?'), t.status === 'failed' ? C.err : t.status === 'completed' ? C.ok : C.border2),
+                  h('span', { style: { color: C.label, fontWeight: 500 } }, String(t.id || '—')),
+                  t.component ? h('span', null, '组件 ' + String(t.component)) : null,
+                  h('span', null, '优先级 ' + String(t.priority != null ? t.priority : 0)),
+                  h('span', null, '尝试 ' + String(t.attempts != null ? t.attempts : 0)),
+                  h('span', { style: { opacity: 0.65 } }, '过期 ' + upgTime(t.expiresAt))),
+                t.lastError ? upgSmall('最后错误：' + String(t.lastError)) : null,
+                t.resultRef ? upgSmall('结果引用：' + String(t.resultRef)) : null,
+                t.failureSignature ? h('div', { style: { opacity: 0.6 } }, '失败签名 ' + String(t.failureSignature) + ' · origin ' + String(t.origin || '—')) : null))),
+            upgFailedReports.length > 0
+              ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+                h('div', { style: { fontSize: TY.sm, fontWeight: 600, color: C.label } }, '失败报告（' + upgFailedReports.length + '）'),
+                upgFailedReports.slice(0, 10).map((t, i) => h('div', { key: 'uf-' + i, style: { fontSize: TY.xs, color: C.label2, lineHeight: '17px' } },
+                  String(t.id || '') + ' · ' + String(UPG_QUEUE[t.status] || t.status) + ' · ' + String(t.lastError || '（无错误摘要）') + ' · 报告：' + String(t.resultRef || '—'))))
+              : null,
+            upgSmall('失败报告只读展示，不写通知 sink、不显示为可合并。'),
+          ]));
 
     // ── 沉淀页（读 /sediment/log + /sediment/verify）──
     const sedEvents = sed && Array.isArray(sed.events) ? sed.events : [];
@@ -1246,6 +1593,7 @@ function createNextPanel(ctx) {
       : tab === 'roam' ? roamPage
       : tab === 'observe' ? observePage
       : tab === 'learning' ? learningPage
+      : tab === 'upgrade' ? upgPage
       : tab === 'sediment' ? sedimentPage
       : tab === 'persona' ? personaPage
       : tab === 'advanced' ? advancedPage

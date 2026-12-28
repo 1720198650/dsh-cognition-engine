@@ -14,7 +14,7 @@ export function snapshotImpl(api: any): Record<string, unknown> {
         due: api.taskManager.check_due_tasks().length,
       },
       /** 沉积层总开关（默认关；关着只是不再写新事件，已有链不删） */
-      sediment: { enabled: api.config.sedimentEnabled === true },
+      sediment: { enabled: (api.config.sedimentEnabledMode ?? (api.config.sedimentEnabled === true ? 'on' : 'auto')) !== 'off' },
       proactive: {
         pending: api.proactiveStore.pending().length,
         recordOnly: api.proactiveStore.phase === 'P1',

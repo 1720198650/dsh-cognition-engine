@@ -31,6 +31,7 @@
  * ReasoningBank 的结论：判官只有 72.7% 准确，但 70–90% 噪声下性能不敏感。
  * 所以累计 appliedBad ≥ 3 且 > appliedGood 才进入 disputed（由 playbook.markUsage 处理）。
  */
+import type { InjectionBlock, InjectionBudgetInfo, InjectionDropped } from './auto_gate.ts';
 /** 当前记录格式版本。旧行没有这个字段，读取时跳过。 */
 export declare const INJECTION_LOG_VERSION = 2;
 /** 一条注入快照（一轮一行）。 */
@@ -49,6 +50,17 @@ export interface InjectionSnapshot {
     verdict?: 'pending' | 'scored' | 'neutral';
     /** 回写时的反馈类型。 */
     feedback?: FeedbackKind;
+    /** S6A：结构化注入块（commit 冻结快照派生写入） */
+    blocks?: InjectionBlock[];
+    /** S6A：注入预算/已用/剩余 */
+    budget?: InjectionBudgetInfo;
+    /** S6A：被挤掉/裁剪项（只记字数与原因） */
+    dropped?: InjectionDropped[];
+}
+export interface InjectionDetails {
+    blocks?: InjectionBlock[];
+    budget?: InjectionBudgetInfo;
+    dropped?: InjectionDropped[];
 }
 /** 用户反应的判定结果。 */
 export type FeedbackKind = 'correction' | 'confirmation' | 'neutral' | 'implicitOk';
@@ -106,7 +118,17 @@ export declare class InjectionLog {
     constructor(options?: InjectionLogOptions);
     loadSync(): boolean;
     /** 记录一轮注入。 */
-    record(sessionId: string, turn: number, ruleIds: string[], chars: number): void;
+    record(sessionId: string, turn: number, ruleIds: string[], chars: number, details?: InjectionDetails): void;
+    /**
+     * S6A：commit 成功后从冻结快照派生写入；同 (sessionId, turn) 幂等。
+     * 返回是否新追加了一行（重复提交返回 duplicate，不重复记账）。
+     */
+    recordFromCommit(sessionId: string, turn: number, ruleIds: string[], chars: number, details?: InjectionDetails): {
+        appended: boolean;
+        outcome: 'recorded' | 'duplicate';
+    };
+    /** 查询某一轮已记录的注入快照（含 commit 明细）。 */
+    findByTurn(sessionId: string, turn: number): InjectionSnapshot | undefined;
     /**
      * 给某一轮打反馈判定。返回命中的准则 id（供调用方批量 markUsage）。
      *
@@ -287,11 +309,14 @@ export interface TurnFeedbackHooks {
 export declare class TurnFeedbackTracker {
     private readonly log;
     private readonly hooks;
+    private readonly commitOnly;
     /** 当前轮（还没结束）。 */
     private readonly current;
     /** 上一轮（等这一轮的用户文本打分）。 */
     private readonly pending;
-    constructor(log: InjectionLog, hooks: TurnFeedbackHooks);
+    constructor(log: InjectionLog, hooks: TurnFeedbackHooks, options?: {
+        commitOnly?: boolean;
+    });
     /** 宿主开了一轮。 */
     beginTurn(sessionId: string, turn: number): void;
     /** 这一轮里用户说了一句话（可能被拆成多个事件）。 */

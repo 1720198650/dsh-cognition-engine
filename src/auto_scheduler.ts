@@ -72,6 +72,17 @@ export interface AutoSchedulerDeps {
    * 由 index.ts 用宿主 LLM 注入；纯后台、带冷却，不影响会话主链。
    */
   semanticize?: (input: SemanticizeInput) => Promise<SemanticizeResult | null>;
+  /**
+   * S9：自动技能不再直接 skills.add，改为产候选 → rsi_gate → ledger/snapshot → SkillStore。
+   * 不传时保留旧行为（直接 add，仅测试/旧调用兼容）。
+   */
+  submitSkill?: (input: {
+    name: string;
+    trigger: string;
+    steps: string[];
+    doneWhen: string;
+    sourceTraceIds: string[];
+  }) => Promise<{ accepted: boolean; reason?: string }>;
 }
 
 export interface ObserveTurnInput {
@@ -346,16 +357,33 @@ export class AutoScheduler {
 
     let created: string | undefined;
     try {
-      const skill = this.#deps.skills.add({
-        name,
-        trigger,
-        steps: semSteps,
-        doneWhen: semDoneWhen,
-        ruleIds: [],
-        // 这一步是「从成功轨迹蒸馏」的证据链：指回具体哪几条轨迹
-        sourceTraceIds: relatedTraces.slice(0, 5).map((t) => `trace:${t.at}:${t.turn}`),
-      });
-      created = skill?.name;
+      const sourceTraceIds = relatedTraces.slice(0, 5).map((t) => `trace:${t.at}:${t.turn}`);
+      if (this.#deps.submitSkill !== undefined) {
+        const outcome = await this.#deps.submitSkill({ name, trigger, steps: semSteps, doneWhen: semDoneWhen, sourceTraceIds });
+        if (!outcome.accepted) {
+          this.#deps.log?.('skill-candidate-not-accepted', {
+            name,
+            reasons: [outcome.reason ?? 'rsi_gate 未接受（拒绝/证据不足）'],
+            occurrences: chosen.occurrences,
+            steps: stepPool.length,
+          });
+          return { reason: `候选技能未通过 rsi_gate：${outcome.reason ?? '未接受（拒绝/证据不足）'}`, patterns: patterns.length };
+        }
+        created = name;
+      } else {
+        const skill = this.#deps.skills.add({
+          name,
+          trigger,
+          steps: semSteps,
+          doneWhen: semDoneWhen,
+          ruleIds: [],
+          // 这一步是「从成功轨迹蒸馏」的证据链：指回具体哪几条轨迹
+          sourceTraceIds,
+          origin: 'auto',
+          evidenceRefs: sourceTraceIds,
+        });
+        created = skill?.name;
+      }
     } catch {
       return { reason: '写技能抛错', patterns: patterns.length };
     }

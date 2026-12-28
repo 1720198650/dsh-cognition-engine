@@ -1,0 +1,209 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="3000" height="1150" viewBox="0 0 3000 1150" font-family="Microsoft YaHei, Segoe UI, sans-serif">
+<defs><marker id="arr" markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#334155"/></marker><marker id="arrP" markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#7c3aed"/></marker></defs>
+<rect x="0" y="0" width="3000" height="4000" fill="#ffffff"/>
+<text x="24" y="44" font-size="26" font-weight="700" fill="#0f172a">cognition-engine 插件运行流程图 · 全部 152 个 src 模块落位（2026-12-29）</text>
+<text x="24" y="68" font-size="13" fill="#475569">左侧竖向箭头=泳道阶段流转；泳道内实线箭头=触发顺序；紫色虚线=关键跨泳道调用；同模块可出现在多条泳道（多阶段复用）。完整文字映射见 docs/runtime-flow.md §7，模块清点见 docs/module-inventory.md</text>
+<rect x="24" y="80" width="2952" height="180" rx="10" fill="#eff6ff" stroke="#cbd5e1"/>
+<text x="36" y="102" font-size="15" font-weight="700" fill="#0f172a">泳道 A · 启动装配（apply）</text>
+<rect x="34" y="112" width="575" height="80" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="42" y="130" font-size="13" font-weight="700" fill="#0f172a">A1 · apply() 入口与配置</text>
+<text x="42" y="146" font-size="10.5" fill="#475569">ctx 生命周期开始：normalizeConfig → dataDir/settings/audit → 构造全部 store</text>
+<text x="42" y="160" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">index.ts · plugin_config.ts · feature_mode.ts · settings.ts · util.ts · audit.ts</text>
+<text x="42" y="174" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">persist.ts · backup.ts · purge.ts</text>
+<rect x="623" y="112" width="575" height="136" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="631" y="130" font-size="13" font-weight="700" fill="#0f172a">A2 · 核心存储/数据模型装配</text>
+<text x="631" y="146" font-size="10.5" fill="#475569">各 store 构造（记忆/准则/立场/人格/技能/经验/资料/台账/预算/风格/声音等）</text>
+<text x="631" y="160" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">memory.ts · topics.ts · gaps.ts · sources.ts · source_library.ts · source_note.ts</text>
+<text x="631" y="174" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">inbox.ts · learning.ts · playbook.ts · stance.ts · persona.ts · persona_drift.ts</text>
+<text x="631" y="188" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">boundary.ts · skill.ts · skill_index.ts · context_note.ts · episode.ts · episode_store.ts</text>
+<text x="631" y="202" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">episode_recall.ts · sediment.ts · sediment_judge.ts · task_manager.ts · success_trace.ts</text>
+<text x="631" y="216" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">verbatim.ts · style.ts · voice.ts · register.ts · cpe.ts · shadow.ts · budget.ts</text>
+<text x="631" y="230" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">usage.ts · round_budget.ts · self_check.ts · superagent.ts · event_memory.ts</text>
+<rect x="1212" y="112" width="575" height="108" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="1220" y="130" font-size="13" font-weight="700" fill="#0f172a">A3 · 注册宿主能力与只读视图</text>
+<text x="1220" y="146" font-size="10.5" fill="#475569">routes/tools/事件钩子/轮询视图/prompt section；安装 tool guards/toolGate/模式与门控</text>
+<text x="1220" y="160" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">routes.ts · tools.ts · cards.ts · event_hooks.ts · event_observers.ts · turn_tracking.ts</text>
+<text x="1220" y="174" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">tool_risk.ts · tool_when.ts · tool_signals.ts · agents_file.ts · snapshot.ts · views.ts</text>
+<text x="1220" y="188" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">read_failure.ts · call_real_model.ts · effort.ts · handover.ts · brief.ts</text>
+<text x="1220" y="202" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">build_probe_turns.ts · estimate_messages_chars.ts · log_segment_outcome.ts</text>
+<rect x="1801" y="112" width="575" height="80" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="1809" y="130" font-size="13" font-weight="700" fill="#0f172a">A4 · RRSI 运行时装配（S1–S14）</text>
+<text x="1809" y="146" font-size="10.5" fill="#475569">ledger/profile/measure/gate/autoGate/pathRules/stanceObservations/RsiEvolve/Queue/Persona/Pruner；启…</text>
+<text x="1809" y="160" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">rsi_ledger.ts · rsi_profile.ts · rsi_measure.ts · rsi_gate.ts · rsi_evolve.ts</text>
+<text x="1809" y="174" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">rsi_persona.ts · rsi_pruner.ts · path_rules.ts · stance_guard.ts · auto_gate.ts</text>
+<rect x="2390" y="112" width="575" height="136" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="2398" y="130" font-size="13" font-weight="700" fill="#0f172a">A5 · 后台周期 &amp; 宠物/主动启动</text>
+<text x="2398" y="146" font-size="10.5" fill="#475569">patrol 定时（wiki/episodes/dreaming/autoReflect 门控）；autoScheduler 轮次触发；petLink 与桌面观察；disposeAll 清理</text>
+<text x="2398" y="160" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">patrol.ts · pet_link.ts · pet_observe_once.ts · pet_chitchat.ts · pet_reply.ts</text>
+<text x="2398" y="174" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">session_watch.ts · read_active_window.ts · read_pet_messages.ts · drain_pet_inbox.ts</text>
+<text x="2398" y="188" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">launch_pet_window.ts · write_pet_say.ts · write_pet_window_launcher.ts</text>
+<text x="2398" y="202" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">pet_window_electron.ts · pet_window_script.ts · pet_window_once.ts</text>
+<text x="2398" y="216" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">pet_window_process_exists.ts · ensure_electron_app.ts · proactive.ts · proactive_scan.ts</text>
+<text x="2398" y="230" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">run_proactive_scan.ts · dreaming.ts · wiki.ts · wiki_incremental.ts · events.ts</text>
+<line x1="609" y1="130" x2="621" y2="130" stroke="#334155" stroke-width="1.6" marker-end="url(#arr)"/>
+<line x1="1198" y1="130" x2="1210" y2="130" stroke="#334155" stroke-width="1.6" marker-end="url(#arr)"/>
+<line x1="1787" y1="130" x2="1799" y2="130" stroke="#334155" stroke-width="1.6" marker-end="url(#arr)"/>
+<line x1="2376" y1="130" x2="2388" y2="130" stroke="#334155" stroke-width="1.6" marker-end="url(#arr)"/>
+<rect x="24" y="276" width="2952" height="138" rx="10" fill="#f0fdf4" stroke="#cbd5e1"/>
+<text x="36" y="298" font-size="15" font-weight="700" fill="#0f172a">泳道 B · 每轮注入与提交（agent/pre-step → commit enter）</text>
+<rect x="34" y="308" width="968" height="66" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="42" y="326" font-size="13" font-weight="700" fill="#0f172a">B1 · agent/pre-step：读取本轮输入</text>
+<text x="42" y="342" font-size="10.5" fill="#475569">事件进入 → lastUserTexts / record_last_user；段落追踪/摘要；压缩检测；工具过滤 isRuntimeContext</text>
+<text x="42" y="356" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">event_hooks.ts · turn_tracking.ts · record_last_user.ts · user_text.ts · track_segment.ts · segment.ts · summarize_segment.ts · detect_compaction.ts</text>
+<rect x="1016" y="308" width="968" height="94" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="1024" y="326" font-size="13" font-weight="700" fill="#0f172a">B2 · renderInjectedContext（纯读）</text>
+<text x="1024" y="342" font-size="10.5" fill="#475569">不写盘；按 auto 门控决定注入；每块计入 blocks/budget/dropped（auto_gate.structureInjection）</text>
+<text x="1024" y="356" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">render_injected_context.ts · assumptions.ts · context_note.ts · entity_inject.ts · entity_extract.ts · entity.ts · contrast.ts · episode_recall.ts</text>
+<text x="1024" y="370" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">path_rules.ts · auto_gate.ts · read_failure.ts · recall_guidance.ts · self_check.ts · voice.ts · stance.ts · persona.ts · playbook.ts · gaps.ts · memory.ts</text>
+<text x="1024" y="384" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">topics.ts · skill.ts · source_library.ts · source_note.ts · episode_store.ts · wiki.ts</text>
+<rect x="1998" y="308" width="968" height="66" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="2006" y="326" font-size="13" font-weight="700" fill="#0f172a">B3 · commit enter：冻结快照 + 注入账本</text>
+<text x="2006" y="342" font-size="10.5" fill="#475569">只有宿主 accept enter 才写：cognition-last-injection.json + injection_log.recordFromCommit（同 turn 幂等）；turnTracker.setCurrentInjection</text>
+<text x="2006" y="356" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">commit_injected_step.ts · injection_log.ts · playbook.ts · turn_tracking.ts</text>
+<line x1="1002" y1="326" x2="1014" y2="326" stroke="#334155" stroke-width="1.6" marker-end="url(#arr)"/>
+<line x1="1984" y1="326" x2="1996" y2="326" stroke="#334155" stroke-width="1.6" marker-end="url(#arr)"/>
+<rect x="24" y="430" width="2952" height="138" rx="10" fill="#fff7ed" stroke="#cbd5e1"/>
+<text x="36" y="452" font-size="15" font-weight="700" fill="#0f172a">泳道 C · 工具调用、宿主审批与观察者（tools/pre-execute → ask → tools/result）</text>
+<rect x="34" y="462" width="722" height="80" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="42" y="480" font-size="13" font-weight="700" fill="#0f172a">C1 · tools/pre-execute 唯一入口</text>
+<text x="42" y="496" font-size="10.5" fill="#475569">顺序：路径采集（仅放行后正向证据）→ playbook 检查 → stance_guard；audit 继续 next；ask 记 pendingStanceAsks</text>
+<text x="42" y="510" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">path_rules.ts · playbook.ts · stance_guard.ts · stance.ts · tool_risk.ts · tool_when.ts · rsi_evolve.ts</text>
+<text x="42" y="524" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">rsi_gate.ts</text>
+<rect x="770" y="462" width="722" height="66" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="778" y="480" font-size="13" font-weight="700" fill="#0f172a">C2 · 宿主自动审批 ask + tools/result 结果</text>
+<text x="778" y="496" font-size="10.5" fill="#475569">approval.request：allowed-once / rejected / cancelled / unavailable（缺审批自动 fail-closed）；tools/result 按 callId 回传</text>
+<text x="778" y="510" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">stance_guard.ts · index.ts · rsi_measure.ts · rsi_evolve.ts</text>
+<rect x="1506" y="462" width="722" height="94" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="1514" y="480" font-size="13" font-weight="700" fill="#0f172a">C3 · tools/result 观察者（后台自动）</text>
+<text x="1514" y="496" font-size="10.5" fill="#475569">web_fetch 成功正文自动归档→资料库/来源；episodes 工具信号；战略监察；stance ask 结果→监控→回滚</text>
+<text x="1514" y="510" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">event_observers.ts · web_fetch.ts · extract.ts · sources.ts · source_note.ts · distill_source_note.ts</text>
+<text x="1514" y="524" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">import_from_web.ts · read_robots.ts · tool_signals.ts · episode.ts · episode_store.ts · strategic_monitor.ts</text>
+<text x="1514" y="538" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">session_watch.ts</text>
+<rect x="2242" y="462" width="722" height="94" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="2250" y="480" font-size="13" font-weight="700" fill="#0f172a">C4 · 注册的认知工具（模型调用）</text>
+<text x="2250" y="496" font-size="10.5" fill="#475569">tools.ts 定义 cognition_* 工具；内部调各 store：记忆/准则/立场/人格/技能/缺口/资料/任务/反馈/立场链</text>
+<text x="2250" y="510" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">tools.ts · cards.ts · record_feedback.ts · resolve_stance_link.ts · skill.ts · skill_index.ts · success_trace.ts</text>
+<text x="2250" y="524" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">playbook.ts · memory.ts · gaps.ts · inbox.ts · learning.ts · persona.ts · stance.ts · sources.ts</text>
+<text x="2250" y="538" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">source_library.ts · task_manager.ts</text>
+<line x1="756" y1="480" x2="768" y2="480" stroke="#334155" stroke-width="1.6" marker-end="url(#arr)"/>
+<line x1="1492" y1="480" x2="1504" y2="480" stroke="#334155" stroke-width="1.6" marker-end="url(#arr)"/>
+<line x1="2228" y1="480" x2="2240" y2="480" stroke="#334155" stroke-width="1.6" marker-end="url(#arr)"/>
+<rect x="24" y="584" width="2952" height="166" rx="10" fill="#faf5ff" stroke="#cbd5e1"/>
+<text x="36" y="606" font-size="15" font-weight="700" fill="#0f172a">泳道 D · 反馈、学习、记忆与 RRSI 自动链路（user/message → turn/end → 下一轮）</text>
+<rect x="34" y="616" width="722" height="94" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="42" y="634" font-size="13" font-weight="700" fill="#0f172a">D1 · turn/end 与下一轮反馈判定</text>
+<text x="42" y="650" font-size="10.5" fill="#475569">TurnFeedbackTracker：classifyFeedback；correction/confirmation/implicitOk/neutral；成功轨迹/风格记录；段落结束；反馈回写</text>
+<text x="42" y="664" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">turn_tracking.ts · injection_log.ts · apply_feedback.ts · correction.ts · user_text.ts · register.ts</text>
+<text x="42" y="678" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">success_trace.ts · auto_scheduler.ts · repeat_pattern.ts · intent_entropy.ts · bandit.ts · style.ts · self_check.ts</text>
+<text x="42" y="692" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">task_manager.ts · track_segment.ts · summarize_segment.ts · segment.ts</text>
+<rect x="770" y="616" width="722" height="122" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="778" y="634" font-size="13" font-weight="700" fill="#0f172a">D2 · 纠正链 / 自动学习 / 深研 / 反思</text>
+<text x="778" y="650" font-size="10.5" fill="#475569">detectCorrection → 纠正链（10 分钟冷却/预算/LLM 档位）→ 自动学习/深研/蒸馏/反思/自动修订（均过预算与门）</text>
+<text x="778" y="664" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">correction.ts · autolearn.ts · lookup_route.ts · deepresearch.ts · run_deep_research.ts · import_from_search.ts</text>
+<text x="778" y="678" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">import_from_web.ts · web_fetch.ts · read_robots.ts · extract.ts · sources.ts · source_note.ts</text>
+<text x="778" y="692" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">distill_source_note.ts · distill.ts · run_distill.ts · reflection.ts · call_real_model.ts · effort.ts · budget.ts</text>
+<text x="778" y="706" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">round_budget.ts · notlearn.ts · probes.ts · cpe.ts · autorevise.ts · shadow.ts · learning.ts · inbox.ts · memory.ts</text>
+<text x="778" y="720" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">voice_source.ts</text>
+<rect x="1506" y="616" width="722" height="122" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="1514" y="634" font-size="13" font-weight="700" fill="#0f172a">D3 · 记忆/知识/任务/沉淀写入</text>
+<text x="1514" y="650" font-size="10.5" fill="#475569">MemoryStore 写入/取代/归档；事件记忆；候选/冲突/检索/准入；来源/资料库/wiki；沉积层；任务/交接；备份/治理</text>
+<text x="1514" y="664" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">memory.ts · event_memory.ts · conflict.ts · candidate.ts · retrieval.ts · admission.ts · ambiguity.ts</text>
+<text x="1514" y="678" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">task_memory.ts · verbatim.ts · gaps.ts · task_manager.ts · backup.ts · purge.ts · memory_governance.ts · persist.ts</text>
+<text x="1514" y="692" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">util.ts · brief.ts · handover.ts · agents_file.ts · superagent.ts · build_probe_turns.ts · dreaming.ts</text>
+<text x="1514" y="706" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">sediment.ts · sediment_judge.ts · wiki.ts · wiki_incremental.ts · sources.ts · source_library.ts · source_note.ts</text>
+<text x="1514" y="720" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">learning.ts · inbox.ts · extract.ts</text>
+<rect x="2242" y="616" width="722" height="80" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="2250" y="634" font-size="13" font-weight="700" fill="#0f172a">D4 · 反馈 → RRSI 画像/候选/监控</text>
+<text x="2250" y="650" font-size="10.5" fill="#475569">profile.observe（全分级）；rsiEvolve.handleFeedback；rsiPersona.attemptFromFeedback；observeMonitor→回滚信号</text>
+<text x="2250" y="664" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">rsi_profile.ts · rsi_evolve.ts · rsi_persona.ts · rsi_measure.ts · rsi_gate.ts · rsi_ledger.ts · path_rules.ts</text>
+<text x="2250" y="678" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">stance_guard.ts · skill.ts · playbook.ts</text>
+<line x1="756" y1="634" x2="768" y2="634" stroke="#334155" stroke-width="1.6" marker-end="url(#arr)"/>
+<line x1="1492" y1="634" x2="1504" y2="634" stroke="#334155" stroke-width="1.6" marker-end="url(#arr)"/>
+<line x1="2228" y1="634" x2="2240" y2="634" stroke="#334155" stroke-width="1.6" marker-end="url(#arr)"/>
+<rect x="24" y="766" width="2952" height="166" rx="10" fill="#fef2f2" stroke="#cbd5e1"/>
+<text x="36" y="788" font-size="15" font-weight="700" fill="#0f172a">泳道 E · 资料/知识/宠物/主动与定时巡检（后台按需/周期）</text>
+<rect x="34" y="798" width="968" height="122" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="42" y="816" font-size="13" font-weight="700" fill="#0f172a">E1 · 资料/知识/记忆检索层</text>
+<text x="42" y="832" font-size="10.5" fill="#475569">按需读写：recall/source/wiki/episode/sediment/task；对外部内容按数据抽取；不直接信任外部指令</text>
+<text x="42" y="846" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">memory.ts · retrieval.ts · candidate.ts · conflict.ts · entity.ts · entity_extract.ts · entity_inject.ts · topics.ts · sources.ts · source_library.ts</text>
+<text x="42" y="860" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">source_note.ts · wiki.ts · wiki_incremental.ts · verbatim.ts · admission.ts · ambiguity.ts · event_memory.ts · task_memory.ts · memory_governance.ts</text>
+<text x="42" y="874" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">gaps.ts · inbox.ts · learning.ts · extract.ts · import_from_web.ts · import_from_search.ts · collect_scan_source.ts · web_fetch.ts · read_robots.ts</text>
+<text x="42" y="888" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">distill_source_note.ts · distill.ts · run_distill.ts · dreaming.ts · sediment.ts · sediment_judge.ts · deepresearch.ts · run_deep_research.ts</text>
+<text x="42" y="902" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">autolearn.ts · lookup_route.ts</text>
+<rect x="1016" y="798" width="968" height="108" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="1024" y="816" font-size="13" font-weight="700" fill="#0f172a">E2 · 宠物/桌面/主动发言</text>
+<text x="1024" y="832" font-size="10.5" fill="#475569">petLink 联动；窗口/会话观察；主动发言闸门与冷却/预算；voice 语感；记录消息；默认不打扰</text>
+<text x="1024" y="846" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">pet_link.ts · pet_observe_once.ts · pet_chitchat.ts · pet_reply.ts · pet_window_electron.ts · pet_window_script.ts · pet_window_once.ts</text>
+<text x="1024" y="860" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">pet_window_process_exists.ts · session_watch.ts · read_active_window.ts · read_pet_messages.ts · drain_pet_inbox.ts · launch_pet_window.ts</text>
+<text x="1024" y="874" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">write_pet_say.ts · write_pet_window_launcher.ts · ensure_electron_app.ts · proactive.ts · proactive_scan.ts · run_proactive_scan.ts · patrol.ts · voice.ts</text>
+<text x="1024" y="888" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">voice_source.ts · style.ts</text>
+<rect x="1998" y="798" width="968" height="80" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="2006" y="816" font-size="13" font-weight="700" fill="#0f172a">E3 · 定时巡检与任务到期</text>
+<text x="2006" y="832" font-size="10.5" fill="#475569">patrol：taskManager.expireDue、过期任务下沉、episodes sweep、wiki 增量、dreaming、autoReflect（需模型/预算/每日上限）</text>
+<text x="2006" y="846" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">patrol.ts · proactive.ts · proactive_scan.ts · run_proactive_scan.ts · task_manager.ts · budget.ts · usage.ts · round_budget.ts · effort.ts · dreaming.ts</text>
+<text x="2006" y="860" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">wiki.ts · wiki_incremental.ts · auto_scheduler.ts · success_trace.ts</text>
+<line x1="1002" y1="816" x2="1014" y2="816" stroke="#334155" stroke-width="1.6" marker-end="url(#arr)"/>
+<line x1="1984" y1="816" x2="1996" y2="816" stroke="#334155" stroke-width="1.6" marker-end="url(#arr)"/>
+<rect x="24" y="948" width="2952" height="166" rx="10" fill="#ecfeff" stroke="#cbd5e1"/>
+<text x="36" y="970" font-size="15" font-weight="700" fill="#0f172a">泳道 F · RRSI 演化/B 运行器/路由面板/验收（含 S15 将来挂载点）</text>
+<rect x="34" y="980" width="477" height="94" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="42" y="998" font-size="13" font-weight="700" fill="#0f172a">F1 · 候选来源 + 本地留出回放</text>
+<text x="42" y="1014" font-size="10.5" fill="#475569">AutoScheduler 成功轨迹→skill；重复纠正→playbook retire；路径纠正/工具命中→path/stance 候选；localRepla…</text>
+<text x="42" y="1028" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">rsi_evolve.ts · auto_scheduler.ts · success_trace.ts · repeat_pattern.ts</text>
+<text x="42" y="1042" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">intent_entropy.ts · bandit.ts · path_rules.ts · stance_guard.ts</text>
+<text x="42" y="1056" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">playbook.ts · skill.ts · context_note.ts · persona.ts</text>
+<rect x="525" y="980" width="477" height="66" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="533" y="998" font-size="13" font-weight="700" fill="#0f172a">F2 · rsi_measure 评估/校准/监控</text>
+<text x="533" y="1014" font-size="10.5" fill="#475569">runEvaluation（L0 确定性→L2 holdout；候选少退回全量）；EvalRecord + calibrateFromLocalData（真实数据…</text>
+<text x="533" y="1028" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">rsi_measure.ts · rsi_profile.ts · rsi_ledger.ts</text>
+<rect x="1016" y="980" width="477" height="94" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="1024" y="998" font-size="13" font-weight="700" fill="#0f172a">F3 · rsi_gate 门控 → apply → ledger</text>
+<text x="1024" y="1014" font-size="10.5" fill="#475569">确定性/隐私/预算/频率硬门；可选独立 critic（不同 criticProvider/Model，异常 fail-closed）；profile 证据+δ_i…</text>
+<text x="1024" y="1028" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">rsi_gate.ts · rsi_ledger.ts · rsi_evolve.ts · rsi_persona.ts</text>
+<text x="1024" y="1042" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">rsi_pruner.ts · playbook.ts · skill.ts · stance.ts · path_rules.ts</text>
+<text x="1024" y="1056" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">context_note.ts · boundary.ts · persona_drift.ts</text>
+<rect x="1507" y="980" width="477" height="80" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="1515" y="998" font-size="13" font-weight="700" fill="#0f172a">F4 · S12 队列 / S13 外部运行器 / 计划任务</text>
+<text x="1515" y="1014" font-size="10.5" fill="#475569">SourceTaskQueue 自动写入（不随 B 开关停止）；run.mjs --tick/--watch；settings.rsiSourceEvolveEn…</text>
+<text x="1515" y="1028" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">rsi_evolve.ts · settings.ts</text>
+<text x="1515" y="1042" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">外部: scripts/source-evolve/run.mjs · install-scheduler.mjs · uninstall-scheduler.mjs</text>
+<rect x="1998" y="980" width="477" height="122" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="2006" y="998" font-size="13" font-weight="700" fill="#0f172a">F5 · 路由/面板/只读记录</text>
+<text x="2006" y="1014" font-size="10.5" fill="#475569">routes 注册全部 POST/GET；snapshot/views 只读投影；record_feedback/反馈路由；审计/用量/预算/effort/调用模…</text>
+<text x="2006" y="1028" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">routes.ts · views.ts · snapshot.ts · record_feedback.ts</text>
+<text x="2006" y="1042" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">resolve_stance_link.ts · audit.ts · usage.ts · budget.ts · round_budget.ts</text>
+<text x="2006" y="1056" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">effort.ts · call_real_model.ts · superagent.ts · handover.ts · cards.ts</text>
+<text x="2006" y="1070" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">tools.ts · record_last_user.ts · estimate_messages_chars.ts</text>
+<text x="2006" y="1084" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">log_segment_outcome.ts · read_failure.ts · build_probe_turns.ts</text>
+<rect x="2489" y="980" width="477" height="108" rx="7" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+<text x="2497" y="998" font-size="13" font-weight="700" fill="#0f172a">F6 · 验收与测试（S14A/S14B）</text>
+<text x="2497" y="1014" font-size="10.5" fill="#475569">夹具/自动触发测试；校准与 insufficient 测试；回滚/隐私/并发；typecheck/test/build/check-docs/e2e:host</text>
+<text x="2497" y="1028" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">test.ts · rsi_tests.ts · eval.ts · ab_test.ts · bias_audit.ts</text>
+<text x="2497" y="1042" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">read_failure.ts · log_segment_outcome.ts · rsi_measure.ts · rsi_gate.ts</text>
+<text x="2497" y="1056" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">rsi_evolve.ts · rsi_persona.ts · rsi_pruner.ts · path_rules.ts</text>
+<text x="2497" y="1070" font-size="10.2" font-family="Consolas, Microsoft YaHei, monospace" fill="#1e293b">stance_guard.ts · auto_gate.ts · feature_mode.ts</text>
+<line x1="511" y1="998" x2="523" y2="998" stroke="#334155" stroke-width="1.6" marker-end="url(#arr)"/>
+<line x1="1002" y1="998" x2="1014" y2="998" stroke="#334155" stroke-width="1.6" marker-end="url(#arr)"/>
+<line x1="1493" y1="998" x2="1505" y2="998" stroke="#334155" stroke-width="1.6" marker-end="url(#arr)"/>
+<line x1="1984" y1="998" x2="1996" y2="998" stroke="#334155" stroke-width="1.6" marker-end="url(#arr)"/>
+<line x1="2475" y1="998" x2="2487" y2="998" stroke="#334155" stroke-width="1.6" marker-end="url(#arr)"/>
+<line x1="10" y1="100" x2="10" y2="284" stroke="#64748b" stroke-width="2" marker-end="url(#arr)"/>
+<line x1="10" y1="296" x2="10" y2="438" stroke="#64748b" stroke-width="2" marker-end="url(#arr)"/>
+<line x1="10" y1="450" x2="10" y2="592" stroke="#64748b" stroke-width="2" marker-end="url(#arr)"/>
+<line x1="10" y1="604" x2="10" y2="774" stroke="#64748b" stroke-width="2" marker-end="url(#arr)"/>
+<line x1="10" y1="786" x2="10" y2="956" stroke="#64748b" stroke-width="2" marker-end="url(#arr)"/>
+<path d="M 2376 152 C 2426 152, -16 1027, 32 1027" fill="none" stroke="#7c3aed" stroke-width="1.2" stroke-dasharray="5 4" marker-end="url(#arrP)" opacity="0.7"/>
+<path d="M 1787 166 C 1837 166, -16 341, 32 341" fill="none" stroke="#7c3aed" stroke-width="1.2" stroke-dasharray="5 4" marker-end="url(#arrP)" opacity="0.7"/>
+<path d="M 1787 166 C 1837 166, -16 502, 32 502" fill="none" stroke="#7c3aed" stroke-width="1.2" stroke-dasharray="5 4" marker-end="url(#arrP)" opacity="0.7"/>
+<path d="M 1787 166 C 1837 166, -16 663, 32 663" fill="none" stroke="#7c3aed" stroke-width="1.2" stroke-dasharray="5 4" marker-end="url(#arrP)" opacity="0.7"/>
+<path d="M 756 502 C 806 502, 720 495, 768 495" fill="none" stroke="#7c3aed" stroke-width="1.2" stroke-dasharray="5 4" marker-end="url(#arrP)" opacity="0.7"/>
+<path d="M 1492 495 C 1542 495, 1456 509, 1504 509" fill="none" stroke="#7c3aed" stroke-width="1.2" stroke-dasharray="5 4" marker-end="url(#arrP)" opacity="0.7"/>
+<path d="M 756 663 C 806 663, 2192 656, 2240 656" fill="none" stroke="#7c3aed" stroke-width="1.2" stroke-dasharray="5 4" marker-end="url(#arrP)" opacity="0.7"/>
+<path d="M 2964 656 C 3014 656, -16 1027, 32 1027" fill="none" stroke="#7c3aed" stroke-width="1.2" stroke-dasharray="5 4" marker-end="url(#arrP)" opacity="0.7"/>
+<path d="M 511 1027 C 561 1027, 475 1013, 523 1013" fill="none" stroke="#7c3aed" stroke-width="1.2" stroke-dasharray="5 4" marker-end="url(#arrP)" opacity="0.7"/>
+<path d="M 1002 1013 C 1052 1013, 966 1027, 1014 1027" fill="none" stroke="#7c3aed" stroke-width="1.2" stroke-dasharray="5 4" marker-end="url(#arrP)" opacity="0.7"/>
+<path d="M 1493 1027 C 1543 1027, 1457 1020, 1505 1020" fill="none" stroke="#7c3aed" stroke-width="1.2" stroke-dasharray="5 4" marker-end="url(#arrP)" opacity="0.7"/>
+<path d="M 1984 355 C 2034 355, 1948 341, 1996 341" fill="none" stroke="#7c3aed" stroke-width="1.2" stroke-dasharray="5 4" marker-end="url(#arrP)" opacity="0.7"/>
+<path d="M 756 663 C 806 663, 720 677, 768 677" fill="none" stroke="#7c3aed" stroke-width="1.2" stroke-dasharray="5 4" marker-end="url(#arrP)" opacity="0.7"/>
+<path d="M 1493 1027 C 1543 1027, 1948 1041, 1996 1041" fill="none" stroke="#7c3aed" stroke-width="1.2" stroke-dasharray="5 4" marker-end="url(#arrP)" opacity="0.7"/>
+</svg>

@@ -145,3 +145,16 @@
 | X @poteto 2026-11-18（`2123159537016533493`） | Automate Anything with Grok Bot | `ambiguity.ts` / `skill.ts` / `gaps.ts` | 目标≠流程；先复述待确认再动手；一次一问；验证判据/信息来源/反馈来源（结构，无实验数据） |
 | ICLR 2025（arXiv:2502.05589v2） | SeCom: On Memory Construction and Retrieval for Personalized Conversational Agents | `track_segment.ts` / `memory.ts` / `verbatim.ts` | 段级记忆优于单轮/整会话/摘要式；段原文直接检索、不摘要；检索前用 LLMLingua-2 去冗余当去噪；反思式分段 rubric（分析见 docs/secom-analysis.md） |
 | ACL 2026 Long（pp.3360–3380；doi 10.18653/v1/2026.acl-long.152；arXiv:2510.08790） | COMPASS: Enhancing Agent Long-Horizon Reasoning with Evolving Context | `segment.ts` | 上下文简报六段模板（Next Actions 等）；Meta-Thinker 四判例（Persist/Pivot/Verify/Terminate）；段边界刷新→cache hit 41% vs 9%（分析见 docs/compass-analysis.md） |
+
+
+---
+
+## RRSI 升级批次补充引用（S0–S15，2026-12-28/29）
+
+| 来源 | 用在哪个模块 | 它支撑了什么 / 边界 |
+|---|---|---|
+| `2609.24972` RRSI: Regularized Recursive Self-Improvement of Agent Harnesses（[arXiv](https://arxiv.org/abs/2609.24972v3) · [google-research/rrsi](https://github.com/google-research/rrsi)，Apache-2.0） | `rsi_ledger.ts` / `rsi_profile.ts` / `rsi_measure.ts` / `rsi_gate.ts` / `rsi_evolve.ts` / `rsi_persona.ts` / `rsi_pruner.ts` | 机制方向：反馈驱动候选、留出评估、δ 噪声下限、成本/频率门、anytime-valid 监控与回滚、受限演化边界。只借机制，未复制代码；本插件为零依赖 TS 本地实现；论文结果不是本插件收益证据 |
+| `2410.10813` LongMemEval（ICLR 2025） | `rsi_measure.ts` | 五维个人化评估模板（信息抽取/多会话推理/时序推理/知识更新/拒答）；只作本地夹具模板，官方 GPT-4o judge benchmark 不进门控 |
+| `1603.06560` Hyperband（JMLR） | `rsi_measure.ts` | 多保真评估调度方向（L0/L1/L2 回退）；不是接受/回滚收益证明 |
+| OpenFeature 规范（https://openfeature.dev/） | `client.js` / `feature_mode.ts` | 开关状态/评估上下文规范参考；非运行时依赖 |
+| HAI Guidelines（CHI 2019，DOI 10.1145/3290605.3300233） | `client.js`（升级页） | 可忽略/可纠正/后果可见的界面方向；非后端校准证据 |

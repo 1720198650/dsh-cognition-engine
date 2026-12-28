@@ -27,6 +27,12 @@ export interface PersistedSettings {
    * 老字段仍然兼容：自动从 autoLearn/deepResearch 推出来。
    */
   learnLevel?: LearnLevel;
+  /**
+   * S13：B 外部自动维护开关（默认 false，唯一默认关的新手动开关）。
+   * 由设置/升级页写入本文件；外部 runner `scripts/source-evolve/run.mjs --tick`
+   * 每 tick 先读它：false 立即退出（不读队列/不调模型/不建候选目录），true 自动 claim。
+   */
+  rsiSourceEvolveEnabled?: boolean;
 }
 
 export type LearnLevel = 'off' | 'fast' | 'deep';
@@ -108,6 +114,15 @@ export class SettingsStore {
       next.autoLearn = patch.learnLevel !== 'off';
       next.deepResearch = patch.learnLevel === 'deep';
     }
+    mkdirSync(dirname(this.filePath), { recursive: true });
+    writeFileSync(this.filePath, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+    this.cached = next;
+    return next;
+  }
+
+  /** S13：写入 B 外部自动维护开关（默认 false；external runner 每 tick 读取）。 */
+  writeRsiSourceEvolve(enabled: boolean): PersistedSettings {
+    const next: PersistedSettings = { ...this.read(), rsiSourceEvolveEnabled: enabled === true };
     mkdirSync(dirname(this.filePath), { recursive: true });
     writeFileSync(this.filePath, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
     this.cached = next;

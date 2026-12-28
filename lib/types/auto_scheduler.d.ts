@@ -67,6 +67,20 @@ export interface AutoSchedulerDeps {
      * 由 index.ts 用宿主 LLM 注入；纯后台、带冷却，不影响会话主链。
      */
     semanticize?: (input: SemanticizeInput) => Promise<SemanticizeResult | null>;
+    /**
+     * S9：自动技能不再直接 skills.add，改为产候选 → rsi_gate → ledger/snapshot → SkillStore。
+     * 不传时保留旧行为（直接 add，仅测试/旧调用兼容）。
+     */
+    submitSkill?: (input: {
+        name: string;
+        trigger: string;
+        steps: string[];
+        doneWhen: string;
+        sourceTraceIds: string[];
+    }) => Promise<{
+        accepted: boolean;
+        reason?: string;
+    }>;
 }
 export interface ObserveTurnInput {
     sessionId: string;

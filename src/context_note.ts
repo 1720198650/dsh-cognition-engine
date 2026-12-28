@@ -52,6 +52,14 @@ import { resolveDataFile } from './util.ts';
 export interface ContextNote {
   at: number;
   text: string;
+  /** S11：逐条 id/origin（显式 auto 来源才允许被自动修剪） */
+  id?: string;
+  origin?: 'auto' | 'agent' | 'user';
+  evidenceRefs?: string[];
+  validTo?: number;
+  /** S11：逐条软归档（不 clear/clearAll） */
+  archived?: boolean;
+  archivedAt?: number;
 }
 
 interface NotesFile {
@@ -95,7 +103,15 @@ export class ContextNoteStore {
         for (const item of value) {
           const record = item as Partial<ContextNote>;
           if (typeof record.text !== 'string' || record.text.length === 0) continue;
-          notes.push({ at: typeof record.at === 'number' ? record.at : 0, text: record.text });
+          notes.push({
+            at: typeof record.at === 'number' ? record.at : 0,
+            text: record.text,
+            ...(typeof record.id === 'string' ? { id: record.id } : {}),
+            ...(record.origin === 'auto' || record.origin === 'agent' || record.origin === 'user' ? { origin: record.origin } : {}),
+            ...(Array.isArray(record.evidenceRefs) ? { evidenceRefs: record.evidenceRefs.filter((x): x is string => typeof x === 'string') } : {}),
+            ...(typeof record.validTo === 'number' ? { validTo: record.validTo } : {}),
+            ...(record.archived === true ? { archived: true, ...(typeof record.archivedAt === 'number' ? { archivedAt: record.archivedAt } : {}) } : {}),
+          });
         }
         if (notes.length > 0) sessions[key] = notes.slice(-MAX_NOTES_PER_SESSION);
       }
@@ -127,15 +143,31 @@ export class ContextNoteStore {
    *
    * 返回实际存下的文本（可能被截断）与是否因超限挤掉了最旧的一条。
    */
-  append(sessionId: string, text: string): { text: string; dropped: boolean; count: number } {
+  append(
+    sessionId: string,
+    text: string,
+    meta: { id?: string; origin?: 'auto' | 'agent' | 'user'; evidenceRefs?: string[]; validTo?: number } = {},
+  ): { text: string; dropped: boolean; count: number } {
     this.loadSync();
     const trimmed = text.trim().slice(0, MAX_NOTE_CHARS);
     if (trimmed.length === 0) return { text: '', dropped: false, count: this.list(sessionId).length };
     const list = this.data.sessions[sessionId] ?? [];
-    list.push({ at: this.clock(), text: trimmed });
+    const now = this.clock();
+    list.push({
+      at: now,
+      text: trimmed,
+      id: meta.id ?? `note-${now}-${Math.random().toString(36).slice(2, 7)}`,
+      origin: meta.origin ?? 'agent',
+      ...(meta.evidenceRefs === undefined ? {} : { evidenceRefs: meta.evidenceRefs.slice(0, 12) }),
+      ...(meta.validTo === undefined ? {} : { validTo: meta.validTo }),
+    });
     let dropped = false;
     while (list.length > MAX_NOTES_PER_SESSION) {
-      list.shift();
+      // 先挤已归档/自动来源，尽量不挤用户注记
+      let idx = list.findIndex((n) => n.archived === true);
+      if (idx < 0) idx = list.findIndex((n) => n.origin === 'auto');
+      if (idx < 0) idx = 0;
+      list.splice(idx, 1);
       dropped = true;
     }
     this.data.sessions[sessionId] = list;
@@ -147,6 +179,34 @@ export class ContextNoteStore {
   list(sessionId: string): ContextNote[] {
     this.loadSync();
     return [...(this.data.sessions[sessionId] ?? [])];
+  }
+
+  /** S11：所有会话 id（供自动修剪逐条扫描 auto 注记；不新增写入口）。 */
+  sessionIds(): string[] {
+    this.loadSync();
+    return Object.keys(this.data.sessions);
+  }
+
+  /** S11：逐条软归档（只允许自动来源 auto 的注记被自动修剪；用户/agent 注记返回 false）。 */
+  archive(sessionId: string, id: string): boolean {
+    this.loadSync();
+    const note = (this.data.sessions[sessionId] ?? []).find((n) => n.id === id);
+    if (note === undefined || note.origin !== 'auto' || note.archived === true) return false;
+    note.archived = true;
+    note.archivedAt = this.clock();
+    this.save();
+    return true;
+  }
+
+  /** S11：恢复软归档注记。 */
+  revive(sessionId: string, id: string): boolean {
+    this.loadSync();
+    const note = (this.data.sessions[sessionId] ?? []).find((n) => n.id === id);
+    if (note === undefined || note.archived !== true) return false;
+    delete note.archived;
+    delete note.archivedAt;
+    this.save();
+    return true;
   }
 
   /** 清空某会话的注记。返回清掉几条。 */
@@ -175,7 +235,8 @@ export class ContextNoteStore {
    * 只给「模型自己写的提醒」，不带任何指令语气——否则会被当成系统指令。
    */
   render(sessionId: string, maxChars = 400): string {
-    const notes = this.list(sessionId);
+    const now = this.clock();
+    const notes = this.list(sessionId).filter((n) => n.archived !== true && (n.validTo === undefined || n.validTo > now));
     if (notes.length === 0) return '';
     const lines: string[] = [];
     let used = 0;

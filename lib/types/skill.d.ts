@@ -92,6 +92,12 @@ export interface Skill {
     sourceTraceIds: string[];
     createdAt: number;
     updatedAt: number;
+    /** S11：软归档（不删除；可 revive）；归档的技能不参与匹配/注入 */
+    archived?: boolean;
+    archivedAt?: number;
+    /** S11：仅显式 auto 来源的条目允许被自动修剪 */
+    origin?: 'auto' | 'agent' | 'user';
+    evidenceRefs?: string[];
 }
 /** 技能总数上限。**MAGE 附录 D 的 `Skill growth cap = 30`。** */
 export declare const MAX_SKILLS = 30;
@@ -156,6 +162,8 @@ export declare class SkillStore {
         doneWhen?: string;
         ruleIds?: readonly string[];
         sourceTraceIds?: readonly string[];
+        origin?: 'auto' | 'agent' | 'user';
+        evidenceRefs?: readonly string[];
     }): Skill | undefined;
     /** 按任务文本找相关技能（分数 ≥ {@link SKILL_MATCH_MIN_COVERAGE}）。 */
     match(task: string, options?: {
@@ -189,6 +197,10 @@ export declare class SkillStore {
     recordOutcome(id: string, outcome: 'success' | 'failure' | 'neutral'): Skill | undefined;
     /** 删除（技能库满时腾位置用）。 */
     remove(id: string): boolean;
+    /** S11：软归档（不硬删，可恢复）。 */
+    archive(id: string): boolean;
+    /** S11：恢复软归档技能。 */
+    revive(id: string): boolean;
     /**
      * 从成功轨迹里提议技能。
      *

@@ -426,7 +426,7 @@ export function registerRoutes(api: any, webServer: WebServerHost): void {
   route('/cognition-engine/episode/state', () => {
     const now = Date.now();
     return {
-      enabled: api.config.episodesEnabled,
+      enabled: (api.config.episodesEnabledMode ?? (api.config.episodesEnabled ? 'on' : 'off')) !== 'off',
       stats: api.episodeStore.stats(),
       active: api.episodeStore.active().slice(0, 20).map((e: any) => ({
         id: e.id,
@@ -2562,7 +2562,7 @@ route(
 
     const observeSupersede = (oldId: string, newId: string, reason?: string): void => {
       // 总开关关着就完全不动：不写事件、不调判定模型（省 token）
-      if (api.config.sedimentEnabled !== true) return;
+      if ((api.config.sedimentEnabledMode ?? (api.config.sedimentEnabled === true ? 'on' : 'auto')) === 'off') return;
       const oldFact = api.memory.get(oldId);
       const newFact = api.memory.get(newId);
       if (oldFact === undefined || newFact === undefined) return;
@@ -2666,11 +2666,33 @@ route(
         const deny = denyRaw.split(/[,，、]/).map((word: any) => word.trim()).filter((word: any) => word.length > 0);
         const links = api.normalizeLinks(json['links']);
         const checked = links === undefined ? undefined : api.validateLinks(links, api.resolveStanceLink);
+        // S8：可选 enforcement + 结构化 match（旧调用不传 → 按 audit 处理）
+        const enforcementRaw = (url.searchParams.get('enforcement') ?? api.bodyString(json, 'enforcement') ?? '').trim();
+        const enforcement = enforcementRaw === 'audit' || enforcementRaw === 'ask' || enforcementRaw === 'deny' ? enforcementRaw : undefined;
+        const matchRaw = json['match'];
+        let match: { tools?: string[]; args?: string[] } | undefined;
+        if (matchRaw !== null && typeof matchRaw === 'object' && !Array.isArray(matchRaw)) {
+          const m = matchRaw as Record<string, unknown>;
+          const pick = (value: unknown): string[] | undefined =>
+            Array.isArray(value)
+              ? value.filter((x): x is string => typeof x === 'string' && x.trim().length > 0 && x.length <= 120).slice(0, 16)
+              : undefined;
+          const tools = pick(m['tools']);
+          const args = pick(m['args']);
+          if ((tools && tools.length > 0) || (args && args.length > 0)) {
+            match = {
+              ...(tools && tools.length > 0 ? { tools } : {}),
+              ...(args && args.length > 0 ? { args } : {}),
+            };
+          }
+        }
         const item = api.stance.add({
           kind,
           text,
           ...(deny.length === 0 ? {} : { deny }),
           origin: 'user',
+          ...(enforcement === undefined ? {} : { enforcement, enforcementSource: 'user' as const }),
+          ...(match === undefined ? {} : { match }),
           // UNIFY-02：只存**能解析的**链接（sci-rag-kit：不该保留悬空指针）
           ...(checked === undefined || checked.valid.length === 0 ? {} : { links: checked.valid }),
         });
@@ -5310,6 +5332,74 @@ route(
       },
       // 自动生成的口令可自助开关；用户显式配置口令时才要求鉴权
       { method: 'POST', requireAuth: api.explicitLock },
+    );
+
+    // ── S15 升级页：只读概览 / 纠正式回滚 / B 外部维护开关 ──
+    // 全部 POST + JSON 请求体（query string 由路由层一律 400 QUERY_NOT_ALLOWED）；默认鉴权。
+    route(
+      '/cognition-engine/upgrade/overview',
+      (_url, rawBody) => {
+        let limit = 50;
+        try {
+          const parsed = rawBody.trim().length > 0 ? (JSON.parse(rawBody) as unknown) : {};
+          if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            const rawLimit = (parsed as Record<string, unknown>)['limit'];
+            if (typeof rawLimit === 'number' && Number.isFinite(rawLimit)) limit = Math.max(1, Math.min(50, Math.trunc(rawLimit)));
+          }
+        } catch {
+          /* 路由层已校验过 JSON；这里仅防御 */
+        }
+        return api.buildUpgradeOverview(limit);
+      },
+      { method: 'POST' },
+    );
+
+    route(
+      '/cognition-engine/upgrade/rollback',
+      (url) => {
+        const artifactId = (url.searchParams.get('artifactId') ?? '').trim();
+        const candidateId = (url.searchParams.get('candidateId') ?? '').trim();
+        if (artifactId.length === 0 && candidateId.length === 0) {
+          throw new HttpError(400, 'BAD_REQUEST', '需要 artifactId 或 candidateId');
+        }
+        return api.rollbackFromUpgrade(artifactId, candidateId);
+      },
+      { method: 'POST' },
+    );
+
+    route(
+      '/cognition-engine/upgrade/source-evolve/toggle',
+      (_url, rawBody) => {
+        let enabled: unknown;
+        try {
+          const parsed = rawBody.trim().length > 0 ? (JSON.parse(rawBody) as unknown) : {};
+          if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new HttpError(400, 'INVALID_JSON', 'POST 请求体必须是 JSON 对象');
+          }
+          enabled = (parsed as Record<string, unknown>)['enabled'];
+        } catch (error) {
+          if (error instanceof HttpError) throw error;
+          throw new HttpError(400, 'INVALID_JSON', '请求体不是合法 JSON');
+        }
+        if (typeof enabled !== 'boolean') throw new HttpError(400, 'BAD_REQUEST', 'enabled 必须是布尔值 true/false');
+        api.settings.writeRsiSourceEvolve(enabled);
+        api.audit.append({
+          op: 'upgrade.source_evolve.toggle',
+          id: 'rsiSourceEvolveEnabled',
+          subject: 'source-evolve',
+          origin: 'ui',
+          detail: enabled
+            ? 'B 开关：开启（外部 runner 下一 tick 会读取；本接口不启动 runner、不建计划任务、不调模型）'
+            : 'B 开关：关闭（外部 runner 零动作；S12 队列仍由 A 侧自动写入）',
+        });
+        return {
+          enabled: api.settings.read().rsiSourceEvolveEnabled === true,
+          note: enabled
+            ? '已开启：外部计划任务下一次 tick 会按该开关执行（本接口不启动 runner、不建计划任务、不调模型）'
+            : '已关闭：外部 runner 零动作；S12 队列仍由 A 侧自动写入',
+        };
+      },
+      { method: 'POST' },
     );
 
     if (routeFailures.length > 0) {

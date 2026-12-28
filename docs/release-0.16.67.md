@@ -17,7 +17,7 @@
 
 - **首次失败**：`scripts/uninstall-cleanup.ps1` 是 UTF-8 **无 BOM**，Windows PowerShell 5.1 按 ANSI 读中文 → 语法错误（`Unexpected token '}'` / `The string is missing the terminator`）。清理没执行。
 - **修复**：脚本存为 UTF-8 with BOM（首字节 239,187,191）；顺手把提示里过时的 `@local/cognition-engine` 改成 `dsh-cognition-engine`。
-- **复测**：`[removed] .../data`（含 .snapshots）、`[removed] cognition section from .../AGENTS.md`；数据目录已不存在；AGENTS.md 剩 `# Test Workspace\n\nkeep me`（分隔线一并摘掉，其余内容不动）；真实数据目录 `C:\Users\tce\.dsh\cognition-engine` 文件数 105 → 105（未被碰）。
+- **复测**：`[removed] .../data`（含 .snapshots）、`[removed] cognition section from .../AGENTS.md`；数据目录已不存在；AGENTS.md 剩 `# Test Workspace\n\nkeep me`（分隔线一并摘掉，其余内容不动）；真实数据目录 `C:\Users\<user>\.dsh\cognition-engine` 文件数 105 → 105（未被碰）。
 
 ### ② 兼容性检查 ✅
 
@@ -53,7 +53,7 @@ CHANGELOG 顶部新增 v0.16.67 条目（同时列出 0.16.66 之后未发的内
 `node scripts/deploy.mjs` → exit 0（完整输出见 `_work/deploy-0.16.67.log`）：
 
 - `npm pack` → `dsh-cognition-engine-0.16.67.tgz`（851 KB），JSON 无 BOM
-- 清 pnpm store 缓存 1 项；删旧包 → pnpm install；profile 依赖指向 `file:D:/dshgz/cognition-engine/dsh-cognition-engine-0.16.67.tgz`
+- 清 pnpm store 缓存 1 项；删旧包 → pnpm install；profile 依赖指向 `file:<workspace>/cognition-engine/dsh-cognition-engine-0.16.67.tgz`
 - 哈希自检：比对 99 个文件，一致 99 / 不一致 0 / 缺失 0；`CLIENT_BUILD = 2026-12-17 00:45`；版本 0.16.67
 - `[7/7] profile bundles 自检`：`dsh.profile.bundles` 已包含 `dsh-cognition-engine`
 - `node scripts/deploy.mjs --check` → exit 0

@@ -1,5 +1,20 @@
 # 更新报告
 
+## v0.17.0（2026-12-29）— 双时态记忆 × 受限 RRSI 自演化 + 升级页 + 学习候选页修复
+
+> 本轮 S0–S15 受限 RRSI 升级由 **DeepSeek V4.1-Flash（1214）** 完成；此前版本主体由（1017）完成。
+>
+> 版本特色：**双时态记忆 × 受限 RRSI 自演化**——双时态记忆提供「现在为真 / 曾经为真」的可追溯历史与反馈依据，受限 RRSI 在此之上做候选演化、留出评估、门控、账本快照与回滚。主要参考支撑：RRSI（arXiv:2609.24972；google-research/rrsi，Apache-2.0）；其余见 README「自演化与个人化（RRSI 升级）」与 docs/references.md。
+
+- **受限 RRSI 自演化闭环（S1–S14）**：新增 `feature_mode.ts`、`rsi_ledger.ts`、`rsi_profile.ts`、`rsi_measure.ts`、`rsi_gate.ts`、`auto_gate.ts`、`path_rules.ts`、`stance_guard.ts`、`rsi_evolve.ts`、`rsi_persona.ts`、`rsi_pruner.ts`（11 个运行时模块）与 `rsi_tests.ts` 夹具。反馈/失败信号自动采集 → 候选（准则 retire/revive、技能 add/archive、路径规则、立场规则、人格小改）→ 本地留出回放/校准/门控（确定性门 + profile 证据门 + δ_i 校准门 + 可选独立 critic）→ 接受后 apply + 账本/快照 → anytime-valid 监控负信号 → 自动回滚（写 `rolled_back` 账本 + 审计）。无默认 off/只读/shadow 的惰性模块；唯一默认关的新开关是 B `rsiSourceEvolveEnabled`。
+- **S13 B 外部自动维护运行器**：`scripts/source-evolve/run.mjs --tick|--watch` 与计划任务安装/卸载脚本；默认 false 立即退出（不读队列/不调模型/不建目录）；true 自动 claim → 隔离 git worktree → 基线/回归 → 候选包；只有 `ready_for_review` 写通知 sink；不自动 commit/push/merge/release。真实 `dsh headless`（本机 mock 模型）跑通；计划任务临时任务名注册/卸载实测清理。
+- **S14B 本地校准如实**：新增本地留出回放评估器（skill/playbook/path_rule/stance_rule 代理指标）；自动校准 `cognition-rsi-calibration.jsonl`；真实数据当前 `insufficient`（启动样本 0；此前离线临时回放 44 holdout：ΔS≈0.045、δ≈0.979、CI 含 0 → `calibrated=false`），不宣称收益。
+- **S15 前端观察与控制层**：`client.js` 观察组新增「升级」页（10 组 / 14 页）——A 自动状态/最近决策/回滚信号/本地校准、每用户 S_i 维度（不显示总分、无手填权重）、最近账本与纠正式回滚（仅已接受自动产物可回滚、需二次确认；persona 手改冲突不覆盖）、B 开关（默认 false + 警告；只写 settings/审计，不启动 runner）、候选包摘要/S12 队列/失败报告。新增 POST+JSON body 路由 3 条（共 194 条）：`/cognition-engine/upgrade/{overview,rollback,source-evolve/toggle}`，默认鉴权；overview 纯读不写盘、不返回 diff/human/绝对路径。
+- **学习候选页修复**：不再只拉 `pending`；拉全量 `/learn/list`（含 stats），顶部显示总数/待审/已采用/已丢弃/事实/准则 + 全部/待审/已采用/已丢弃筛选；`pending=0` 且有历史时默认显示已采用/历史，筛选为空回退最近历史；只有 `total=0` 才显示空态；待审行「采用/拒绝」走 POST JSON body（旧文案“没有待审候选…等你点头”已移除）。
+- **协议与回滚修正**：`client.js` 新增 `postJson`/`readJsonResponse` 统一错误处理（401 不显示成空成功）；`postAction` 显式 query→JSON body；修正 playbook 回滚只改内存未落盘的问题（回滚成功后立即 flush）。
+- **计数与验证**：TypeScript 模块 152（150 运行时）、HTTP 路由 194、内置工具 11、面板 10 组 / 14 页、测试 874；`typecheck`、`build`、`check:docs`、`e2e:host` 通过；`client.js` 经 vm 沙箱真实加载+迷你 React 渲染 36 项检查通过。
+- **文档**：新增 `docs/module-inventory.md`、`docs/runtime-flow.md` + `runtime-flow.svg`、`docs/plan-engineering-upgrade.md`、`docs/plan-s15-frontend-upgrade.md` 等；README 简介重写为受限 RRSI 定位并写明 1214 贡献。
+
 ## v0.16.70（2026-12-25）— 漫游页 = 认知引擎群聊 + 注入快照跨重启 + 悬浮窗隐藏停吐槽
 
 - **漫游页 = 认知引擎群聊**（`client.js` 的 `roamPage`）：把原来的桌宠聊天记录换成 7 个模块的混排 feed，每块一个头像：反思（🪞 已采纳纠正：错在/错因/改的规则）、学到（💡 已采纳学习候选）、成功（🏅 成功轨迹）、梦（🌙 离线整合报告）、未解（❓ 未决缺口 + 主动扫描待办）、规则史（📜 准则事件）、想起（🧠 最近召回）。按时间倒序，同屏最多 150 条，顶部有各模块计数。只读 UI，不注入模型、不调 LLM、不写记忆。
@@ -2814,7 +2829,7 @@ v0.3.4 把 `stateFile` / `tasksFile` 的硬编码绝对路径改成了「留空�
 
 后果：
 
-- 插件运行的 cwd 是 DSH 的工作目录（例如 `D:\dsh-data\dsh\`），数据写到了那里；
+- 插件运行的 cwd 是 DSH 的工作目录（例如 `<DSH安装目录>\`），数据写到了那里；
 - 换个 profile 或换台机器就是一份新的空库，**用户看到的是「记忆全没了」**；
 - 而插件目录里那份真正的数据永远读不到。
 

@@ -6,6 +6,10 @@
  */
 import type { TemporalMemoryStore } from './memory.ts';
 import type { LongHorizonTaskManager } from './task_manager.ts';
+import type { RsiLedgerEntry } from './rsi_ledger.ts';
+import type { CalibrationRecord } from './rsi_measure.ts';
+import type { SourceTask } from './rsi_evolve.ts';
+import type { RsiEvent, RsiProfile } from './rsi_profile.ts';
 export interface DetailDeps {
     memory: TemporalMemoryStore;
     taskManager: LongHorizonTaskManager;
@@ -42,3 +46,50 @@ export declare function memoryConfidence(fact: {
     origin?: string;
     revisedAt?: number;
 }): MemoryConfidence;
+/**
+ * 升级页概览的依赖。全部按只读方式调用：不写账本/审计/设置、不跑评估、不调模型、
+ * 不读/不写 human 或 persona 内容。
+ */
+export interface UpgradeOverviewDeps {
+    dataDir: string;
+    auditPath: string;
+    settings: {
+        read(): {
+            rsiSourceEvolveEnabled?: boolean;
+        };
+    };
+    profile: {
+        summary(): {
+            userId: string;
+            dimensions: Array<{
+                id: string;
+                weight: number;
+                confidence: number;
+                evidenceCount: number;
+                uncertain: boolean;
+            }>;
+            evidenceCount: number;
+            explicitCount: number;
+            gate: 'insufficient' | 'sufficient';
+        };
+        readProfile(): RsiProfile;
+        readEvents(): RsiEvent[];
+    };
+    measure: {
+        readCalibration(): CalibrationRecord[];
+    };
+    ledger: {
+        readAll(): RsiLedgerEntry[];
+    };
+    queue: {
+        list(): SourceTask[];
+    };
+}
+export declare const UPGRADE_ROLLBACK_ARTIFACT_TYPES: readonly string[];
+/**
+ * S15 升级页只读汇总。任何数据源坏了只跳过并写 warning，不让整个接口 500。
+ * 返回对象中没有 human/persona 文本、没有 diff、没有原始工具参数/密钥/绝对 home 路径。
+ */
+export declare function buildUpgradeOverview(deps: UpgradeOverviewDeps, options?: {
+    limit?: number;
+}): Record<string, unknown>;

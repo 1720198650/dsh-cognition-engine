@@ -1,8 +1,8 @@
 {
   "name": "dsh-cognition-engine",
-  "version": "0.16.70",
+  "version": "0.17.0",
   "type": "module",
-  "description": "DSH cognition engine: bitemporal memory, reviewed playbook, source ledger, dialectical reflection and long-horizon tasks",
+  "description": "DSH Cognition Engine: bitemporal memory × constrained RRSI self-evolution — bitemporal facts feed feedback-driven candidates, local holdout calibration, gate, ledger/snapshots and rollback; plus reviewed playbook, source ledger, dialectical reflection and long-horizon tasks. Source evolution proposes review-only patches; no benefit claims.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -17,7 +17,14 @@
     "rag",
     "reflection",
     "playbook",
-    "context-injection"
+    "context-injection",
+    "rrsi",
+    "rsi",
+    "self-evolution",
+    "self-improvement",
+    "personalization",
+    "evaluation-gate",
+    "rollback"
   ],
   "engines": {
     "node": ">=22",

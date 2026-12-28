@@ -4,6 +4,13 @@
 
 import type { EntityGroup } from './entity_inject.ts';
 import type { Violation } from './self_check.ts';
+import {
+  DEFAULT_MAX_INJECT_CHARS,
+  structureInjection,
+  type InjectionBlock,
+  type InjectionBudgetInfo,
+  type InjectionDropped,
+} from './auto_gate.ts';
 
 export function renderInjectedContextImpl(api: any): {
     /** **只放低频变化的内容**（立场/语感/缺口）——它进 system prompt，必须稳定。 */
@@ -29,12 +36,22 @@ export function renderInjectedContextImpl(api: any): {
      * 由 pre-step 的 submit 点在真正接受本轮之后消费（见 commitInjectedStep）。
      */
     noticeViolations: Violation[];
+    /** S6A：本回合注入的结构化块（与 text/dynamicText 同一次计算，纯读不写盘） */
+    blocks: InjectionBlock[];
+    /** S6A：注入总预算/已用/剩余 */
+    budget: InjectionBudgetInfo;
+    /** S6A：被挤掉/被裁剪的项（只记字数与原因，不含原文） */
+    dropped: InjectionDropped[];
   } {
 {
     // 面板可把注入关掉：此时什么都不塞（缺口/假设也不塞，避免"关了还有东西"）
     // 未注册注入时也不能在 /state、/injected 里显示「已注入」。
     if (!api.config.injectMemory || api.injectMode === 'off') {
-      return { text: '', dynamicText: '', source: 'none', ruleIds: [], chars: 0, noticeViolations: [] };
+      const limit = Math.max(200, Math.trunc(api.config.maxInjectChars ?? DEFAULT_MAX_INJECT_CHARS));
+      return {
+        text: '', dynamicText: '', source: 'none', ruleIds: [], chars: 0, noticeViolations: [],
+        blocks: [], budget: { limit, used: 0, remaining: limit }, dropped: [],
+      };
     }
 
     /** 把 CTX-08 的临时索引并进动态段（与旧 parts.join('\n\n') 的次序一致）。 */
@@ -44,6 +61,7 @@ export function renderInjectedContextImpl(api: any): {
       source: 'playbook' | 'digest' | 'none';
       ruleIds: string[];
       noticeViolations: Violation[];
+      dropped?: InjectionDropped[];
     }): {
       text: string;
       dynamicText: string;
@@ -51,12 +69,34 @@ export function renderInjectedContextImpl(api: any): {
       ruleIds: string[];
       chars: number;
       noticeViolations: Violation[];
+      blocks: InjectionBlock[];
+      budget: InjectionBudgetInfo;
+      dropped: InjectionDropped[];
     } => {
-      const dynamicText =
+      const pathHint = typeof api.pathRuleHint === 'string' ? api.pathRuleHint : '';
+      const mergedDynamic = pathHint.length > 0 ? `${partial.dynamicText}${pathHint}` : partial.dynamicText;
+      const rawDynamic =
         api.pendingSegmentIndexText.length === 0
-          ? partial.dynamicText
-          : [api.pendingSegmentIndexText, partial.dynamicText].filter((part) => part.length > 0).join('\n\n');
-      return { ...partial, dynamicText, chars: partial.text.length + dynamicText.length };
+          ? mergedDynamic
+          : [api.pendingSegmentIndexText, mergedDynamic].filter((part) => part.length > 0).join('\n\n');
+      const structured = structureInjection({
+        text: partial.text,
+        dynamicText: rawDynamic,
+        pendingChars: api.pendingSegmentIndexText.length,
+        dropped: partial.dropped ?? [],
+        limit: api.config.maxInjectChars ?? DEFAULT_MAX_INJECT_CHARS,
+      });
+      const { dropped, ...rest } = partial;
+      void dropped;
+      return {
+        ...rest,
+        text: structured.text,
+        dynamicText: structured.dynamicText,
+        blocks: structured.blocks,
+        budget: structured.budget,
+        dropped: structured.dropped,
+        chars: structured.text.length + structured.dynamicText.length,
+      };
     };
 
     // 待补缺口很短（通常 0~3 行），接在准则本后面——
@@ -266,7 +306,8 @@ export function renderInjectedContextImpl(api: any): {
       // ——那才是真正的「决策点」。
       const renderSkillHint = (): string => {
         try {
-          if (!api.config.skillsEnabled) return '';
+          const skillsMode = api.config.skillsMode ?? (api.config.skillsEnabled ? 'on' : 'off');
+          if (skillsMode === 'off') return '';
           const task = api.lastUserText.trim();
           if (task.length < 4) return '';
           /**
@@ -281,7 +322,7 @@ export function renderInjectedContextImpl(api: any): {
            * **只给名字和分数，不注入步骤** —— 让模型知道「可能有这条路」，
            * 但不给它一套照搬就会错的做法。
            */
-          const dual = api.dualMatch(api.skills.all(), task).slice(0, 2);
+          const dual = api.dualMatch(api.skills.all().filter((s: any) => s.archived !== true), task).slice(0, 2);
           if (dual.length === 0) return '';
           // 按 Beta 均值降序（确定性，可缓存）
           const ranked = [...dual].sort((a, b) => {
@@ -390,11 +431,13 @@ export function renderInjectedContextImpl(api: any): {
       // 不进 system prompt——注记每轮可能变，进 system prompt 会毁前缀缓存
       // （CTX-02 的账；CLM 原文 `re-prefilling after in-the-middle edits`）。
       const noteText =
-        api.config.contextNotesEnabled && api.lastSessionId !== null ? api.contextNotes.render(api.lastSessionId, 300) : '';
+        (api.config.contextNotesMode ?? (api.config.contextNotesEnabled ? 'on' : 'off')) !== 'off' && api.lastSessionId !== null
+          ? api.contextNotes.render(api.lastSessionId, 300)
+          : '';
       // E3：经验召回走**动态段**（hidden note），不碰 system prompt 稳定段。
       // 只注入 verified+active（HELM：epistemic validity）；预算 200 字，别挤准则本。
       let episodesHint = '';
-      if (api.config.episodesInject) {
+      if ((api.config.episodesInjectMode ?? (api.config.episodesInject ? 'on' : 'off')) !== 'off') {
         try {
           const epTopic = api.topics.match(api.lastUserText, 1)[0]?.topic.id;
           episodesHint = api.recallEpisodesForWork({
@@ -424,6 +467,11 @@ export function renderInjectedContextImpl(api: any): {
         source: 'playbook',
         ruleIds: emittedIds,
         noticeViolations,
+        dropped: voiceResult.dropped.map((item: { text: string; reason: string }) => ({
+          id: 'voice',
+          chars: item.text.length,
+          reason: item.reason,
+        })),
       });
     }
 

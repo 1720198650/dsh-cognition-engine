@@ -1,4 +1,4 @@
-import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 /**
  * src/test.ts — 单元测试（Mock 测试，无网络、无数据库）
@@ -51,6 +51,7 @@ import { upsertManagedBlock, readManagedBlock, wrapBlock, AgentsFileSync, BEGIN_
 import { PlaybookStore, TENTATIVE_TRIAL_EVERY, TENTATIVE_UPLIFT_IMPLICIT } from './playbook.ts';
 import { renderInjectedContextImpl } from './render_injected_context.ts';
 import { commitInjectedStepImpl, loadCommittedInjection } from './commit_injected_step.ts';
+import { buildRsiTests } from './rsi_tests.ts';
 import { petObserveOnceImpl } from './pet_observe_once.ts';
 import {
   createEpisode,
@@ -10206,11 +10207,11 @@ await test('recordScan：同一条反复扫到时分数真的降下来（实数�
       content: '带实体的记忆',
       subject: '测试',
       entityId: 'ent-abc123',
-      assertedBy: { kind: 'user', id: 'tce' },
+      assertedBy: { kind: 'user', id: 'user-a' },
       derivedFrom: { observationIds: ['vrb-1', 'vrb-2'] },
     });
     assert.equal(f.entityId, 'ent-abc123');
-    assert.deepEqual(f.assertedBy, { kind: 'user', id: 'tce' });
+    assert.deepEqual(f.assertedBy, { kind: 'user', id: 'user-a' });
     assert.deepEqual(f.derivedFrom, { observationIds: ['vrb-1', 'vrb-2'] });
   });
 
@@ -13563,14 +13564,14 @@ await test('recallEpisodesForWork：空查询 → 空；预算与条数上限', 
 
   section('[153] P1 路由去重 / 鉴权默认拒绝');
 
-  await test('路由：191 条注册无重复、无失败告警；/sources/list 合并后保留 stats+chain+limit；vision-probe 已删', async () => {
+  await test('路由：194 条注册无重复、无失败告警；/sources/list 合并后保留 stats+chain+limit；vision-probe 已删', async () => {
     const h = buildHostContractHarness({ name: 'routes', playbookEntries: [makeActiveRule()] });
     try {
       const failed = h.logs.filter((line) => line.includes('路由') && line.includes('注册失败'));
       assert.deepEqual(failed, [], '不应有路由注册失败：' + failed.slice(0, 3).join(' | '));
       const paths = h.routes.map((r) => r.path);
       assert.equal(new Set(paths).size, paths.length, '同名路由不能重复注册');
-      assert.equal(paths.length, 191, '有效路由数应为 191（实际 ' + paths.length + '）');
+    assert.equal(paths.length, 194, '有效路由数应为 194（实际 ' + paths.length + '）');
       assert.ok(!paths.includes('/cognition-engine/vision-probe'), 'vision-probe 已删');
       assert.ok(paths.includes('/cognition-engine/pet-window/config'), 'POST 写配置仍在');
       assert.ok(paths.includes('/cognition-engine/pet-window/config/read'), 'GET 读配置拆到 /read');
@@ -13580,7 +13581,7 @@ await test('recallEpisodesForWork：空查询 → 空；预算与条数上限', 
       assert.ok(list.json.stats !== undefined, '合并后保留 stats（客户端在用）');
       assert.ok(list.json.chain !== undefined, '合并后保留 hash chain');
       assert.equal(typeof list.json.total, 'number');
-      assert.ok(h.logs.some((line) => line.includes('191 条 HTTP 路由已注册')), '启动日志应报实际注册数');
+    assert.ok(h.logs.some((line) => line.includes('194 条 HTTP 路由已注册')), '启动日志应报实际注册数');
     } finally {
       h.teardown();
     }
@@ -13704,11 +13705,11 @@ await test('recallEpisodesForWork：空查询 → 空；预算与条数上限', 
     const readme = readFileSync('README.md', 'utf8');
     const tsModules = readdirSync('src').filter((name) => name.endsWith('.ts')).length;
     const indexLines = readFileSync('src/index.ts', 'utf8').split('\n').length;
-    assert.equal(tsModules, 140);
-    assert.ok(readme.includes('**140 个**'), '模块数');
-    assert.ok(readme.includes('**191 个**'), '路由数');
+    assert.equal(tsModules, 152);
+    assert.ok(readme.includes('**152 个**'), '模块数');
+    assert.ok(readme.includes('**194 个**'), '路由数');
     assert.ok(readme.includes('**11 个**'), '工具数');
-    assert.ok(readme.includes('**847**'), '测试数');
+    assert.ok(readme.includes('**874**'), '测试数');
     assert.ok(readme.includes(indexLines.toLocaleString('en-US')), 'index.ts 行数：' + indexLines);
   });
 
@@ -13760,7 +13761,7 @@ await test('recallEpisodesForWork：空查询 → 空；预算与条数上限', 
   await test('默认配置（petLink 关）：tools/result 监听存在，web_fetch 成功正文只归档一次', async () => {
     const h = buildHostContractHarness({ name: 'events-archive', playbookEntries: [makeActiveRule()] });
     try {
-      assert.equal(h.listenerCount('tools/result'), 2, '默认 autoArchive 1 个 + 战略监察 1 个 tools/result 监听');
+      assert.equal(h.listenerCount('tools/result'), 4, '默认 autoArchive + episodesEnabled(auto) + 战略监察 + stance ask 结果监听 = 4 个 tools/result 监听');
       const longText = '网页正文内容。'.repeat(80);
       const exec = { name: 'web_fetch', agent: { id: 's-arc' }, arguments: { url: 'https://example.com/article' } };
       const result = { isError: false, value: { content: longText, title: 'Example' } };
@@ -13796,7 +13797,7 @@ await test('recallEpisodesForWork：空查询 → 空；预算与条数上限', 
       config: { episodesEnabled: true, autoArchive: false },
     });
     try {
-      assert.equal(onlyEpisodes.listenerCount('tools/result'), 2, 'autoArchive 关掉时 episodesEnabled 1 个 + 战略监察 1 个');
+      assert.equal(onlyEpisodes.listenerCount('tools/result'), 3, 'autoArchive 关掉时 episodesEnabled 1 个 + 战略监察 1 个 + stance ask 结果监听 1 个');
       onlyEpisodes.disposeOnly();
       assert.equal(onlyEpisodes.listenerCount('tools/result'), 0, 'dispose 后监听器应清空');
     } finally {
@@ -13808,7 +13809,7 @@ await test('recallEpisodesForWork：空查询 → 空；预算与条数上限', 
       config: { episodesEnabled: true },
     });
     try {
-      assert.equal(both.listenerCount('tools/result'), 3, '默认 autoArchive + episodes + 战略监察 = 3 个监听');
+      assert.equal(both.listenerCount('tools/result'), 4, '默认 autoArchive + episodes + 战略监察 + stance ask 结果监听 = 4 个监听');
     } finally {
       both.teardown();
     }
@@ -13818,7 +13819,7 @@ await test('recallEpisodesForWork：空查询 → 空；预算与条数上限', 
       config: { episodesEnabled: false, autoArchive: false },
     });
     try {
-      assert.equal(none.listenerCount('tools/result'), 1, '两个开关都关只留战略监察 1 个');
+      assert.equal(none.listenerCount('tools/result'), 2, '两个开关都关只留战略监察 1 个 + stance ask 结果监听 1 个');
     } finally {
       none.teardown();
     }
@@ -14139,6 +14140,274 @@ await test('recallEpisodesForWork：空查询 → 空；预算与条数上限', 
       h.teardown();
     }
   });
+
+  section('[157] S15 前端升级：升级页路由/纯读/回滚/开关 + 学习候选页修复 + JSON body');
+
+  await test('S15 升级概览：空数据返回完整形状、默认 B 关、纯读不写盘、参数只走 JSON body', async () => {
+    const h = buildHostContractHarness({ name: 's15-overview', playbookEntries: [makeActiveRule()] });
+    try {
+      const first = await h.callRoute('/cognition-engine/upgrade/overview', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      assert.equal(first.status, 200, first.body);
+      assert.equal(first.json.profile.gate, 'insufficient');
+      assert.equal(first.json.profile.evidenceCount, 0);
+      assert.ok(Array.isArray(first.json.profile.dimensions) && first.json.profile.dimensions.length === 4, '默认 4 个画像维度');
+      assert.ok(
+        first.json.calibration === null || (first.json.calibration && first.json.calibration.calibrated === false),
+        '无数据/样本不足 → null 或 calibrated=false（未校准，insufficient），不伪造通过',
+      );
+      assert.deepEqual(first.json.decisions, []);
+      assert.deepEqual(first.json.ledger, []);
+      assert.deepEqual(first.json.rollbacks, []);
+      assert.equal(first.json.sourceEvolve.enabled, false, 'B 开关默认 false');
+      assert.equal(first.json.sourceEvolve.latest, null);
+      assert.equal(first.json.sourceEvolve.queue.total, 0);
+      assert.equal(first.json.sourceEvolve.queue.counts.pending, 0);
+      assert.equal(first.json.sourceEvolve.queue.counts.expired, 0);
+      assert.deepEqual(first.json.sourceEvolve.candidates, []);
+      assert.ok(Array.isArray(first.json.warnings));
+
+      await new Promise((r) => setTimeout(r, 150));
+      const snap = () => readdirSync(h.dir).sort().map((name) => { const p = join(h.dir, name); try { const st = statSync(p); return name + ':' + st.size + ':' + st.mtimeMs; } catch { return name; } });
+      const before = snap();
+      await h.callRoute('/cognition-engine/upgrade/overview', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"limit":5}' });
+      await h.callRoute('/cognition-engine/upgrade/overview', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      await new Promise((r) => setTimeout(r, 50));
+      assert.deepEqual(snap(), before, '概览必须纯读：不写账本/审计/设置/事件、不建文件');
+
+      const q = await h.callRoute('/cognition-engine/upgrade/overview', { method: 'POST', url: '/cognition-engine/upgrade/overview?limit=5', headers: { 'content-type': 'application/json' }, body: '{}' });
+      assert.equal(q.status, 400);
+      assert.equal(q.json.code, 'QUERY_NOT_ALLOWED');
+      const badJson = await h.callRoute('/cognition-engine/upgrade/overview', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{bad' });
+      assert.equal(badJson.status, 400);
+      assert.equal(badJson.json.code, 'INVALID_JSON');
+    } finally {
+      h.teardown();
+    }
+  });
+
+  await test('S15 B 开关：默认 false；严格布尔 + 写 settings/审计；不启动 runner、不建队列/sink', async () => {
+    const h = buildHostContractHarness({ name: 's15-toggle', playbookEntries: [makeActiveRule()] });
+    try {
+      const settingsPath = join(h.dir, 'cognition-settings.json');
+      assert.equal(existsSync(settingsPath), false, '初始不写 settings');
+      const noBool = await h.callRoute('/cognition-engine/upgrade/source-evolve/toggle', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      assert.equal(noBool.status, 400);
+      assert.equal(noBool.json.code, 'BAD_REQUEST');
+      for (const bad of ['{"enabled":"true"}', '{"enabled":1}', '{"enabled":null}', '{"enabled":{}}']) {
+        const r = await h.callRoute('/cognition-engine/upgrade/source-evolve/toggle', { method: 'POST', headers: { 'content-type': 'application/json' }, body: bad });
+        assert.equal(r.status, 400, bad + ' 应 400');
+      }
+      const on = await h.callRoute('/cognition-engine/upgrade/source-evolve/toggle', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"enabled":true}' });
+      assert.equal(on.status, 200, on.body);
+      assert.equal(on.json.enabled, true);
+      assert.equal(JSON.parse(readFileSync(settingsPath, 'utf8')).rsiSourceEvolveEnabled, true);
+      const ov = await h.callRoute('/cognition-engine/upgrade/overview', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      assert.equal(ov.json.sourceEvolve.enabled, true, '概览读取同一设置');
+      assert.equal(existsSync(join(h.dir, 'cognition-source-evolve-latest.json')), false, '开关不启动 runner/不写通知 sink');
+      assert.equal(existsSync(join(h.dir, 'cognition-source-tasks.jsonl')), false, '开关不建队列');
+      await new Promise((r) => setTimeout(r, 80));
+      const auditText = readFileSync(join(h.dir, 'cognition-audit.jsonl'), 'utf8');
+      assert.ok(auditText.includes('upgrade.source_evolve.toggle'), '写审计');
+      const off = await h.callRoute('/cognition-engine/upgrade/source-evolve/toggle', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"enabled":false}' });
+      assert.equal(off.json.enabled, false);
+      assert.equal(JSON.parse(readFileSync(settingsPath, 'utf8')).rsiSourceEvolveEnabled, false);
+      const withQuery = await h.callRoute('/cognition-engine/upgrade/source-evolve/toggle', { method: 'POST', url: '/cognition-engine/upgrade/source-evolve/toggle?enabled=true', headers: { 'content-type': 'application/json' }, body: '{"enabled":true}' });
+      assert.equal(withQuery.status, 400);
+      assert.equal(withQuery.json.code, 'QUERY_NOT_ALLOWED');
+      const getr = await h.callRoute('/cognition-engine/upgrade/source-evolve/toggle', { method: 'GET' });
+      assert.equal(getr.status, 405);
+    } finally {
+      h.teardown();
+    }
+  });
+
+  await test('S15 回滚：已接受 playbook 条目按 targetId/candidateId 反向停用 + rolled_back 账本；无 eligible 返回原因；不泄露 diff；persona 手改冲突不覆盖', async () => {
+    const h = buildHostContractHarness({ name: 's15-rollback', playbookEntries: [makeActiveRule(), makeActiveRule({ id: 'ctxt-00002' })] });
+    try {
+      const ledgerPath = join(h.dir, 'cognition-rsi-ledger.jsonl');
+      const entries = [
+        { seq: 1, at: 1000, candidateId: 'cand-pb-1', component: 'test', artifactType: 'playbook', targetId: 'ctxt-00001', action: 'add', diff: 'TOP_SECRET_DIFF_MARKER', evidence: ['ev-1', 'ev-2'], verdict: 'accepted', reasons: ['测试接受'] },
+        { seq: 2, at: 2000, candidateId: 'cand-pb-2', component: 'test', artifactType: 'playbook', targetId: 'ctxt-00002', action: 'add', evidence: ['ev-3'], verdict: 'accepted', reasons: ['测试接受 2'] },
+      ];
+      writeFileSync(ledgerPath, entries.map((e) => JSON.stringify(e)).join('\n') + '\n', 'utf8');
+      const ov = await h.callRoute('/cognition-engine/upgrade/overview', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      assert.equal(ov.status, 200, ov.body);
+      assert.equal(ov.json.ledger.length, 2);
+      assert.ok(ov.json.ledger.every((e: { rollbackEligible: boolean }) => e.rollbackEligible === true), '两条已接受自动产物可回滚');
+      assert.ok(!ov.body.includes('TOP_SECRET_DIFF_MARKER'), '概览不得返回 diff');
+      assert.ok(!ov.body.includes('"diff"'), '不返回 diff 字段');
+
+      const rb1 = await h.callRoute('/cognition-engine/upgrade/rollback', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ artifactId: 'ctxt-00001' }) });
+      assert.equal(rb1.status, 200, rb1.body);
+      assert.equal(rb1.json.rolledBack, true, rb1.body);
+      assert.equal(rb1.json.artifactType, 'playbook');
+      await new Promise((r) => setTimeout(r, 80));
+      const pbAfter = JSON.parse(readFileSync(h.playbookFile, 'utf8'));
+      assert.equal(pbAfter.entries.find((e: { id: string }) => e.id === 'ctxt-00001').status, 'retired', '自动 add 回滚为停用');
+      const ledgerAfter = readFileSync(ledgerPath, 'utf8');
+      assert.ok(ledgerAfter.includes('rolled_back'), '写 rolled_back 账本');
+
+      const rb2 = await h.callRoute('/cognition-engine/upgrade/rollback', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ candidateId: 'cand-pb-2' }) });
+      assert.equal(rb2.json.rolledBack, true, rb2.body);
+      await new Promise((r) => setTimeout(r, 80));
+      const pbAfter2 = JSON.parse(readFileSync(h.playbookFile, 'utf8'));
+      assert.equal(pbAfter2.entries.find((e: { id: string }) => e.id === 'ctxt-00002').status, 'retired');
+
+      const ov2 = await h.callRoute('/cognition-engine/upgrade/overview', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      assert.ok(ov2.json.ledger.every((e: { rollbackEligible: boolean }) => e.rollbackEligible === false), '已回滚后不再显示可回滚');
+
+      const miss = await h.callRoute('/cognition-engine/upgrade/rollback', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ artifactId: 'no-such-artifact' }) });
+      assert.equal(miss.status, 200);
+      assert.equal(miss.json.rolledBack, false);
+      assert.match(String(miss.json.reason), /没有可回滚/);
+      const emptyBody = await h.callRoute('/cognition-engine/upgrade/rollback', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      assert.equal(emptyBody.status, 400);
+      const q = await h.callRoute('/cognition-engine/upgrade/rollback', { method: 'POST', url: '/cognition-engine/upgrade/rollback?artifactId=ctxt-00001', headers: { 'content-type': 'application/json' }, body: '{}' });
+      assert.equal(q.status, 400);
+      assert.equal(q.json.code, 'QUERY_NOT_ALLOWED');
+
+      // persona 手改冲突：不覆盖
+      const personaFile = join(h.dir, 'cognition-persona.json');
+      const personaDoc = {
+        schema: 'cognition.persona', version: 1, revision: 3, updatedAt: 1,
+        budget: { persona: 400, human: 400, total: 800 },
+        blocks: {
+          persona: { label: 'persona', limit: 400, value: '身份：直接务实的助手。\n边界：不编造事实。\n风格：结论先行。', lockedPhrases: ['不编造事实'], history: [] },
+          human: { label: 'human', limit: 400, value: '用户是工程人员，中文为主。', lockedPhrases: ['中文为主'], facts: [{ key: 'a', value: 'b' }], history: [] },
+        },
+      };
+      writeFileSync(personaFile, JSON.stringify(personaDoc, null, 2), 'utf8');
+      const { RsiLedger } = await import('./rsi_ledger.ts');
+      const { RsiPersona } = await import('./rsi_persona.ts');
+      const ledger = new RsiLedger({ filePath: join(h.dir, 'cognition-rsi-ledger.jsonl'), now: () => 3000 });
+      const persona = new RsiPersona({ filePath: personaFile, ledger, profile: { summary: () => ({ gate: 'sufficient' }) } as never, measure: { currentDeltaFloor: () => 0 } as never, now: () => 3100 });
+      const auto = await persona.autoUpdate({ candidateId: 'p-s15-1', expectedRevision: 3, newValue: '身份：直接务实的助手。\n边界：不编造事实。\n风格：先给结论再给依据。', evidenceRefs: ['e1', 'e2', 'e3'], reason: 'S15 回滚冲突测试', explicitCorrection: true });
+      assert.equal(auto.accepted, true, auto.reasons.join('；'));
+      const edited = JSON.parse(readFileSync(personaFile, 'utf8'));
+      edited.blocks.persona.value += '\n用户手改';
+      writeFileSync(personaFile, JSON.stringify(edited, null, 2), 'utf8');
+      const beforeEdit = readFileSync(personaFile, 'utf8');
+      const conflict = await h.callRoute('/cognition-engine/upgrade/rollback', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ artifactId: 'persona' }) });
+      assert.equal(conflict.status, 200, conflict.body);
+      assert.equal(conflict.json.rolledBack, false);
+      assert.match(String(conflict.json.reason), /afterHash|未覆盖|手改/);
+      assert.equal(readFileSync(personaFile, 'utf8'), beforeEdit, '冲突时不覆盖用户手改');
+      const noPath = await h.callRoute('/cognition-engine/upgrade/overview', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      assert.ok(!noPath.body.includes(h.dir), '概览不得返回绝对数据目录路径');
+      assert.ok(!noPath.body.includes('"human"'), '概览不返回 human');
+    } finally {
+      h.teardown();
+    }
+  });
+
+  await test('S15 升级路由鉴权：上锁后无/错 token 401，正确 token 放行', async () => {
+    const h = buildHostContractHarness({ name: 's15-auth', playbookEntries: [makeActiveRule()], config: { lockToken: 'upgrade-secret' } });
+    try {
+      const routes: Array<[string, string]> = [
+        ['/cognition-engine/upgrade/overview', '{}'],
+        ['/cognition-engine/upgrade/rollback', '{"artifactId":"none"}'],
+        ['/cognition-engine/upgrade/source-evolve/toggle', '{"enabled":false}'],
+      ];
+      const token = { 'x-cognition-token': 'upgrade-secret', 'content-type': 'application/json' };
+      for (const [path, body] of routes) {
+        const no = await h.callRoute(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+        assert.equal(no.status, 401, path + ' 无 token 应 401');
+        const wrong = await h.callRoute(path, { method: 'POST', headers: { 'x-cognition-token': 'wrong', 'content-type': 'application/json' }, body });
+        assert.equal(wrong.status, 401, path + ' 错 token 应 401');
+        const ok = await h.callRoute(path, { method: 'POST', headers: token, body });
+        assert.equal(ok.status, 200, path + ' 正确 token 应 200：' + ok.body);
+      }
+    } finally {
+      h.teardown();
+    }
+  });
+
+  await test('S15 概览健壮与隐私：坏 sink/坏审计行不 500；不返回绝对路径/原文/diff', async () => {
+    const h = buildHostContractHarness({ name: 's15-baddata', playbookEntries: [makeActiveRule()] });
+    try {
+      writeFileSync(join(h.dir, 'cognition-source-evolve-latest.json'), '{bad json', 'utf8');
+      writeFileSync(join(h.dir, 'cognition-audit.jsonl'), [
+        'not-json-line',
+        JSON.stringify({ ts: 5000, op: 'auto_gate.decision', subject: 'skills', detail: 'inactive mode=auto 暂无可用数据（C:\\Users\\someone\\secret\\x.txt）' }),
+        JSON.stringify({ ts: 5001, op: 'rsi.rollback_signal', id: 'ctxt-00001', subject: 'rsi_measure.monitor', origin: 'runtime', detail: '硬负信号（样本 3）' }),
+      ].join('\n') + '\n', 'utf8');
+      writeFileSync(join(h.dir, 'cognition-rsi-events.jsonl'), 'bad-line\n' + JSON.stringify({ seq: 1, at: 10, userId: 'u', taskId: 't', kind: 'explicit', signalKind: 'confirmation', signal: 1, reliabilityTier: 'explicit_confirm', reliability: 0.8, weight: 0.8, confidence: 0.8, source: 'test', evidenceRef: 'rule:ctxt-00001' }) + '\n', 'utf8');
+      writeFileSync(join(h.dir, 'cognition-rsi-ledger.jsonl'), 'broken\n' + JSON.stringify({ seq: 1, at: 100, candidateId: 'cand-x', component: 'test', artifactType: 'playbook', targetId: 'ctxt-00001', action: 'add', evidence: ['ev-very-long-evidence-reference-0123456789'], verdict: 'rejected', reasons: ['测试'], diff: 'SECRET_DIFF_NEVER_SENT' }) + '\n', 'utf8');
+      const r = await h.callRoute('/cognition-engine/upgrade/overview', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      assert.equal(r.status, 200, r.body);
+      assert.ok(Array.isArray(r.json.warnings) && r.json.warnings.includes('候选 sink 解析失败'), '坏 sink 返回 warning');
+      assert.equal(r.json.sourceEvolve.latest, null);
+      assert.equal(r.json.decisions.length, 1);
+      assert.equal(r.json.decisions[0].feature, 'skills');
+      assert.equal(r.json.decisions[0].active, false);
+      assert.equal(r.json.decisions[0].mode, 'auto');
+      assert.ok(!r.body.includes('C:\\\\Users\\\\someone'), '审计详情里的绝对路径要脱敏');
+      assert.equal(r.json.rollbacks.length, 1);
+      assert.equal(r.json.ledger.length, 1, '账本坏行跳过');
+      assert.ok(r.json.ledger[0].evidence[0].length <= 31, 'evidence 截断 ≤30 字符 + 省略号');
+      assert.ok(!r.body.includes('SECRET_DIFF_NEVER_SENT'), '账本 diff 不返回');
+      assert.ok(!r.body.includes('"diff"'));
+      assert.equal(r.json.profile.tierCounts.explicit_confirm, 1, '分级事件计数');
+      assert.ok(r.json.profile.evidenceRefs.length <= 20);
+    } finally {
+      h.teardown();
+    }
+  });
+
+  await test('S15 前端静态：14 页导航含「升级」；学习候选显示统计/筛选/历史回退；升级接口走 postJson JSON body', () => {
+    const src = readFileSync('client.js', 'utf8');
+    const gStart = src.indexOf('const GROUPS = [');
+    const gEnd = src.indexOf('];', gStart);
+    assert.ok(gStart > 0 && gEnd > gStart, '应定义 GROUPS');
+    const groupsBlock = src.slice(gStart, gEnd);
+    const pagePairs = [...groupsBlock.matchAll(/\['([a-z_]+)',\s*'([^']+)'\]/g)];
+    assert.equal(pagePairs.length, 14, 'GROUPS 应有 14 个页面（10 组；观察组新增 upgrade）');
+    assert.ok(/\[['"]observe['"],\s*['"]超级代理['"]\]\s*,\s*\[['"]upgrade['"],\s*['"]升级['"]\]/.test(groupsBlock), '「升级」应加在观察组（超级代理之后）');
+    assert.ok(!src.includes('learn/list?status=pending'), '学习候选页不再只拉 pending');
+    assert.ok(src.includes("fetchT('/cognition-engine/learn/list', { cache: 'no-store' })"), '拉全量 + stats');
+    assert.ok(!src.includes('没有待审候选。资料库提炼出的新知识会先排在这里等你点头'), '旧误报空态文案已移除');
+    assert.ok(src.includes("learnFilter === 'auto'") && src.includes("learnPending > 0 ? 'pending' : (learnTotal > 0 ? 'accepted' : 'all')"), '默认规则：有待审看待审，否则看历史');
+    assert.ok(src.includes('learnStatBox') && src.includes('已采用') && src.includes('已丢弃'), '顶部统计含已采用/已丢弃');
+    assert.ok(src.includes('learnShowFallback') && src.includes('回退显示最近历史'), '筛选为空且 total>0 时回退显示历史');
+    assert.ok(src.includes("postJson('/cognition-engine/learn/accept', { id: cd.id })"), '采用按钮走 POST JSON body');
+    assert.ok(src.includes("postJson('/cognition-engine/learn/reject', { id: cd.id, reason: '用户手动拒绝' })"), '拒绝按钮走 POST JSON body');
+    assert.ok(src.includes('const postJson = (path, body) => fetchT(path, {'), '定义 postJson');
+    assert.ok(src.includes("postJson('/cognition-engine/upgrade/overview', {})"));
+    assert.ok(src.includes("postJson('/cognition-engine/upgrade/rollback', { artifactId })"));
+    assert.ok(src.includes("postJson('/cognition-engine/upgrade/source-evolve/toggle', { enabled: enabled === true })"));
+    assert.ok(!/\/cognition-engine\/upgrade\/[a-z/-]*\?/.test(src), '升级接口不得把参数拼 query');
+    assert.ok(src.includes('const postAction = (path, label, bodyObj)'), 'postAction 显式 JSON body 版本');
+    assert.ok(src.includes('return postJson(url, payload)'), 'postAction 通过 postJson 发 JSON body');
+    assert.ok(!src.includes('dangerouslySetInnerHTML'), '不使用 innerHTML 注入');
+    assert.ok(src.includes('afterHash') && src.includes('不覆盖'), '展示回滚冲突原因文案');
+    assert.ok(!src.includes('没有待审候选'), '任何地方不再出现旧空态句');
+    for (const forbidden of ["'应用补丁'", "'合并'", "'启用 A'", "'发布补丁'", "'合并 PR'"]) {
+      assert.ok(!src.includes('miniBtn(' + forbidden) && !src.includes('Btn(' + forbidden), '不应有按钮：' + forbidden);
+    }
+  });
+
+  const rsiTestDefs = await buildRsiTests();
+  await test(rsiTestDefs[0]!.name, rsiTestDefs[0]!.fn);
+  await test(rsiTestDefs[1]!.name, rsiTestDefs[1]!.fn);
+  await test(rsiTestDefs[2]!.name, rsiTestDefs[2]!.fn);
+  await test(rsiTestDefs[3]!.name, rsiTestDefs[3]!.fn);
+  await test(rsiTestDefs[4]!.name, rsiTestDefs[4]!.fn);
+  await test(rsiTestDefs[5]!.name, rsiTestDefs[5]!.fn);
+  await test(rsiTestDefs[6]!.name, rsiTestDefs[6]!.fn);
+  await test(rsiTestDefs[7]!.name, rsiTestDefs[7]!.fn);
+  await test(rsiTestDefs[8]!.name, rsiTestDefs[8]!.fn);
+  await test(rsiTestDefs[9]!.name, rsiTestDefs[9]!.fn);
+  await test(rsiTestDefs[10]!.name, rsiTestDefs[10]!.fn);
+  await test(rsiTestDefs[11]!.name, rsiTestDefs[11]!.fn);
+  await test(rsiTestDefs[12]!.name, rsiTestDefs[12]!.fn);
+  await test(rsiTestDefs[13]!.name, rsiTestDefs[13]!.fn);
+  await test(rsiTestDefs[14]!.name, rsiTestDefs[14]!.fn);
+  await test(rsiTestDefs[15]!.name, rsiTestDefs[15]!.fn);
+  await test(rsiTestDefs[16]!.name, rsiTestDefs[16]!.fn);
+  await test(rsiTestDefs[17]!.name, rsiTestDefs[17]!.fn);
+  await test(rsiTestDefs[18]!.name, rsiTestDefs[18]!.fn);
+  await test(rsiTestDefs[19]!.name, rsiTestDefs[19]!.fn);
+  await test(rsiTestDefs[20]!.name, rsiTestDefs[20]!.fn);
 
   console.log('');
 
